@@ -170,6 +170,7 @@ implementation history behind it. AI agents must keep this file synchronized wit
   submission in App Store Connect while mapping every shipped version to an immutable Git tag and
   commit, preventing closed-train rejections (`ITMS-90186` / `ITMS-90062`), and letting Xcode Cloud
   handle build numbering natively.
-- **Key Files:** `.github/workflows/release.yml`, `.github/scripts/asc_release.py`,
-  `cleandial.xcodeproj/project.pbxproj`,
+- **Key Files:** `.github/workflows/release.yml` (via
+  `fsareshwala/ios-shared/.github/actions/ios-release`),
+  `cleandial.xcodeproj/project.xcproj`,
   `cleandial.xcodeproj/xcshareddata/xcodecloud/manifest.json`.
