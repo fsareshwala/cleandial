@@ -869,7 +869,6 @@ struct AnalyticsEventTests {
   }
 
   @Test(arguments: [
-    (AnalyticsEvent.viewInvalidContactsInfo, "view_invalid_contacts_info"),
     (AnalyticsEvent.viewInvalidContactDetail, "view_invalid_contact_detail"),
     (AnalyticsEvent.refreshContacts, "refresh_contacts"),
     (AnalyticsEvent.viewAbout, "view_about"),
@@ -926,7 +925,6 @@ struct SupportingTypesTests {
   }
 
   @Test func sheetIdentifiersMatchRawValues() {
-    #expect(Sheet.invalidContactsInfo.id == "invalidContactsInfo")
     #expect(Sheet.about.id == "about")
   }
 

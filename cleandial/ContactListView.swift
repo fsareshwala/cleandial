@@ -296,7 +296,6 @@ struct ContactListView: View {
     }
   }
 
-  @ViewBuilder
   private var invalidContactsSection: some View {
     Section {
       if viewModel.invalidContacts.isEmpty {
@@ -307,26 +306,6 @@ struct ContactListView: View {
           iconColor: .green
         )
       } else {
-        invalidContactsBannerRow
-      }
-    } header: {
-      HStack(spacing: 6) {
-        Text(CleanupCategory.invalidContacts.sectionTitle)
-
-        Button(action: {
-          activeSheet = .invalidContactsInfo
-          FirebaseAnalyticsLogger.shared.log(.viewInvalidContactsInfo)
-        }) {
-          Image(systemName: "info.circle")
-            .foregroundStyle(Color.accentColor)
-        }
-        .accessibilityLabel("About invalid contacts")
-      }
-    }
-    .id("invalid-contacts-header")
-
-    if !viewModel.invalidContacts.isEmpty {
-      Section {
         ForEach(viewModel.invalidContacts) { contact in
           Button(action: {
             selectedInvalidContact = contact
@@ -337,27 +316,22 @@ struct ContactListView: View {
           .buttonStyle(.plain)
         }
       }
-      .id("invalid-contacts-list")
+    } header: {
+      Text(CleanupCategory.invalidContacts.sectionTitle)
+    } footer: {
+      Text(invalidContactsFooterText)
     }
+    .id("invalid-contacts")
   }
 
-  private var invalidContactsBannerRow: some View {
-    HStack(alignment: .top, spacing: 10) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .font(.subheadline)
-        .foregroundStyle(.orange)
-        .padding(.top, 1)
-        .accessibilityHidden(true)
-
-      Text(
-        "Unparseable numbers are never modified automatically. Tap a contact to edit it directly."
-      )
-      .font(.footnote)
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
+  private var invalidContactsFooterText: String {
+    if viewModel.invalidContacts.isEmpty {
+      return
+        "Invalid contacts are those with phone numbers that Clean Dial cannot parse and will not format."
+    } else {
+      return
+        "Invalid contacts are those with phone numbers that Clean Dial cannot parse and will not format. Tap a contact to update it with a valid phone number."
     }
-    .padding(.vertical, 4)
-    .listRowBackground(Color.orange.opacity(0.1))
   }
 
   // MARK: - Country Picker Sheets

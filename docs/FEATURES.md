@@ -84,20 +84,20 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
   `Contact.swift`, `ContactListViewModel.swift`, `ContactStoreService.swift`,
   `cleandialTests/cleandialTests.swift`.
 
-### 5. Invalid Contacts Tile, Info Sheet & In-App Editing
+### 5. Invalid Contacts Tile & In-App Editing
 
-- Selecting `Invalid` displays an amber notice banner and unparseable rows via
-  `InvalidContactRowView` (amber monogram avatar, name + label pill, monospaced raw number, `Edit`
-  capsule) or `EmptyStateRowView` with a green `checkmark.circle.fill` icon ("No Invalid Contacts").
-- Section `info.circle` opens `InvalidContactsInfoView` (`.medium`-detent
-  `Sheet.invalidContactsInfo`, yellow `WarningHeaderView`); row taps open `ContactDetailView`
-  (`UIViewControllerRepresentable` wrapping `CNContactViewController`, `allowsEditing = true`).
+- Selecting `Invalid` displays unparseable rows via `InvalidContactRowView` (amber monogram avatar,
+  name + label pill, monospaced raw number, `Edit` capsule) or `EmptyStateRowView` with a green
+  `checkmark.circle.fill` icon ("No Invalid Contacts"), with an inline section footer explaining
+  that unparseable numbers are never formatted automatically and can be tapped to update.
+- Row taps open `ContactDetailView` (`UIViewControllerRepresentable` wrapping
+  `CNContactViewController`, `allowsEditing = true`).
 - **Rationale:** Keeps unparseable short codes, extensions, and typos accessible as a first-class
-  cleanup tile without corrupting them or crowding the main formatter list; using a shared explicit
-  `EmptyStateRowView` with distinct section `.id(...)` avoids `ContentUnavailableView` dropping its
-  icon during `List` section transitions.
-- **Files:** `ContactListView.swift`, `ContactView.swift`, `InvalidContactsInfoView.swift`,
-  `WarningHeaderView.swift`, `ContactDetailView.swift`, `Sheet.swift`.
+  cleanup tile without corrupting them or crowding the main formatter list; placing the warning in
+  the section footer avoids a separate modal detent sheet while keeping the explanation visible in
+  context; using `EmptyStateRowView` with a distinct section `.id(...)` avoids
+  `ContentUnavailableView` dropping its icon during `List` section transitions.
+- **Files:** `ContactListView.swift`, `ContactView.swift`, `ContactDetailView.swift`.
 
 ### 6. Modernized About Sheet, Privacy Policy & Other Apps
 
@@ -118,10 +118,10 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 - `AppDelegate` configures `FirebaseCore`, `FirebaseAnalyticsWithoutAdIdSupport`, and
   `FirebaseCrashlytics` with `DEBUG` collection and ad-network registration disabled (`AGENTS.md §3`).
-- Emits 14 typed `AnalyticsEvent` cases via `FirebaseAnalyticsLogger` (canonical names/parameters in
+- Emits 13 typed `AnalyticsEvent` cases via `FirebaseAnalyticsLogger` (canonical names/parameters in
   `AnalyticsService.swift`), covering formatting (`format_contacts`, `AnalyticsEventSelectItem` /
   `select_item` for saved format), format selection, country-code addition/default/override,
-  invalid-contact info/detail, refresh, About/Privacy/Other Apps taps, authorization, and settings.
+  invalid-contact detail, refresh, About/Privacy/Other Apps taps, authorization, and settings.
 - **Rationale:** Tracks feature usage and crashes without contact data or ad IDs; `DEBUG` opt-out
   keeps dev traffic out of metrics, and typed events prevent schema drift and support unit tests.
 - **Files:** `cleandialApp.swift`, `AnalyticsService.swift`, `Info.plist`,
