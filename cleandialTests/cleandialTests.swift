@@ -299,6 +299,85 @@ struct ContactStoreServiceTests {
 
     #expect(updated == nil)
   }
+
+  @Test func makeUpdatedContactPreservesLabeledValueIdentifierAndHandlesEmptyReplacements() {
+    let cnContact = makeCNContact(
+      givenName: "Alice",
+      phoneNumbers: [(label: CNLabelHome, value: "+14155550100")]
+    )
+    let originalIdentifier = cnContact.phoneNumbers[0].identifier
+
+    let updated = ContactStoreService.makeUpdatedContact(
+      from: cnContact,
+      replacing: cnContact.phoneNumbers[0],
+      with: "+1 415-555-0100"
+    )
+
+    #expect(updated?.phoneNumbers[0].identifier == originalIdentifier)
+    #expect(updated?.phoneNumbers[0].label == CNLabelHome)
+    #expect(updated?.phoneNumbers[0].value.stringValue == "+1 415-555-0100")
+
+    let emptyResult = ContactStoreService.makeUpdatedContact(
+      from: cnContact,
+      replacing: []
+    )
+    #expect(emptyResult == nil)
+  }
+
+  @Test func makeUpdatedContactsBatchesMultiplePhoneNumbersForSameCNContact() {
+    let sharedCNContact = makeCNContact(
+      givenName: "Daniel",
+      familyName: "Higgins",
+      phoneNumbers: [
+        (label: CNLabelHome, value: "+14085551111"),
+        (label: CNLabelPhoneNumberMobile, value: "+14085552222"),
+        (label: CNLabelWork, value: "+14085553333"),
+      ]
+    )
+    let separateCNContact = makeCNContact(
+      givenName: "Anna",
+      familyName: "Haro",
+      phoneNumbers: [(label: CNLabelHome, value: "+14155554444")]
+    )
+
+    // Update two of Daniel's three numbers and Anna's single number; Daniel's work number stays untouched.
+    let danielHome = Contact(
+      deviceContact: sharedCNContact,
+      devicePhoneNumber: sharedCNContact.phoneNumbers[0]
+    )
+    let annaHome = Contact(
+      deviceContact: separateCNContact,
+      devicePhoneNumber: separateCNContact.phoneNumbers[0]
+    )
+    let danielMobile = Contact(
+      deviceContact: sharedCNContact,
+      devicePhoneNumber: sharedCNContact.phoneNumbers[1]
+    )
+
+    let updated = ContactStoreService.makeUpdatedContacts(
+      from: [danielHome, annaHome, danielMobile],
+      toFormat: .international
+    )
+
+    #expect(updated.count == 2)
+    #expect(updated[0].name == "Daniel Higgins")
+    #expect(updated[0].mutableContact.identifier == sharedCNContact.identifier)
+    #expect(updated[0].mutableContact.phoneNumbers.count == 3)
+    #expect(updated[0].mutableContact.phoneNumbers[0].value.stringValue == "+1 408-555-1111")
+    #expect(
+      updated[0].mutableContact.phoneNumbers[0].identifier == sharedCNContact.phoneNumbers[0].identifier
+    )
+    #expect(updated[0].mutableContact.phoneNumbers[1].value.stringValue == "+1 408-555-2222")
+    #expect(
+      updated[0].mutableContact.phoneNumbers[1].identifier == sharedCNContact.phoneNumbers[1].identifier
+    )
+    #expect(updated[0].mutableContact.phoneNumbers[2].value.stringValue == "+14085553333")
+    #expect(updated[0].mutableContact.phoneNumbers[2].label == CNLabelWork)
+
+    #expect(updated[1].name == "Anna Haro")
+    #expect(updated[1].mutableContact.identifier == separateCNContact.identifier)
+    #expect(updated[1].mutableContact.phoneNumbers[0].value.stringValue == "+1 415-555-4444")
+  }
 }
 
 // MARK: - ContactListViewModel Tests

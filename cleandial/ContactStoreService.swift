@@ -54,28 +54,66 @@ struct ContactStoreService: ContactStoreProviding {
   func saveFormattedContacts(_ contacts: [Contact], toFormat format: PhoneNumberFormat) async {
     await Task.detached {
       let store = CNContactStore()
-      for contact in contacts {
-        let formatted = contact.formatPhoneNumber(format)
-        guard
-          let mutableContact = Self.makeUpdatedContact(
-            from: contact.deviceContact,
-            replacing: contact.devicePhoneNumber,
-            with: formatted
-          )
-        else {
-          continue
-        }
+      let updatedContacts = Self.makeUpdatedContacts(from: contacts, toFormat: format)
 
+      for entry in updatedContacts {
         let saveRequest = CNSaveRequest()
-        saveRequest.update(mutableContact)
+        saveRequest.update(entry.mutableContact)
 
         do {
           try store.execute(saveRequest)
         } catch {
-          print("Error saving contact \(contact.name): \(error)")
+          print("Error saving contact \(entry.name): \(error)")
         }
       }
     }.value
+  }
+
+  // Group phone-number edits by CNContact.identifier so multi-number contacts apply all
+  // replacements to one CNMutableContact instead of overwriting earlier saves from stale snapshots.
+  static func makeUpdatedContacts(
+    from contacts: [Contact],
+    toFormat format: PhoneNumberFormat
+  ) -> [(name: String, mutableContact: CNMutableContact)] {
+    var contactOrder: [String] = []
+    var groupedContacts: [String: [Contact]] = [:]
+
+    for contact in contacts {
+      let identifier = contact.deviceContact.identifier
+      if groupedContacts[identifier] == nil {
+        contactOrder.append(identifier)
+        groupedContacts[identifier] = [contact]
+      } else {
+        groupedContacts[identifier]?.append(contact)
+      }
+    }
+
+    var updatedContacts: [(name: String, mutableContact: CNMutableContact)] = []
+    for identifier in contactOrder {
+      guard let group = groupedContacts[identifier], let first = group.first else {
+        continue
+      }
+
+      let replacements = group.map { contact in
+        (
+          original: contact.devicePhoneNumber,
+          formatted: contact.formatPhoneNumber(format)
+        )
+      }
+
+      guard
+        let mutableContact = makeUpdatedContact(
+          from: first.deviceContact,
+          replacing: replacements
+        )
+      else {
+        continue
+      }
+
+      updatedContacts.append((name: first.name, mutableContact: mutableContact))
+    }
+
+    return updatedContacts
   }
 
   static func makeUpdatedContact(
@@ -83,7 +121,17 @@ struct ContactStoreService: ContactStoreProviding {
     replacing originalPhoneNumber: CNLabeledValue<CNPhoneNumber>,
     with formattedNumber: String
   ) -> CNMutableContact? {
-    guard let index = deviceContact.phoneNumbers.firstIndex(of: originalPhoneNumber) else {
+    return makeUpdatedContact(
+      from: deviceContact,
+      replacing: [(original: originalPhoneNumber, formatted: formattedNumber)]
+    )
+  }
+
+  static func makeUpdatedContact(
+    from deviceContact: CNContact,
+    replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)]
+  ) -> CNMutableContact? {
+    guard !replacements.isEmpty else {
       return nil
     }
 
@@ -91,10 +139,42 @@ struct ContactStoreService: ContactStoreProviding {
       return nil
     }
 
-    mutableContact.phoneNumbers[index] = CNLabeledValue(
-      label: originalPhoneNumber.label,
-      value: CNPhoneNumber(stringValue: formattedNumber)
-    )
-    return mutableContact
+    var didUpdateAnyPhoneNumber = false
+    for replacement in replacements {
+      guard
+        let index = phoneNumberIndex(
+          of: replacement.original,
+          in: mutableContact.phoneNumbers
+        )
+      else {
+        continue
+      }
+
+      mutableContact.phoneNumbers[index] = replacement.original.settingValue(
+        CNPhoneNumber(stringValue: replacement.formatted)
+      )
+      didUpdateAnyPhoneNumber = true
+    }
+
+    if didUpdateAnyPhoneNumber {
+      return mutableContact
+    } else {
+      return nil
+    }
+  }
+
+  private static func phoneNumberIndex(
+    of target: CNLabeledValue<CNPhoneNumber>,
+    in phoneNumbers: [CNLabeledValue<CNPhoneNumber>]
+  ) -> Int? {
+    let identifierMatch = phoneNumbers.firstIndex { phoneNumber in
+      return phoneNumber.identifier == target.identifier
+    }
+
+    if let identifierMatch {
+      return identifierMatch
+    }
+
+    return phoneNumbers.firstIndex(of: target)
   }
 }

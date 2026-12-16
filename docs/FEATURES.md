@@ -67,11 +67,14 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - When `.formatNumbers` has pending numbers, a `safeAreaInset` CTA pill (`.glassProminent` on iOS
   26+, `.borderedProminent` capsule on iOS 17–25) shows `"Format N Numbers"` (disabled when 0
   selected). Tapping logs `.formatContacts`, disables UI with a `"Formatting..."` `ProgressView`
-  overlay, saves checked contacts via `ContactStoreService.makeUpdatedContact(from:replacing:with:)`
-  (preserving `CNLabeledValue` label and sibling numbers), logs `.formatTypeSaved`, and reloads.
+  overlay, batches checked numbers per `CNContact.identifier` via
+  `ContactStoreService.makeUpdatedContacts(from:toFormat:)` (using `CNLabeledValue.settingValue(_:)`
+  so multi-number contacts never overwrite sibling edits and labels/identifiers stay intact), logs
+  `.formatTypeSaved`, and reloads.
 - **Rationale:** Pre-filtered flat monogram rows scan faster with zero per-row blur/shadow cost;
   full-row taps and bulk selection reduce friction; the contextual pill stays thumb-reachable while
-  preventing no-op writes.
+  preventing no-op writes; grouping edits per `CNContact` prevents stale-snapshot overwrites when a
+  single contact has multiple phone numbers.
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `SelectionIndicatorView.swift`,
   `Contact.swift`, `ContactListViewModel.swift`, `ContactStoreService.swift`,
   `cleandialTests/cleandialTests.swift`.
