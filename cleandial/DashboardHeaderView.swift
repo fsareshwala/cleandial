@@ -1,0 +1,213 @@
+import SwiftUI
+
+// MARK: - Address Book Health Banner
+
+struct HealthSummaryCard: View {
+  let health: AddressBookHealth
+  let isLoading: Bool
+  let hasCompletedInitialLoad: Bool
+
+  var body: some View {
+    HStack(spacing: 14) {
+      ringView
+
+      VStack(alignment: .leading, spacing: 3) {
+        Text(headlineText)
+          .font(.headline)
+          .foregroundStyle(.primary)
+
+        Text(subtitleText)
+          .font(.footnote)
+          .monospacedDigit()
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
+      Spacer(minLength: 0)
+    }
+    .padding(14)
+    .background(
+      Color(uiColor: .secondarySystemGroupedBackground),
+      in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+    )
+  }
+
+  private var isInitialScan: Bool {
+    if isLoading && !hasCompletedInitialLoad {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private var headlineText: String {
+    if isInitialScan {
+      return "Scanning Contacts..."
+    } else {
+      return "Address Book Health"
+    }
+  }
+
+  private var subtitleText: String {
+    if isInitialScan {
+      return "Checking phone numbers on-device"
+    } else {
+      return health.summaryText
+    }
+  }
+
+  private var ringColor: Color {
+    if health.isAllClean || health.percentage >= 80 {
+      return .green
+    } else {
+      return .orange
+    }
+  }
+
+  @ViewBuilder
+  private var ringView: some View {
+    ZStack {
+      Circle()
+        .stroke(Color(uiColor: .tertiarySystemFill), lineWidth: 5)
+
+      if isInitialScan {
+        ProgressView()
+          .controlSize(.small)
+      } else {
+        Circle()
+          .trim(from: 0, to: health.progress)
+          .stroke(
+            ringColor,
+            style: StrokeStyle(lineWidth: 5, lineCap: .round)
+          )
+          .rotationEffect(.degrees(-90))
+          .animation(.easeOut(duration: 0.35), value: health.progress)
+
+        Text("\(health.percentage)%")
+          .font(.caption.bold())
+          .monospacedDigit()
+          .foregroundStyle(.primary)
+      }
+    }
+    .frame(width: 48, height: 48)
+    .accessibilityHidden(true)
+  }
+}
+
+// MARK: - Inline-Switching Smart Tile Grid
+
+struct SmartTileGrid: View {
+  let selectedCategory: CleanupCategory
+  let countForCategory: (CleanupCategory) -> Int
+  let onSelect: (CleanupCategory) -> Void
+
+  private let columns = [
+    GridItem(.flexible(), spacing: 12),
+    GridItem(.flexible(), spacing: 12),
+  ]
+
+  var body: some View {
+    LazyVGrid(columns: columns, spacing: 12) {
+      ForEach(CleanupCategory.allCases) { category in
+        SmartTileButton(
+          category: category,
+          count: countForCategory(category),
+          isSelected: selectedCategory == category,
+          action: { onSelect(category) }
+        )
+      }
+    }
+  }
+}
+
+private struct SmartTileButton: View {
+  let category: CleanupCategory
+  let count: Int
+  let isSelected: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Image(systemName: category.systemImage)
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(.white)
+            .frame(width: 30, height: 30)
+            .background(category.tintColor, in: Circle())
+            .accessibilityHidden(true)
+
+          Spacer(minLength: 4)
+
+          Text("\(count)")
+            .font(.title2.bold())
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+        }
+
+        Text(category.title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        Color(uiColor: .secondarySystemGroupedBackground),
+        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+      )
+      .overlay {
+        tileBorder
+      }
+      .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("\(category.title), \(count)")
+    .accessibilityValue(selectionAccessibilityValue)
+  }
+
+  private var selectionAccessibilityValue: String {
+    if isSelected {
+      return "Selected"
+    } else {
+      return ""
+    }
+  }
+
+  @ViewBuilder
+  private var tileBorder: some View {
+    if isSelected {
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .strokeBorder(category.tintColor, lineWidth: 2)
+    } else {
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
+    }
+  }
+}
+
+#Preview {
+  VStack(spacing: 12) {
+    HealthSummaryCard(
+      health: AddressBookHealth(totalContacts: 472, pendingFormatCount: 38, invalidCount: 5),
+      isLoading: false,
+      hasCompletedInitialLoad: true
+    )
+
+    SmartTileGrid(
+      selectedCategory: .formatNumbers,
+      countForCategory: { category in
+        switch category {
+        case .formatNumbers:
+          return 38
+        case .invalidContacts:
+          return 5
+        }
+      },
+      onSelect: { _ in }
+    )
+  }
+  .padding()
+  .background(Color(uiColor: .systemGroupedBackground))
+}

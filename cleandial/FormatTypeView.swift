@@ -1,22 +1,25 @@
 import PhoneNumberKit
 import SwiftUI
 
-struct FormatTypeList: View {
+struct FormatTypePicker: View {
   @Binding var selectedFormatType: PhoneNumberFormat
 
   var body: some View {
-    ForEach(PhoneNumberFormat.allOptions, id: \.self) { formatType in
-      HStack {
-        Button(action: {
-          selectedFormatType = formatType
-          FirebaseAnalyticsLogger.shared.log(.formatTypeSelected(formatType))
-        }) {
-          SelectionIndicatorView(isSelected: selectedFormatType == formatType)
-        }
-
+    Picker("Format Type", selection: $selectedFormatType) {
+      ForEach(PhoneNumberFormat.allOptions, id: \.self) { formatType in
         Text(formatType.displayName)
-          .font(.callout)
+          .tag(formatType)
       }
     }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .onChange(of: selectedFormatType) { _, newValue in
+      FirebaseAnalyticsLogger.shared.log(.formatTypeSelected(newValue))
+    }
   }
+}
+
+#Preview {
+  FormatTypePicker(selectedFormatType: .constant(.international))
+    .padding()
 }

@@ -23,16 +23,24 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - **Files:** `MainView.swift`, `LandingView.swift`, `ActionView.swift`, `MessageView.swift`,
   `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`.
 
-### 2. Standard Phone Number Format Selection
+### 2. Contacts Health Hub, Inline Smart Tiles & Format Selection
 
-- Top `Format Type` section (`FormatTypeList`) lists `PhoneNumberFormat` options in order:
-  `International` (**Default**), `National`, `e.164`.
-- Selection updates `ContactListViewModel.selectedFormatType`, recalculates pending contacts and
-  previews immediately, and logs `.formatTypeSelected`.
-- **Rationale:** Covers all three `PhoneNumberKit` standard formats; omits static examples in picker
-  rows to stay compact while the live list below previews actual formatted numbers.
-- **Files:** `FormatTypeView.swift`, `Contact.swift`, `SelectionIndicatorView.swift`,
-  `ContactListViewModel.swift`, `cleandialTests/cleandialTests.swift`.
+- Top scrollable dashboard header inside `ContactListView` shows `HealthSummaryCard` (animated
+  circular `AddressBookHealth` percentage ring capped at 99% while issues remain, initial-scan
+  spinner, and monospaced summary text) above a 2-column `SmartTileGrid` driven by
+  `CleanupCategory` (`Format Numbers` [Default] and `Invalid`; designed to expand in-place for
+  future Country Codes and Duplicate Merge tools).
+- Tapping a smart tile swaps the lower list section and bottom action bar in-place with `.selection`
+  haptic feedback and zero navigation push/pop.
+- Under `Format Numbers`, `FormatTypePicker` presents a compact segmented control for
+  `PhoneNumberFormat` (`International` [**Default**], `National`, `e.164`), updating pending
+  contacts immediately and logging `.formatTypeSelected`.
+- **Rationale:** Gives immediate glanceable cleanup progress and scales effortlessly into a
+  multi-tool Contacts cleanup suite without tab-bar crowding or nested navigation, while replacing
+  the old 3-row radio section with a segmented picker reclaims vertical space for contact previews.
+- **Files:** `DashboardHeaderView.swift`, `CleanupCategory.swift`, `AddressBookHealth.swift`,
+  `FormatTypeView.swift`, `Contact.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
+  `cleandialTests/cleandialTests.swift`.
 
 ### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
@@ -52,35 +60,41 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - **Files:** `ContactStoreService.swift`, `ContactListViewModel.swift`, `Contact.swift`,
   `ContactListView.swift`, `cleandialTests/cleandialTests.swift`.
 
-### 4. Contact Preview, Selective Checkboxes & Batch Formatting Save
+### 4. Monogram Preview Rows, Bulk Selection & Floating Format CTA
 
-- `Contacts` section renders only valid contacts differing from the target format
-  (`formattedPhoneNumberIfNeeded(for:)`): checkbox (`SelectionIndicatorView`, **default: checked**),
-  name + proposed number on line 1, localized label (e.g., `mobile`, `home`) + strikethrough
-  original number on line 2.
-- Empty state shows `ContentUnavailableView` ("No Contacts" — "All contact phone numbers are
-  formatted correctly") and hides the bottom-bar format button
-  (`person.crop.circle.badge.checkmark`).
-- Format tap logs `.formatContacts`, disables UI with a translucent `"Formatting..."` `ProgressView`
-  overlay, saves checked contacts via `ContactStoreService.makeUpdatedContact(from:replacing:with:)`
-  (preserving `CNLabeledValue` label and sibling numbers), logs `.formatTypeSaved`, and reloads.
-- **Rationale:** Before/after previews and labels build confidence before mutating Contacts;
-  per-number rows allow selective skips; hiding the button and skipping empty batches prevents no-op
-  writes; the overlay signals progress during large saves.
+- `Format Numbers` renders only `contactsNeedingFormatting` (`formattedPhoneNumberIfNeeded(for:)`)
+  using Option B monogram rows (`ContactView`): deterministic colored initials circle
+  (`ContactAvatarView`), name + optional capsule phone label on line 1, `ViewThatFits`
+  monospaced-digit proposed number + strikethrough original on line 2, and trailing
+  `SelectionIndicatorView` (**default: checked**; tapping anywhere on the row toggles selection).
+- Section header includes **Select All** / **Deselect All**; empty state shows green
+  `ContentUnavailableView` ("All Numbers Formatted").
+- When `.formatNumbers` is active and numbers need formatting, a floating bottom `safeAreaInset`
+  CTA pill (`.glassProminent` on iOS 26+, `.borderedProminent` capsule on iOS 17–25) shows `"Format
+  N Numbers"` (disabled when 0 selected). Tapping logs `.formatContacts`, disables UI with a
+  translucent `"Formatting..."` `ProgressView` overlay, writes checked contacts via
+  `ContactStoreService.makeUpdatedContact(from:replacing:with:)` (preserving `CNLabeledValue` label
+  and sibling numbers), logs `.formatTypeSaved`, and reloads.
+- **Rationale:** Pre-filtered monogram rows make scanning large address books faster and more
+  legible with zero per-row blur/shadow overhead; full-row tap targets and Select All / Deselect All
+  reduce friction; the contextual floating pill keeps the primary action thumb-reachable while
+  preventing no-op writes.
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `SelectionIndicatorView.swift`,
   `Contact.swift`, `ContactListViewModel.swift`, `ContactStoreService.swift`,
   `cleandialTests/cleandialTests.swift`.
 
-### 5. Invalid Contacts Section, Info Sheet & In-App Editing
+### 5. Invalid Contacts Tile, Info Sheet & In-App Editing
 
-- Unparseable numbers appear under `Invalid Contacts` (hidden when empty) via
-  `InvalidContactRowView` (name, raw number, localized label).
+- Selecting the `Invalid` smart tile displays an amber explanation banner and unparseable numbers
+  via `InvalidContactRowView` (amber monogram avatar, name + label pill, monospaced raw number, and
+  `Edit` capsule) or a green empty state ("No Invalid Contacts").
 - Section `info.circle` opens `InvalidContactsInfoView` as a `.medium`-detent sheet
   (`Sheet.invalidContactsInfo`) with yellow `WarningHeaderView`; tapping a row opens
   `ContactDetailView` (`UIViewControllerRepresentable` wrapping `CNContactViewController`,
   `allowsEditing = true`).
-- **Rationale:** Prevents corrupting short codes, extensions, or typos while enabling direct in-app
-  repair instead of a dead-end warning.
+- **Rationale:** Surfaces unparseable short codes, extensions, and typos as a first-class cleanup
+  tile without corrupting them or burying the main formatter list, while enabling direct in-app
+  repair.
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `InvalidContactsInfoView.swift`,
   `WarningHeaderView.swift`, `ContactDetailView.swift`, `Sheet.swift`.
 

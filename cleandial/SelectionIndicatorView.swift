@@ -6,10 +6,12 @@ struct SelectionIndicatorView: View {
   var body: some View {
     if isSelected {
       Image(systemName: "checkmark.circle.fill")
-        .foregroundStyle(.blue)
+        .font(.title3)
+        .foregroundStyle(Color.accentColor)
     } else {
       Image(systemName: "circle")
-        .foregroundStyle(.gray)
+        .font(.title3)
+        .foregroundStyle(Color(uiColor: .tertiaryLabel))
     }
   }
 }
