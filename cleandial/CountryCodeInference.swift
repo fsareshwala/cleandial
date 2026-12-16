@@ -393,7 +393,7 @@ struct CountryCodeItem: Identifiable, Sendable {
   var isChecked: Bool
   var isUserOverridden: Bool = false
 
-  var id: UUID {
+  var id: String {
     contact.id
   }
 

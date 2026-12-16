@@ -3,7 +3,7 @@ import SwiftUI
 private enum CountryPickerTarget: Identifiable {
   case defaultCountry
   case activeCountries
-  case itemOverride(UUID)
+  case itemOverride(String)
 
   var id: String {
     switch self {
@@ -11,10 +11,14 @@ private enum CountryPickerTarget: Identifiable {
       "defaultCountry"
     case .activeCountries:
       "activeCountries"
-    case .itemOverride(let uuid):
-      "override-\(uuid.uuidString)"
+    case .itemOverride(let itemID):
+      "override-\(itemID)"
     }
   }
+}
+
+private struct DuplicatePreviewTarget: Identifiable, Equatable {
+  let id: String
 }
 
 struct ContactListView: View {
@@ -23,7 +27,7 @@ struct ContactListView: View {
   @State private var isFormattingInProgress: Bool = false
   @State private var selectedInvalidContact: Contact?
   @State private var countryPickerTarget: CountryPickerTarget?
-  @State private var previewingDuplicateGroup: DuplicateGroup?
+  @State private var duplicatePreviewTarget: DuplicatePreviewTarget?
   @State private var showingMergeConfirmation: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
@@ -51,7 +55,19 @@ struct ContactListView: View {
       }
       .sensoryFeedback(.selection, trigger: viewModel.selectedFormatType)
       .sensoryFeedback(.selection, trigger: viewModel.selectedCategory)
-      .sheet(item: $selectedInvalidContact) { contact in
+      .onChange(of: viewModel.duplicateGroups.map(\.id)) { _, currentIDs in
+        if let target = duplicatePreviewTarget, !currentIDs.contains(target.id) {
+          duplicatePreviewTarget = nil
+        }
+      }
+      .sheet(
+        item: $selectedInvalidContact,
+        onDismiss: {
+          Task {
+            await viewModel.getContacts()
+          }
+        }
+      ) { contact in
         ContactDetailView(contact: contact.deviceContact)
       }
       .sheet(item: $activeSheet) { sheet in
@@ -60,13 +76,25 @@ struct ContactListView: View {
       .sheet(item: $countryPickerTarget) { target in
         countryPickerSheetContent(for: target)
       }
-      .sheet(item: $previewingDuplicateGroup) { group in
-        DuplicateGroupDetailSheet(
-          group: group,
-          onMergeGroup: {
-            mergeSingleGroup(id: group.id)
-          }
-        )
+      .sheet(item: $duplicatePreviewTarget) { target in
+        if let group = viewModel.duplicateGroups.first(where: { $0.id == target.id }) {
+          DuplicateGroupDetailSheet(
+            group: group,
+            onMergeGroup: {
+              mergeSingleGroup(id: group.id)
+            }
+          )
+        }
+      }
+      .alert(
+        "Couldn't Save All Changes",
+        isPresented: operationErrorBinding
+      ) {
+        Button("OK", role: .cancel) {
+          viewModel.operationErrorMessage = nil
+        }
+      } message: {
+        Text(viewModel.operationErrorMessage ?? "")
       }
       .confirmationDialog(
         mergeConfirmationTitle,
@@ -103,6 +131,7 @@ struct ContactListView: View {
           }) {
             Image(systemName: "info.circle")
           }
+          .disabled(isFormattingInProgress)
           .accessibilityLabel("About Clean Dial")
         }
       }
@@ -189,13 +218,17 @@ struct ContactListView: View {
 
     Section {
       if pendingContacts.isEmpty {
-        EmptyStateRowView(
-          title: "All Numbers Formatted",
-          description:
-            "All numbers with a country code already match \(viewModel.selectedFormatType.displayName) format.",
-          systemImage: "checkmark.circle.fill",
-          iconColor: .green
-        )
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else {
+          EmptyStateRowView(
+            title: "All Numbers Formatted",
+            description:
+              "All numbers with a country code already match \(viewModel.selectedFormatType.displayName) format.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
       } else {
         ForEach(pendingContacts) { contact in
           if let formatted = contact.formattedPhoneNumberIfNeeded(
@@ -240,13 +273,17 @@ struct ContactListView: View {
 
     if viewModel.countryCodeItems.isEmpty {
       Section {
-        EmptyStateRowView(
-          title: "All Country Codes Present",
-          description:
-            "Every valid phone number in your address book already includes a country code.",
-          systemImage: "checkmark.circle.fill",
-          iconColor: .green
-        )
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else {
+          EmptyStateRowView(
+            title: "All Country Codes Present",
+            description:
+              "Every valid phone number in your address book already includes a country code.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
       }
       .id("country-codes-empty")
     } else {
@@ -262,9 +299,6 @@ struct ContactListView: View {
               },
               onTapMoreCountries: {
                 countryPickerTarget = .itemOverride(item.id)
-              },
-              onToggleCheck: {
-                viewModel.toggleCountryCodeSelection(for: item.id)
               }
             )
           }
@@ -328,12 +362,16 @@ struct ContactListView: View {
   private var duplicatesSections: some View {
     if viewModel.duplicateGroups.isEmpty {
       Section {
-        EmptyStateRowView(
-          title: "No Duplicate Contacts",
-          description: "No duplicate contact cards were found in your address book.",
-          systemImage: "checkmark.circle.fill",
-          iconColor: .green
-        )
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else {
+          EmptyStateRowView(
+            title: "No Duplicate Contacts",
+            description: "No duplicate contact cards were found in your address book.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
       } header: {
         Text(CleanupCategory.duplicates.sectionTitle)
       }
@@ -350,7 +388,7 @@ struct ContactListView: View {
               },
               onTapPreview: {
                 FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
-                previewingDuplicateGroup = group
+                duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
               }
             )
           }
@@ -390,7 +428,7 @@ struct ContactListView: View {
               },
               onTapPreview: {
                 FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
-                previewingDuplicateGroup = group
+                duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
               }
             )
           }
@@ -413,12 +451,16 @@ struct ContactListView: View {
   private var invalidContactsSection: some View {
     Section {
       if viewModel.invalidContacts.isEmpty {
-        EmptyStateRowView(
-          title: "No Invalid Contacts",
-          description: "Every phone number in your address book was parsed successfully.",
-          systemImage: "checkmark.circle.fill",
-          iconColor: .green
-        )
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else {
+          EmptyStateRowView(
+            title: "No Invalid Contacts",
+            description: "Every phone number in your address book was parsed successfully.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
       } else {
         ForEach(viewModel.invalidContacts) { contact in
           Button(action: {
@@ -622,7 +664,7 @@ struct ContactListView: View {
       .frame(maxWidth: .infinity, minHeight: 28)
     }
     .tint(bottomActionTint)
-    .disabled(selectedCount == 0)
+    .disabled(selectedCount == 0 || isFormattingInProgress)
 
     Group {
       if #available(iOS 26.0, *) {
@@ -665,19 +707,53 @@ struct ContactListView: View {
     }
   }
 
-  private var formattingOverlay: some View {
-    VStack {
-      ProgressView()
-        .controlSize(.large)
-      Text(overlayProgressText)
-        .padding(.top)
+  private var isInitialScanInProgress: Bool {
+    if !viewModel.hasCompletedInitialLoad && viewModel.isLoading {
+      return true
+    } else {
+      return false
     }
-    .padding(30)
-    .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .shadow(radius: 10)
+  }
+
+  private var operationErrorBinding: Binding<Bool> {
+    Binding(
+      get: {
+        if viewModel.operationErrorMessage != nil {
+          return true
+        } else {
+          return false
+        }
+      },
+      set: { isPresented in
+        if !isPresented {
+          viewModel.operationErrorMessage = nil
+        }
+      }
+    )
+  }
+
+  private var formattingOverlay: some View {
+    ZStack {
+      Color.black.opacity(0.18)
+        .ignoresSafeArea()
+
+      VStack {
+        ProgressView()
+          .controlSize(.large)
+        Text(overlayProgressText)
+          .padding(.top)
+      }
+      .padding(30)
+      .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .shadow(radius: 10)
+    }
   }
 
   private func performPrimaryAction() {
+    guard !isFormattingInProgress else {
+      return
+    }
+
     switch viewModel.selectedCategory {
     case .formatNumbers:
       FirebaseAnalyticsLogger.shared.log(.formatContacts(viewModel.selectedFormatType))
@@ -713,6 +789,20 @@ struct ContactListView: View {
       await viewModel.mergeSingleDuplicateGroup(id: groupID)
       isFormattingInProgress = false
     }
+  }
+}
+
+private struct ScanningContactsRowView: View {
+  var body: some View {
+    VStack(spacing: 12) {
+      ProgressView()
+        .controlSize(.large)
+      Text("Scanning contacts…")
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 28)
   }
 }
 

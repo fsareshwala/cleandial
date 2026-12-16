@@ -91,7 +91,6 @@ struct NeedsReviewCountryCodeRowView: View {
   let preferredFormat: PhoneNumberFormat
   let onSelectCountry: (String) -> Void
   let onTapMoreCountries: () -> Void
-  let onToggleCheck: () -> Void
 
   var body: some View {
     HStack(alignment: .center, spacing: 12) {
@@ -165,11 +164,10 @@ struct NeedsReviewCountryCodeRowView: View {
 
       Spacer(minLength: 4)
 
-      Button(action: onToggleCheck) {
-        SelectionIndicatorView(isSelected: item.isChecked)
-      }
-      .buttonStyle(.borderless)
-      .accessibilityLabel("Toggle \(item.contact.name)")
+      Image(systemName: "questionmark.circle.fill")
+        .font(.title3)
+        .foregroundStyle(.orange.opacity(0.85))
+        .accessibilityHidden(true)
     }
     .padding(.vertical, 4)
   }
@@ -237,13 +235,10 @@ struct ReadyCountryCodeRowView: View {
 
   var body: some View {
     HStack(alignment: .center, spacing: 12) {
-      Button(action: onToggleCheck) {
-        ContactAvatarView(
-          initials: item.contact.initials,
-          colorIndex: item.contact.avatarColorIndex
-        )
-      }
-      .buttonStyle(.borderless)
+      ContactAvatarView(
+        initials: item.contact.initials,
+        colorIndex: item.contact.avatarColorIndex
+      )
 
       VStack(alignment: .leading, spacing: 4) {
         Button(action: onToggleCheck) {
@@ -281,6 +276,8 @@ struct ReadyCountryCodeRowView: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        .accessibilityValue(selectionAccessibilityValue)
+        .accessibilityAddTraits(selectionAccessibilityTraits)
 
         HStack(spacing: 6) {
           Button(action: onTapOverrideCountry) {
@@ -313,8 +310,26 @@ struct ReadyCountryCodeRowView: View {
       }
       .buttonStyle(.borderless)
       .accessibilityLabel("Toggle \(item.contact.name)")
+      .accessibilityValue(selectionAccessibilityValue)
+      .accessibilityAddTraits(selectionAccessibilityTraits)
     }
     .padding(.vertical, 3)
+  }
+
+  private var selectionAccessibilityValue: String {
+    if item.isChecked {
+      return "Selected"
+    } else {
+      return "Not selected"
+    }
+  }
+
+  private var selectionAccessibilityTraits: AccessibilityTraits {
+    if item.isChecked {
+      return .isSelected
+    } else {
+      return []
+    }
   }
 
   private var countryBadgeLabel: String {

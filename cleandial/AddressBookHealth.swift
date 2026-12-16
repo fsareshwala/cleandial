@@ -3,6 +3,7 @@ import Foundation
 /// Aggregated address book cleanliness metrics displayed in the Health Hub summary banner.
 struct AddressBookHealth: Equatable, Sendable {
   let totalContacts: Int
+  let totalContactCards: Int
   let pendingFormatCount: Int
   let missingCountryCodeCount: Int
   let duplicateGroupCount: Int
@@ -10,12 +11,14 @@ struct AddressBookHealth: Equatable, Sendable {
 
   init(
     totalContacts: Int,
+    totalContactCards: Int = 0,
     pendingFormatCount: Int,
     missingCountryCodeCount: Int = 0,
     duplicateGroupCount: Int = 0,
     invalidCount: Int
   ) {
     self.totalContacts = totalContacts
+    self.totalContactCards = totalContactCards
     self.pendingFormatCount = pendingFormatCount
     self.missingCountryCodeCount = missingCountryCodeCount
     self.duplicateGroupCount = duplicateGroupCount
@@ -26,8 +29,20 @@ struct AddressBookHealth: Equatable, Sendable {
     pendingFormatCount + missingCountryCodeCount + duplicateGroupCount + invalidCount
   }
 
+  private var evaluatedDenominator: Int {
+    if totalContacts > 0 {
+      return max(totalContacts, issueCount)
+    }
+
+    if totalContactCards > 0 {
+      return max(totalContactCards, issueCount)
+    }
+
+    return issueCount
+  }
+
   var cleanCount: Int {
-    max(0, totalContacts - issueCount)
+    max(0, evaluatedDenominator - issueCount)
   }
 
   var isAllClean: Bool {
@@ -39,7 +54,8 @@ struct AddressBookHealth: Equatable, Sendable {
   }
 
   var percentage: Int {
-    guard totalContacts > 0 else {
+    let denominator = evaluatedDenominator
+    guard denominator > 0 else {
       return 100
     }
 
@@ -47,7 +63,7 @@ struct AddressBookHealth: Equatable, Sendable {
       return 100
     }
 
-    let raw = Int((Double(cleanCount) / Double(totalContacts) * 100.0).rounded())
+    let raw = Int((Double(cleanCount) / Double(denominator) * 100.0).rounded())
     return min(99, max(0, raw))
   }
 
@@ -56,21 +72,45 @@ struct AddressBookHealth: Equatable, Sendable {
   }
 
   var summaryText: String {
-    guard totalContacts > 0 else {
-      return "No phone numbers found"
+    if totalContacts == 0 {
+      guard totalContactCards > 0 else {
+        return "No phone numbers found"
+      }
+
+      let cardWord: String
+      if totalContactCards == 1 {
+        cardWord = "contact"
+      } else {
+        cardWord = "contacts"
+      }
+
+      if issueCount == 0 {
+        return "\(totalContactCards) \(cardWord) • All clean"
+      }
+
+      return "\(totalContactCards) \(cardWord) • \(reviewItemsSuffix)"
     }
 
-    let contactWord: String
+    let numberWord: String
     if totalContacts == 1 {
-      contactWord = "number"
+      numberWord = "number"
     } else {
-      contactWord = "numbers"
+      numberWord = "numbers"
     }
 
     if issueCount == 0 {
-      return "\(totalContacts) \(contactWord) • All clean"
+      return "\(totalContacts) \(numberWord) • All clean"
     }
 
+    if issueCount > totalContacts && duplicateGroupCount > 0 {
+      let cardCount = max(totalContactCards, duplicateGroupCount * 2)
+      return "\(totalContacts) \(numberWord), \(cardCount) contacts • \(reviewItemsSuffix)"
+    }
+
+    return "\(totalContacts) \(numberWord) • \(reviewItemsSuffix)"
+  }
+
+  private var reviewItemsSuffix: String {
     let itemWord: String
     if issueCount == 1 {
       itemWord = "item"
@@ -78,6 +118,6 @@ struct AddressBookHealth: Equatable, Sendable {
       itemWord = "items"
     }
 
-    return "\(totalContacts) \(contactWord) • \(issueCount) \(itemWord) to review"
+    return "\(issueCount) \(itemWord) to review"
   }
 }

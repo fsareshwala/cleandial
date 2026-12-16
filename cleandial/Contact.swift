@@ -1,8 +1,9 @@
 import Contacts
+import Foundation
 import PhoneNumberKit
 
 extension PhoneNumberFormat {
-  static let allOptions: [PhoneNumberFormat] = [.international, .national, .e164]
+  static let allOptions: [PhoneNumberFormat] = [.international, .e164]
 
   var displayName: String {
     switch self {
@@ -31,7 +32,7 @@ struct Contact: Identifiable, @unchecked Sendable {
   static let sharedPhoneNumberUtility = PhoneNumberUtility()
   static let avatarPaletteCount = 8
 
-  let id = UUID()
+  let id: String
   private let phoneNumberUtility: PhoneNumberUtility
 
   let deviceContact: CNContact
@@ -48,7 +49,6 @@ struct Contact: Identifiable, @unchecked Sendable {
   let avatarColorIndex: Int
 
   private let formattedInternational: String?
-  private let formattedNational: String?
   private let formattedE164: String?
 
   var isChecked: Bool = true
@@ -59,13 +59,25 @@ struct Contact: Identifiable, @unchecked Sendable {
     isChecked: Bool = true,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) {
+    self.id = "\(deviceContact.identifier):\(devicePhoneNumber.identifier)"
     self.deviceContact = deviceContact
     self.devicePhoneNumber = devicePhoneNumber
     self.isChecked = isChecked
     self.phoneNumberUtility = phoneNumberUtility
 
-    let resolvedName =
-      CNContactFormatter.string(from: deviceContact, style: .fullName) ?? "Unknown name"
+    let formattedFullName = CNContactFormatter.string(from: deviceContact, style: .fullName)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedName: String
+    if let formattedFullName, !formattedFullName.isEmpty {
+      resolvedName = formattedFullName
+    } else if deviceContact.isKeyAvailable(CNContactOrganizationNameKey),
+      !deviceContact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      resolvedName = deviceContact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+    } else {
+      resolvedName = "Unknown name"
+    }
+
     self.name = resolvedName
     self.initials = Self.makeInitials(from: resolvedName)
     self.avatarColorIndex = Self.makeAvatarColorIndex(for: resolvedName)
@@ -86,22 +98,38 @@ struct Contact: Identifiable, @unchecked Sendable {
     }
 
     let parsed: PhoneNumber
-    do {
-      parsed = try phoneNumberUtility.parse(sanitizedPhoneNumber, ignoreType: true)
-    } catch {
+    if sanitizedPhoneNumber.isEmpty
+      || CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitizedPhoneNumber)
+    {
       parsed = PhoneNumber.notPhoneNumber()
+    } else {
+      let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+      let parseInput = CountryCodeResolver.normalizeExtensionForParsing(sanitizedPhoneNumber)
+      do {
+        parsed = try phoneNumberUtility.parse(
+          parseInput,
+          withRegion: safeRegion,
+          ignoreType: true
+        )
+      } catch {
+        parsed = PhoneNumber.notPhoneNumber()
+      }
     }
 
     self.parsedPhoneNumber = parsed
 
     if parsed == PhoneNumber.notPhoneNumber() {
       self.formattedInternational = nil
-      self.formattedNational = nil
       self.formattedE164 = nil
     } else {
-      self.formattedInternational = phoneNumberUtility.format(parsed, toType: .international)
-      self.formattedNational = phoneNumberUtility.format(parsed, toType: .national)
-      self.formattedE164 = phoneNumberUtility.format(parsed, toType: .e164)
+      let internationalString = phoneNumberUtility.format(parsed, toType: .international)
+      self.formattedInternational = internationalString
+      if let ext = parsed.numberExtension, !ext.isEmpty {
+        // E.164 omits extensions; retain International formatting so extensions are never lost.
+        self.formattedE164 = internationalString
+      } else {
+        self.formattedE164 = phoneNumberUtility.format(parsed, toType: .e164)
+      }
     }
   }
 
@@ -135,6 +163,10 @@ struct Contact: Identifiable, @unchecked Sendable {
   }
 
   func formatPhoneNumber(_ toFormat: PhoneNumberFormat) -> String {
+    guard hasValidPhoneNumber else {
+      return phoneNumber
+    }
+
     switch toFormat {
     case .international:
       if let formattedInternational {
@@ -143,14 +175,14 @@ struct Contact: Identifiable, @unchecked Sendable {
 
       return phoneNumberUtility.format(parsedPhoneNumber, toType: .international)
     case .national:
-      if let formattedNational {
-        return formattedNational
-      }
-
       return phoneNumberUtility.format(parsedPhoneNumber, toType: .national)
     case .e164:
       if let formattedE164 {
         return formattedE164
+      }
+
+      if let ext = parsedPhoneNumber.numberExtension, !ext.isEmpty {
+        return phoneNumberUtility.format(parsedPhoneNumber, toType: .international)
       }
 
       return phoneNumberUtility.format(parsedPhoneNumber, toType: .e164)
