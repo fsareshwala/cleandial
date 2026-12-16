@@ -847,6 +847,61 @@ struct ContactListViewModelTests {
     #expect(savedNumbers["UnambiguousSG"] == "+65 9123 4567")
     #expect(analytics.loggedEvents.contains(.addCountryCodes(count: 3)))
   }
+
+  @Test func duplicatesFlowIngestsZeroPhoneCardsAndMergesSelectedOrSingleGroups() async {
+    let store = MockContactStore()
+    let analytics = MockAnalyticsLogger()
+    let prefs = makeIsolatedPreferences(defaultRegion: "US")
+
+    store.contactsToStream = [
+      makeContact(givenName: "Aria", familyName: "Lin", phoneNumber: "+1 415-555-0190"),
+      makeContact(givenName: "Aria", familyName: "Lin", phoneNumber: "(415) 555-0190"),
+      makeContact(givenName: "Maya", familyName: "Patel", phoneNumber: "+1 415-555-0144"),
+    ]
+    store.phonelessContactsToStream = [
+      makeCNContact(
+        givenName: "Maya",
+        familyName: "Patel",
+        emails: ["maya@studio.io"]
+      )
+    ]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+
+    #expect(viewModel.anyDuplicateGroups())
+    #expect(viewModel.count(for: .duplicates) == 2)
+    #expect(viewModel.readyDuplicateGroups.count == 1)
+    #expect(viewModel.needsReviewDuplicateGroups.count == 1)
+    #expect(viewModel.selectedDuplicateGroupCount == 1)
+    #expect(viewModel.allReadyDuplicateGroupsSelected)
+    #expect(viewModel.addressBookHealth.duplicateGroupCount == 2)
+
+    viewModel.setAllReadyDuplicateGroupsChecked(false)
+    #expect(viewModel.selectedDuplicateGroupCount == 0)
+    #expect(!viewModel.allReadyDuplicateGroupsSelected)
+
+    let readyID = try! #require(viewModel.readyDuplicateGroups.first?.id)
+    let reviewID = try! #require(viewModel.needsReviewDuplicateGroups.first?.id)
+
+    viewModel.toggleDuplicateGroupSelection(for: readyID)
+    #expect(viewModel.selectedDuplicateGroupCount == 1)
+
+    await viewModel.mergeSelectedDuplicates()
+    #expect(store.mergedOperationBatches.count == 1)
+    #expect(store.mergedOperationBatches[0].count == 1)
+    #expect(analytics.loggedEvents.contains(.mergeDuplicates(groupCount: 1)))
+
+    await viewModel.mergeSingleDuplicateGroup(id: reviewID)
+    #expect(store.mergedOperationBatches.count == 2)
+    #expect(store.mergedOperationBatches[1].count == 1)
+  }
 }
 
 // MARK: - AnalyticsEvent Tests
@@ -901,7 +956,14 @@ struct AnalyticsEventTests {
     #expect(overrideEvent.parameters == nil)
   }
 
+  @Test func duplicateEventsMatchSchema() {
+    let mergeEvent = AnalyticsEvent.mergeDuplicates(groupCount: 3)
+    #expect(mergeEvent.name == "merge_duplicates")
+    #expect(mergeEvent.parameters?["groups"] as? Int == 3)
+  }
+
   @Test(arguments: [
+    (AnalyticsEvent.viewDuplicatePreview, "view_duplicate_preview"),
     (AnalyticsEvent.viewInvalidContactDetail, "view_invalid_contact_detail"),
     (AnalyticsEvent.refreshContacts, "refresh_contacts"),
     (AnalyticsEvent.viewAbout, "view_about"),
@@ -981,7 +1043,13 @@ struct SupportingTypesTests {
     #expect(!almostClean.isAllClean)
     #expect(almostClean.summaryText == "500 numbers • 1 item to review")
 
-    let mixed = AddressBookHealth(totalContacts: 100, pendingFormatCount: 12, invalidCount: 3)
+    let mixed = AddressBookHealth(
+      totalContacts: 100,
+      pendingFormatCount: 10,
+      missingCountryCodeCount: 2,
+      duplicateGroupCount: 2,
+      invalidCount: 1
+    )
     #expect(mixed.percentage == 85)
     #expect(mixed.issueCount == 15)
     #expect(mixed.cleanCount == 85)
@@ -989,9 +1057,12 @@ struct SupportingTypesTests {
   }
 
   @Test func cleanupCategoryMetadataCoversCurrentTools() {
-    #expect(CleanupCategory.allCases == [.formatNumbers, .countryCodes, .invalidContacts])
+    #expect(
+      CleanupCategory.allCases == [.formatNumbers, .countryCodes, .duplicates, .invalidContacts]
+    )
     #expect(CleanupCategory.formatNumbers.title == "Format Numbers")
     #expect(CleanupCategory.countryCodes.title == "Country Codes")
+    #expect(CleanupCategory.duplicates.title == "Duplicates")
     #expect(CleanupCategory.invalidContacts.title == "Invalid")
   }
 }

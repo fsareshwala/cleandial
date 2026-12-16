@@ -23,6 +23,8 @@ struct ContactListView: View {
   @State private var isFormattingInProgress: Bool = false
   @State private var selectedInvalidContact: Contact?
   @State private var countryPickerTarget: CountryPickerTarget?
+  @State private var previewingDuplicateGroup: DuplicateGroup?
+  @State private var showingMergeConfirmation: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
 
@@ -57,6 +59,30 @@ struct ContactListView: View {
       }
       .sheet(item: $countryPickerTarget) { target in
         countryPickerSheetContent(for: target)
+      }
+      .sheet(item: $previewingDuplicateGroup) { group in
+        DuplicateGroupDetailSheet(
+          group: group,
+          onMergeGroup: {
+            mergeSingleGroup(id: group.id)
+          }
+        )
+      }
+      .confirmationDialog(
+        mergeConfirmationTitle,
+        isPresented: $showingMergeConfirmation,
+        titleVisibility: .visible
+      ) {
+        Button("Merge Contacts", role: .destructive) {
+          executeBatchDuplicateMerge()
+        }
+
+        Button("Cancel", role: .cancel) {
+        }
+      } message: {
+        Text(
+          "All unique phone numbers, emails, addresses, photos, and details will be combined onto one contact per group, and redundant cards will be deleted."
+        )
       }
       .disabled(isFormattingInProgress)
       .overlay {
@@ -121,6 +147,8 @@ struct ContactListView: View {
       formatNumbersSections
     case .countryCodes:
       countryCodesSections
+    case .duplicates:
+      duplicatesSections
     case .invalidContacts:
       invalidContactsSection
     }
@@ -296,6 +324,92 @@ struct ContactListView: View {
     }
   }
 
+  @ViewBuilder
+  private var duplicatesSections: some View {
+    if viewModel.duplicateGroups.isEmpty {
+      Section {
+        EmptyStateRowView(
+          title: "No Duplicate Contacts",
+          description: "No duplicate contact cards were found in your address book.",
+          systemImage: "checkmark.circle.fill",
+          iconColor: .green
+        )
+      } header: {
+        Text(CleanupCategory.duplicates.sectionTitle)
+      }
+      .id("duplicates-empty")
+    } else {
+      let readyGroups = viewModel.readyDuplicateGroups
+      if !readyGroups.isEmpty {
+        Section {
+          ForEach(readyGroups) { group in
+            DuplicateGroupRowView(
+              group: group,
+              onToggleCheck: {
+                viewModel.toggleDuplicateGroupSelection(for: group.id)
+              },
+              onTapPreview: {
+                FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
+                previewingDuplicateGroup = group
+              }
+            )
+          }
+        } header: {
+          HStack {
+            Text("Ready to Merge (\(readyGroups.count))")
+              .monospacedDigit()
+
+            Spacer()
+
+            Button(selectAllReadyDuplicatesTitle) {
+              let nextState: Bool
+              if viewModel.allReadyDuplicateGroupsSelected {
+                nextState = false
+              } else {
+                nextState = true
+              }
+
+              viewModel.setAllReadyDuplicateGroupsChecked(nextState)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.purple)
+            .textCase(nil)
+          }
+        }
+        .id("duplicates-ready")
+      }
+
+      let reviewGroups = viewModel.needsReviewDuplicateGroups
+      if !reviewGroups.isEmpty {
+        Section {
+          ForEach(reviewGroups) { group in
+            DuplicateGroupRowView(
+              group: group,
+              onToggleCheck: {
+                viewModel.toggleDuplicateGroupSelection(for: group.id)
+              },
+              onTapPreview: {
+                FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
+                previewingDuplicateGroup = group
+              }
+            )
+          }
+        } header: {
+          HStack {
+            Text("Needs Review (\(reviewGroups.count))")
+              .monospacedDigit()
+            Spacer()
+            Text("Verify same person")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .textCase(nil)
+          }
+        }
+        .id("duplicates-review")
+      }
+    }
+  }
+
   private var invalidContactsSection: some View {
     Section {
       if viewModel.invalidContacts.isEmpty {
@@ -380,6 +494,8 @@ struct ContactListView: View {
       return viewModel.anyContactNeedsFormatting()
     case .countryCodes:
       return viewModel.anyContactMissingCountryCode()
+    case .duplicates:
+      return viewModel.anyDuplicateGroups()
     case .invalidContacts:
       return false
     }
@@ -398,6 +514,23 @@ struct ContactListView: View {
       return "Deselect All"
     } else {
       return "Select All"
+    }
+  }
+
+  private var selectAllReadyDuplicatesTitle: String {
+    if viewModel.allReadyDuplicateGroupsSelected {
+      return "Deselect All"
+    } else {
+      return "Select All"
+    }
+  }
+
+  private var mergeConfirmationTitle: String {
+    let count = viewModel.selectedDuplicateGroupCount
+    if count == 1 {
+      return "Merge 1 Duplicate Group?"
+    } else {
+      return "Merge \(count) Duplicate Groups?"
     }
   }
 
@@ -421,6 +554,15 @@ struct ContactListView: View {
       } else {
         return "Add Country Code to \(count) Numbers"
       }
+    case .duplicates:
+      let count = viewModel.selectedDuplicateGroupCount
+      if count == 0 {
+        return "Select Duplicates to Merge"
+      } else if count == 1 {
+        return "Merge 1 Duplicate Group"
+      } else {
+        return "Merge \(count) Duplicate Groups"
+      }
     case .invalidContacts:
       return ""
     }
@@ -432,6 +574,8 @@ struct ContactListView: View {
       return "person.crop.circle.badge.checkmark"
     case .countryCodes:
       return "globe"
+    case .duplicates:
+      return "person.2.fill"
     case .invalidContacts:
       return "checkmark.circle"
     }
@@ -443,6 +587,8 @@ struct ContactListView: View {
       return viewModel.selectedFormatCount
     case .countryCodes:
       return viewModel.selectedCountryCodeCount
+    case .duplicates:
+      return viewModel.selectedDuplicateGroupCount
     case .invalidContacts:
       return 0
     }
@@ -454,6 +600,8 @@ struct ContactListView: View {
       return .accentColor
     case .countryCodes:
       return .teal
+    case .duplicates:
+      return .purple
     case .invalidContacts:
       return .accentColor
     }
@@ -505,10 +653,15 @@ struct ContactListView: View {
   // MARK: - Formatting Overlay & Actions
 
   private var overlayProgressText: String {
-    if viewModel.selectedCategory == .countryCodes {
-      return "Adding Country Codes..."
-    } else {
+    switch viewModel.selectedCategory {
+    case .formatNumbers:
       return "Formatting..."
+    case .countryCodes:
+      return "Adding Country Codes..."
+    case .duplicates:
+      return "Merging Contacts..."
+    case .invalidContacts:
+      return "Updating..."
     }
   }
 
@@ -539,8 +692,26 @@ struct ContactListView: View {
         await viewModel.saveCountryCodes()
         isFormattingInProgress = false
       }
+    case .duplicates:
+      showingMergeConfirmation = true
     case .invalidContacts:
       break
+    }
+  }
+
+  private func executeBatchDuplicateMerge() {
+    isFormattingInProgress = true
+    Task {
+      await viewModel.mergeSelectedDuplicates()
+      isFormattingInProgress = false
+    }
+  }
+
+  private func mergeSingleGroup(id groupID: String) {
+    isFormattingInProgress = true
+    Task {
+      await viewModel.mergeSingleDuplicateGroup(id: groupID)
+      isFormattingInProgress = false
     }
   }
 }

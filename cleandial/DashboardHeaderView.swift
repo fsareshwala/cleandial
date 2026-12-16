@@ -203,6 +203,8 @@ private struct SmartTileButton: View {
           return 38
         case .countryCodes:
           return 6
+        case .duplicates:
+          return 3
         case .invalidContacts:
           return 5
         }

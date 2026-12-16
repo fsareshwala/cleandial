@@ -27,8 +27,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 - Scrollable top header in `ContactListView` shows `HealthSummaryCard` (animated circular
   `AddressBookHealth` ring capped at 99% while issues remain, initial-scan spinner, monospaced
-  summary) above a 2-column `SmartTileGrid` driven by `CleanupCategory` (`Format Numbers` [Default],
-  `Country Codes`, and `Invalid`, expanding in-place for future Duplicate Merge tools).
+  summary) above a 2×2 `SmartTileGrid` driven by `CleanupCategory` (`Format Numbers` [**Default**],
+  `Country Codes`, `Duplicates`, and `Invalid`).
 - Tapping a tile swaps the lower section and bottom CTA in-place (`.selection` haptics, zero push
   navigation). Under `Format Numbers`, segmented `FormatTypePicker` selects `PhoneNumberFormat`
   (`International` [**Default**], `National`, `e.164`), updating previews immediately and logging
@@ -44,21 +44,26 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 ### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
-- `ContactStoreService.fetchContacts()` streams one `Contact` per phone number (`AGENTS.md §3`),
-  fetching postal, email, organization, and family-name descriptors alongside required keys, parsing
-  via `PhoneNumberUtility.parse(_:ignoreType: true)` (stripping invisible directional Unicode marks),
-  and precomputing `hasExplicitCountryCode`, name, label, monogram `initials` / `avatarColorIndex`,
-  and all 3 formatted strings off the main thread (`AGENTS.md §3`).
+- `ContactStoreService.fetchContactRecords()` streams `.phoneEntry(Contact)` per phone number and
+  `.phonelessContact(CNContact)` for 0-phone cards (`fetchContacts()` projects `.phoneEntry`,
+  preserving `AGENTS.md §3`), fetching name, work, phonetic, email, postal, URL, social, IM,
+  relation, birthday, date, and thumbnail descriptors alongside required keys (never
+  `CNContactNoteKey`, deferring full-res `CNContactImageDataKey` until merge execution), parsing via
+  `PhoneNumberUtility.parse(_:ignoreType: true)` (stripping invisible directional Unicode marks), and
+  precomputing `hasExplicitCountryCode`, name, label, monogram `initials` / `avatarColorIndex`, and
+  all 3 formatted strings off the main thread (`AGENTS.md §3`).
 - `ContactListViewModel.getContacts()` ingests in guarded 50-item batches (`AGENTS.md §3`), builds an
-  on-device `AddressBookCountryProfile` and resolves non-`+` numbers off-thread into
-  `countryCodeItems` or `invalidContacts`, sorts all lists alphabetically by `CNContactFormatter`
-  full name (fallback `"Unknown name"`), and auto-reloads on launch (`init`), `.active`
-  `scenePhase`, `.refreshable`, and post-save.
+  on-device `AddressBookCountryProfile`, resolves non-`+` numbers into `countryCodeItems` or
+  `invalidContacts`, detects `duplicateGroups` across all unique `CNContact` cards (`§10`) off-thread,
+  sorts lists alphabetically by `CNContactFormatter` full name (fallback `"Unknown name"`), and
+  auto-reloads on launch (`init`), `.active` `scenePhase`, `.refreshable`, and post-save.
 - **Rationale:** Foreground and pull-to-refresh syncing immediately reflects edits made in Contacts
-  or in-app; streaming, background country-code resolution, and guards keep large address books fast
-  and crash-free (`AGENTS.md §3`).
+  or in-app; streaming 0-phone cards enables phone-only + email-only duplicate detection without
+  altering per-number rows, while background country-code/duplicate analysis and guards keep large
+  address books fast and crash-free (`AGENTS.md §3`).
 - **Files:** `ContactStoreService.swift`, `ContactListViewModel.swift`, `Contact.swift`,
-  `CountryCodeInference.swift`, `ContactListView.swift`, `cleandialTests/cleandialTests.swift`.
+  `CountryCodeInference.swift`, `DuplicateContactsEngine.swift`, `ContactListView.swift`,
+  `cleandialTests/cleandialTests.swift`.
 
 ### 4. Monogram Preview Rows, Bulk Selection & Floating Format CTA
 
@@ -118,9 +123,10 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 - `AppDelegate` configures `FirebaseCore`, `FirebaseAnalyticsWithoutAdIdSupport`, and
   `FirebaseCrashlytics` with `DEBUG` collection and ad-network registration disabled (`AGENTS.md §3`).
-- Emits 13 typed `AnalyticsEvent` cases via `FirebaseAnalyticsLogger` (canonical names/parameters in
+- Emits 15 typed `AnalyticsEvent` cases via `FirebaseAnalyticsLogger` (canonical names/parameters in
   `AnalyticsService.swift`), covering formatting (`format_contacts`, `AnalyticsEventSelectItem` /
   `select_item` for saved format), format selection, country-code addition/default/override,
+  duplicate merging (`merge_duplicates`) and previewing (`view_duplicate_preview`),
   invalid-contact detail, refresh, About/Privacy/Other Apps taps, authorization, and settings.
 - **Rationale:** Tracks feature usage and crashes without contact data or ad IDs; `DEBUG` opt-out
   keeps dev traffic out of metrics, and typed events prevent schema drift and support unit tests.
@@ -176,3 +182,42 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - **Files:** `CountryCatalog.swift`, `CountryCodeInference.swift`, `CountryCodesSectionView.swift`,
   `CountryPickerSheet.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
   `ContactStoreService.swift`, `cleandialTests/cleandialTests.swift`.
+
+### 10. Duplicate Contact Detection, Preview & Non-Destructive Merging
+
+- Selecting `Duplicates` displays detected multi-card clusters (`EmptyStateRowView` "No Duplicate
+  Contacts" when empty) built by `DuplicateDetector` using `O(n)` inverted-index hash buckets
+  (canonical E.164 / resolved country-code phone keys, case-folded emails, diacritic-folded full
+  names, and org-only names) and Union-Find connected components across all unique `CNContact`
+  records (deduplicated by `identifier`, including 0-phone cards, while respecting iOS unified
+  contacts via `CNContactFetchRequest.unifyResults = true`).
+- **Confidence tiers:**
+  - **Ready to Merge (checked by default):** Exact duplicate cards, or cards sharing a canonical
+    phone number or email address with identical, compatible (single-name subset, 1-letter initial,
+    or missing middle name), or one-side-blank names, with **Select All** / **Deselect All**.
+  - **Needs Review (unchecked by default):** Exact same full name (or org-only name) with **no**
+    shared phone or email (surfacing phone-only + email-only cards for the same person without
+    auto-merging common-name collisions), or shared phone/email with **distinct conflicting given
+    names** (preventing spouses or family members sharing a landline from being auto-merged).
+- `DuplicateGroupRowView` renders an overlapping monogram avatar stack, card-count badge, reason
+  pill, combined summary, and a **Preview** capsule opening `DuplicateGroupDetailSheet` (logs
+  `.viewDuplicatePreview`), which shows the synthesized merged contact with `+ Added` badges above
+  each source card (`Kept as Primary` vs `Merged & Removed`) and a single-group merge CTA.
+- Floating purple CTA (`"Merge N Duplicate Groups"`) presents a `.confirmationDialog` before calling
+  `ContactStoreService.mergeDuplicateGroups(_:)` (logs `.mergeDuplicates(groupCount:)`):
+  `ContactMerger` updates the richest primary survivor `CNContact` in-place (preserving unentitled
+  notes and survivor `CNLabeledValue` identifiers, collapsing duplicate phones while upgrading to
+  explicit `+`, combining distinct emails/URLs/social profiles/IMs/relations/dates, enriching
+  matching street+city postal addresses with missing subfields, filling empty scalar/work/phonetic
+  fields and birthdays, and lazy-fetching full-resolution `CNContactImageDataKey` only when an
+  absorbed card donates a photo), deletes absorbed cards atomically in one `CNSaveRequest` per group,
+  and preserves same-container `CNGroup` memberships best-effort.
+- **Rationale:** Hash-bucketed Union-Find clustering keeps large address books fast while handling
+  3+ card transitive duplicates cleanly; confidence tiers protect shared family landlines and common
+  names from accidental merges; updating the primary survivor in-place inside a per-group
+  `CNSaveRequest` guarantees lossless, atomic merges without requesting Apple's restricted notes
+  entitlement.
+- **Files:** `DuplicateContactsEngine.swift`, `DuplicatesSectionView.swift`,
+  `ContactStoreService.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
+  `CleanupCategory.swift`, `AddressBookHealth.swift`, `DashboardHeaderView.swift`,
+  `AnalyticsService.swift`, `cleandialTests/cleandialTests.swift`.

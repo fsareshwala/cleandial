@@ -7,6 +7,7 @@ import PhoneNumberKit
 final class ContactListViewModel {
   var validContacts: [Contact] = []
   var countryCodeItems: [CountryCodeItem] = []
+  var duplicateGroups: [DuplicateGroup] = []
   var invalidContacts: [Contact] = []
   var selectedFormatType: PhoneNumberFormat = .international
   var selectedCategory: CleanupCategory = .formatNumbers
@@ -22,6 +23,7 @@ final class ContactListViewModel {
   private var isFetchingContacts = false
   private let batchSize: Int
   private var nonExplicitContactsCache: [Contact] = []
+  private var allUniqueDeviceContactsCache: [CNContact] = []
 
   init(
     contactStore: any ContactStoreProviding = ContactStoreService.shared,
@@ -131,11 +133,49 @@ final class ContactListViewModel {
     )
   }
 
+  // MARK: - Derived Duplicate State
+
+  var needsReviewDuplicateGroups: [DuplicateGroup] {
+    duplicateGroups.filter { $0.needsReview }
+  }
+
+  var readyDuplicateGroups: [DuplicateGroup] {
+    duplicateGroups.filter { $0.isReadyToMerge }
+  }
+
+  var selectedDuplicateGroupCount: Int {
+    var count = 0
+    for group in duplicateGroups {
+      if group.isChecked {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  var allReadyDuplicateGroupsSelected: Bool {
+    let readyGroups = readyDuplicateGroups
+    guard !readyGroups.isEmpty else {
+      return false
+    }
+
+    let checkedReady = readyGroups.filter { $0.isChecked }.count
+    if checkedReady == readyGroups.count {
+      return true
+    } else {
+      return false
+    }
+  }
+
   var addressBookHealth: AddressBookHealth {
-    AddressBookHealth(
-      totalContacts: validContacts.count + countryCodeItems.count + invalidContacts.count,
+    let phoneRowCount = validContacts.count + countryCodeItems.count + invalidContacts.count
+    let totalCount = max(phoneRowCount, allUniqueDeviceContactsCache.count)
+    return AddressBookHealth(
+      totalContacts: totalCount,
       pendingFormatCount: pendingFormatCount,
       missingCountryCodeCount: countryCodeItems.count,
+      duplicateGroupCount: duplicateGroups.count,
       invalidCount: invalidContacts.count
     )
   }
@@ -146,6 +186,8 @@ final class ContactListViewModel {
       return pendingFormatCount
     case .countryCodes:
       return countryCodeItems.count
+    case .duplicates:
+      return duplicateGroups.count
     case .invalidContacts:
       return invalidContacts.count
     }
@@ -157,6 +199,14 @@ final class ContactListViewModel {
 
   func anyContactMissingCountryCode() -> Bool {
     if countryCodeItems.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  func anyDuplicateGroups() -> Bool {
+    if duplicateGroups.isEmpty {
       return false
     } else {
       return true
@@ -235,7 +285,7 @@ final class ContactListViewModel {
     defaultCountryRegionCode = normalized
     preferences.saveDefaultRegionCode(normalized)
     analytics.log(.defaultCountrySelected(regionCode: normalized))
-    reevaluateCachedCountryCodes()
+    reevaluateCachedCountryCodesAndDuplicates()
   }
 
   func isCountryPinned(_ regionCode: String) -> Bool {
@@ -255,7 +305,47 @@ final class ContactListViewModel {
     }
 
     preferences.savePinnedRegionCodes(pinnedCountryRegionCodes)
-    reevaluateCachedCountryCodes()
+    reevaluateCachedCountryCodesAndDuplicates()
+  }
+
+  // MARK: - Duplicate Selection & Merge Actions
+
+  func toggleDuplicateGroupSelection(for groupID: String) {
+    guard let index = duplicateGroups.firstIndex(where: { $0.id == groupID }) else {
+      return
+    }
+
+    duplicateGroups[index].isChecked.toggle()
+  }
+
+  func setAllReadyDuplicateGroupsChecked(_ isChecked: Bool) {
+    for index in duplicateGroups.indices {
+      if duplicateGroups[index].isReadyToMerge {
+        duplicateGroups[index].isChecked = isChecked
+      }
+    }
+  }
+
+  func mergeSelectedDuplicates() async {
+    let selectedGroups = duplicateGroups.filter { $0.isChecked }
+    guard !selectedGroups.isEmpty else {
+      return
+    }
+
+    let operations = selectedGroups.map(\.mergeOperation)
+    await contactStore.mergeDuplicateGroups(operations)
+    analytics.log(.mergeDuplicates(groupCount: operations.count))
+    await getContacts()
+  }
+
+  func mergeSingleDuplicateGroup(id groupID: String) async {
+    guard let group = duplicateGroups.first(where: { $0.id == groupID }) else {
+      return
+    }
+
+    await contactStore.mergeDuplicateGroups([group.mergeOperation])
+    analytics.log(.mergeDuplicates(groupCount: 1))
+    await getContacts()
   }
 
   // MARK: - Contact Loading & Saving
@@ -338,46 +428,55 @@ final class ContactListViewModel {
   private func fetchContacts() async {
     validContacts = []
     countryCodeItems = []
+    duplicateGroups = []
     invalidContacts = []
     nonExplicitContactsCache = []
+    allUniqueDeviceContactsCache = []
 
-    var allStreamedContacts: [Contact] = []
+    var allStreamedPhoneContacts: [Contact] = []
     var explicitInvalidContacts: [Contact] = []
     var pendingNonExplicit: [Contact] = []
+    var uniqueDeviceContacts: [CNContact] = []
+    var seenDeviceContactIDs: Set<String> = []
 
-    var contactBatch: [Contact] = []
-    for await contact in contactStore.fetchContacts() {
-      contactBatch.append(contact)
-      if contactBatch.count >= batchSize {
-        ingestStreamedBatch(
-          contactBatch,
-          allStreamed: &allStreamedContacts,
+    var recordBatch: [StreamedContactRecord] = []
+    for await record in contactStore.fetchContactRecords() {
+      recordBatch.append(record)
+      if recordBatch.count >= batchSize {
+        ingestStreamedRecordBatch(
+          recordBatch,
+          allStreamedPhones: &allStreamedPhoneContacts,
           explicitInvalid: &explicitInvalidContacts,
-          nonExplicit: &pendingNonExplicit
+          nonExplicit: &pendingNonExplicit,
+          uniqueDeviceContacts: &uniqueDeviceContacts,
+          seenDeviceContactIDs: &seenDeviceContactIDs
         )
-        contactBatch.removeAll(keepingCapacity: true)
+        recordBatch.removeAll(keepingCapacity: true)
       }
     }
 
-    if !contactBatch.isEmpty {
-      ingestStreamedBatch(
-        contactBatch,
-        allStreamed: &allStreamedContacts,
+    if !recordBatch.isEmpty {
+      ingestStreamedRecordBatch(
+        recordBatch,
+        allStreamedPhones: &allStreamedPhoneContacts,
         explicitInvalid: &explicitInvalidContacts,
-        nonExplicit: &pendingNonExplicit
+        nonExplicit: &pendingNonExplicit,
+        uniqueDeviceContacts: &uniqueDeviceContacts,
+        seenDeviceContactIDs: &seenDeviceContactIDs
       )
     }
 
     validContacts.sort { $0.name < $1.name }
 
     nonExplicitContactsCache = pendingNonExplicit
+    allUniqueDeviceContactsCache = uniqueDeviceContacts
     let defaultRegion = defaultCountryRegionCode
     let pinnedRegions = pinnedCountryRegionCodes
 
-    let (profile, resolvedItems, unresolvedInvalids) = await Task.detached(
+    let (profile, resolvedItems, unresolvedInvalids, detectedDuplicates) = await Task.detached(
       priority: .userInitiated
     ) {
-      let builtProfile = AddressBookCountryProfile.build(from: allStreamedContacts)
+      let builtProfile = AddressBookCountryProfile.build(from: allStreamedPhoneContacts)
       var items: [CountryCodeItem] = []
       var invalids: [Contact] = []
 
@@ -409,43 +508,62 @@ final class ContactListViewModel {
         }
       }
 
-      return (builtProfile, items, invalids)
+      let groups = DuplicateDetector.detectGroups(
+        from: uniqueDeviceContacts,
+        defaultRegionCode: defaultRegion,
+        pinnedRegionCodes: pinnedRegions,
+        countryProfile: builtProfile
+      )
+
+      return (builtProfile, items, invalids, groups)
     }.value
 
     countryProfile = profile
     countryCodeItems = resolvedItems.sorted { $0.contact.name < $1.contact.name }
+    duplicateGroups = detectedDuplicates
 
     var combinedInvalid = explicitInvalidContacts + unresolvedInvalids
     combinedInvalid.sort { $0.name < $1.name }
     invalidContacts = combinedInvalid
   }
 
-  private func ingestStreamedBatch(
-    _ batch: [Contact],
-    allStreamed: inout [Contact],
+  private func ingestStreamedRecordBatch(
+    _ batch: [StreamedContactRecord],
+    allStreamedPhones: inout [Contact],
     explicitInvalid: inout [Contact],
-    nonExplicit: inout [Contact]
+    nonExplicit: inout [Contact],
+    uniqueDeviceContacts: inout [CNContact],
+    seenDeviceContactIDs: inout Set<String>
   ) {
-    allStreamed.append(contentsOf: batch)
-    for contact in batch {
-      if contact.hasExplicitCountryCode {
-        if contact.hasValidPhoneNumber {
-          validContacts.append(contact)
-        } else {
-          explicitInvalid.append(contact)
+    for record in batch {
+      switch record {
+      case .phoneEntry(let contact):
+        let contactID = contact.deviceContact.identifier
+        if !seenDeviceContactIDs.contains(contactID) {
+          seenDeviceContactIDs.insert(contactID)
+          uniqueDeviceContacts.append(contact.deviceContact)
         }
-      } else {
-        nonExplicit.append(contact)
+
+        allStreamedPhones.append(contact)
+        if contact.hasExplicitCountryCode {
+          if contact.hasValidPhoneNumber {
+            validContacts.append(contact)
+          } else {
+            explicitInvalid.append(contact)
+          }
+        } else {
+          nonExplicit.append(contact)
+        }
+      case .phonelessContact(let deviceContact):
+        if !seenDeviceContactIDs.contains(deviceContact.identifier) {
+          seenDeviceContactIDs.insert(deviceContact.identifier)
+          uniqueDeviceContacts.append(deviceContact)
+        }
       }
     }
   }
 
-  private func reevaluateCachedCountryCodes() {
-    guard !nonExplicitContactsCache.isEmpty else {
-      return
-    }
-
-    // Preserve explicit manual user overrides by contact ID across preference changes.
+  private func reevaluateCachedCountryCodesAndDuplicates() {
     var overridesByID: [UUID: (candidate: CountryCodeCandidate, isChecked: Bool)] = [:]
     for item in countryCodeItems {
       if item.isUserOverridden {
@@ -453,60 +571,83 @@ final class ContactListViewModel {
       }
     }
 
-    var explicitInvalidOnly = validContacts.filter { !$0.hasValidPhoneNumber }
-    for existingInvalid in invalidContacts {
-      if existingInvalid.hasExplicitCountryCode {
-        explicitInvalidOnly.append(existingInvalid)
-      }
+    var duplicateChecksByID: [String: Bool] = [:]
+    for group in duplicateGroups {
+      duplicateChecksByID[group.id] = group.isChecked
     }
 
-    var newItems: [CountryCodeItem] = []
-    var unresolvedInvalids: [Contact] = []
+    if !nonExplicitContactsCache.isEmpty {
+      var explicitInvalidOnly = validContacts.filter { !$0.hasValidPhoneNumber }
+      for existingInvalid in invalidContacts {
+        if existingInvalid.hasExplicitCountryCode {
+          explicitInvalidOnly.append(existingInvalid)
+        }
+      }
 
-    for contact in nonExplicitContactsCache {
-      if let resolution = CountryCodeResolver.resolve(
-        for: contact,
+      var newItems: [CountryCodeItem] = []
+      var unresolvedInvalids: [Contact] = []
+
+      for contact in nonExplicitContactsCache {
+        if let resolution = CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: defaultCountryRegionCode,
+          pinnedRegionCodes: pinnedCountryRegionCodes,
+          profile: countryProfile
+        ) {
+          if let manual = overridesByID[contact.id] {
+            newItems.append(
+              CountryCodeItem(
+                contact: contact,
+                selectedCandidate: manual.candidate,
+                candidates: resolution.candidates,
+                confidence: resolution.confidence,
+                isChecked: manual.isChecked,
+                isUserOverridden: true
+              )
+            )
+          } else {
+            let initiallyChecked: Bool
+            if resolution.needsReview {
+              initiallyChecked = false
+            } else {
+              initiallyChecked = true
+            }
+
+            newItems.append(
+              CountryCodeItem(
+                contact: contact,
+                selectedCandidate: resolution.selectedCandidate,
+                candidates: resolution.candidates,
+                confidence: resolution.confidence,
+                isChecked: initiallyChecked
+              )
+            )
+          }
+        } else {
+          unresolvedInvalids.append(contact)
+        }
+      }
+
+      countryCodeItems = newItems.sorted { $0.contact.name < $1.contact.name }
+      var combinedInvalid = explicitInvalidOnly + unresolvedInvalids
+      combinedInvalid.sort { $0.name < $1.name }
+      invalidContacts = combinedInvalid
+    }
+
+    if allUniqueDeviceContactsCache.count >= 2 {
+      var refreshedGroups = DuplicateDetector.detectGroups(
+        from: allUniqueDeviceContactsCache,
         defaultRegionCode: defaultCountryRegionCode,
         pinnedRegionCodes: pinnedCountryRegionCodes,
-        profile: countryProfile
-      ) {
-        if let manual = overridesByID[contact.id] {
-          newItems.append(
-            CountryCodeItem(
-              contact: contact,
-              selectedCandidate: manual.candidate,
-              candidates: resolution.candidates,
-              confidence: resolution.confidence,
-              isChecked: manual.isChecked,
-              isUserOverridden: true
-            )
-          )
-        } else {
-          let initiallyChecked: Bool
-          if resolution.needsReview {
-            initiallyChecked = false
-          } else {
-            initiallyChecked = true
-          }
-
-          newItems.append(
-            CountryCodeItem(
-              contact: contact,
-              selectedCandidate: resolution.selectedCandidate,
-              candidates: resolution.candidates,
-              confidence: resolution.confidence,
-              isChecked: initiallyChecked
-            )
-          )
+        countryProfile: countryProfile
+      )
+      for index in refreshedGroups.indices {
+        if let previousCheck = duplicateChecksByID[refreshedGroups[index].id] {
+          refreshedGroups[index].isChecked = previousCheck
         }
-      } else {
-        unresolvedInvalids.append(contact)
       }
-    }
 
-    countryCodeItems = newItems.sorted { $0.contact.name < $1.contact.name }
-    var combinedInvalid = explicitInvalidOnly + unresolvedInvalids
-    combinedInvalid.sort { $0.name < $1.name }
-    invalidContacts = combinedInvalid
+      duplicateGroups = refreshedGroups
+    }
   }
 }

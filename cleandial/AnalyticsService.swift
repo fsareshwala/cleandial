@@ -8,6 +8,8 @@ enum AnalyticsEvent: Equatable, Sendable {
   case addCountryCodes(count: Int)
   case defaultCountrySelected(regionCode: String)
   case countryCodeOverridden
+  case mergeDuplicates(groupCount: Int)
+  case viewDuplicatePreview
   case viewInvalidContactDetail
   case refreshContacts
   case viewAbout
@@ -30,6 +32,10 @@ enum AnalyticsEvent: Equatable, Sendable {
       "default_country_selected"
     case .countryCodeOverridden:
       "country_code_overridden"
+    case .mergeDuplicates:
+      "merge_duplicates"
+    case .viewDuplicatePreview:
+      "view_duplicate_preview"
     case .viewInvalidContactDetail:
       "view_invalid_contact_detail"
     case .refreshContacts:
@@ -63,9 +69,12 @@ enum AnalyticsEvent: Equatable, Sendable {
       ["count": count]
     case .defaultCountrySelected(let regionCode):
       ["region": regionCode]
+    case .mergeDuplicates(let groupCount):
+      ["groups": groupCount]
     case .tapOtherApp(let name):
       ["app_name": name]
     case .countryCodeOverridden,
+      .viewDuplicatePreview,
       .viewInvalidContactDetail,
       .refreshContacts,
       .viewAbout,
