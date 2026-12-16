@@ -322,6 +322,8 @@ final class ContactListViewModel {
     ) {
       countryCodeItems[index].selectedCandidate = overrideCandidate
     } else {
+      let countryName = CountryCatalog.localizedName(for: upper)
+      operationErrorMessage = "This phone number isn't valid for \(countryName)."
       return
     }
 

@@ -9,7 +9,7 @@ private struct HydratedDetailContact: Identifiable {
 private enum CountryPickerTarget: Identifiable {
   case defaultCountry
   case activeCountries
-  case itemOverride(String)
+  case itemOverride(itemID: String, allowedRegionCodes: Set<String>)
 
   var id: String {
     switch self {
@@ -17,7 +17,7 @@ private enum CountryPickerTarget: Identifiable {
       "defaultCountry"
     case .activeCountries:
       "activeCountries"
-    case .itemOverride(let itemID):
+    case .itemOverride(let itemID, _):
       "override-\(itemID)"
     }
   }
@@ -304,7 +304,7 @@ struct ContactListView: View {
                 viewModel.selectCountryCode(regionCode, for: item.id)
               },
               onTapMoreCountries: {
-                countryPickerTarget = .itemOverride(item.id)
+                openOverridePicker(for: item)
               }
             )
           }
@@ -333,7 +333,7 @@ struct ContactListView: View {
                 viewModel.toggleCountryCodeSelection(for: item.id)
               },
               onTapOverrideCountry: {
-                countryPickerTarget = .itemOverride(item.id)
+                openOverridePicker(for: item)
               }
             )
           }
@@ -523,19 +523,35 @@ struct ContactListView: View {
           viewModel.togglePinnedCountryRegionCode(regionCode)
         }
       )
-    case .itemOverride(let itemID):
-      let currentCode =
-        viewModel.countryCodeItems.first(where: { $0.id == itemID })?
-        .selectedCandidate.regionCode ?? viewModel.defaultCountryRegionCode
+    case .itemOverride(let itemID, let allowedRegionCodes):
       CountryPickerSheet(
         title: "Select Country Code",
-        selectedRegionCode: currentCode,
+        selectedRegionCode: selectedOverrideRegionCode(for: itemID),
         prioritizedRegionCodes: viewModel.activeCountryRegionCodes,
+        allowedRegionCodes: allowedRegionCodes,
         onSelect: { regionCode in
           viewModel.selectCountryCode(regionCode, for: itemID)
         }
       )
     }
+  }
+
+  private func selectedOverrideRegionCode(for itemID: String) -> String {
+    if let matchingItem = viewModel.countryCodeItems.first(where: { $0.id == itemID }),
+      matchingItem.isReadyToApply
+    {
+      return matchingItem.selectedCandidate.regionCode
+    }
+
+    return ""
+  }
+
+  private func openOverridePicker(for item: CountryCodeItem) {
+    let allowed = CountryCodeResolver.compatibleOverrideRegionCodes(for: item.contact)
+    countryPickerTarget = .itemOverride(
+      itemID: item.id,
+      allowedRegionCodes: allowed.union(item.candidates.map(\.regionCode))
+    )
   }
 
   // MARK: - Floating Bottom Contextual Action Bar

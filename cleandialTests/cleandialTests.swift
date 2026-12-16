@@ -945,7 +945,15 @@ struct ContactListViewModelTests {
     viewModel.toggleCountryCodeSelection(for: ambiguousItem.id)
     #expect(!viewModel.countryCodeItems.first(where: { $0.id == ambiguousItem.id })!.isChecked)
 
-    // 1-tap selection of IN resolves Needs Review, checks the row, and logs override.
+    // 1-tap selection of IN resolves Needs Review, checks the row, and logs override;
+    // selecting an incompatible country surfaces an error without corrupting valid items.
+    let unambiguousINItem = try! #require(
+      viewModel.readyCountryCodeItems.first(where: { $0.contact.name == "UnambiguousIN" })
+    )
+    viewModel.selectCountryCode("US", for: unambiguousINItem.id)
+    #expect(viewModel.operationErrorMessage != nil)
+    viewModel.operationErrorMessage = nil
+
     viewModel.selectCountryCode("IN", for: ambiguousItem.id)
     #expect(viewModel.needsReviewCountryCodeItems.isEmpty)
     #expect(viewModel.selectedCountryCodeCount == 3)
@@ -1581,7 +1589,8 @@ struct CountryCodeInferenceTests {
     )
 
     // UK Sheffield "0114 312 3456" is not misread as NANP "011" -> Austria +43; and manual override
-    // on "00 91 97270 72587" to GB never produces a chimeric GB +91 candidate.
+    // on "00 91 77009 00123" to GB produces valid GB +44 (never a chimeric GB +91 candidate),
+    // while invalid/wrong-territory overrides ("415-555-0100" -> JM, "9810123456" -> US) return nil.
     let sheffield = CountryCodeResolver.resolve(
       for: makeContact(phoneNumber: "0114 312 3456"),
       defaultRegionCode: "US"
@@ -1590,12 +1599,58 @@ struct CountryCodeInferenceTests {
 
     let overrideGB = try! #require(
       CountryCodeResolver.makeOverrideCandidate(
-        for: makeContact(phoneNumber: "00 91 97270 72587"),
+        for: makeContact(phoneNumber: "00 91 74001 23456"),
         regionCode: "GB"
       )
     )
     #expect(overrideGB.regionCode == "GB")
     #expect(overrideGB.callingCode == 44)
+    #expect(overrideGB.e164 == "+447400123456")
+
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: makeContact(phoneNumber: "415-555-0100"),
+        regionCode: "JM"
+      ) == nil
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: makeContact(phoneNumber: "9810123456"),
+        regionCode: "US"
+      ) == nil
+    )
+
+    // Non-primary shared-calling-code countries accept valid shared ranges (e.g. toll-free) without
+    // accepting numbers belonging solely to another territory.
+    let canadaTollFree = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "800-555-0199"),
+        defaultRegionCode: "CA"
+      )
+    )
+    #expect(canadaTollFree.confidence == .high)
+    #expect(canadaTollFree.selectedCandidate.regionCode == "CA")
+    #expect(canadaTollFree.selectedCandidate.e164 == "+18005550199")
+
+    let jerseyTollFree = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "0800 735 4567"),
+        defaultRegionCode: "JE"
+      )
+    )
+    #expect(jerseyTollFree.confidence == .high)
+    #expect(jerseyTollFree.selectedCandidate.regionCode == "JE")
+    #expect(jerseyTollFree.selectedCandidate.e164 == "+448007354567")
+
+    let kzTollFree = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "8 800 123 4567"),
+        defaultRegionCode: "KZ"
+      )
+    )
+    #expect(kzTollFree.confidence == .high)
+    #expect(kzTollFree.selectedCandidate.regionCode == "KZ")
+    #expect(kzTollFree.selectedCandidate.e164 == "+78001234567")
 
     // Extensions (including x123, ;ext=123, and 00 IDD with ext) and .co.uk emails are preserved/detected.
     let iddExt = try! #require(

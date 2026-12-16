@@ -6,6 +6,7 @@ struct CountryPickerSheet: View {
   let title: String
   let selectedRegionCode: String
   let prioritizedRegionCodes: [String]
+  var allowedRegionCodes: Set<String>? = nil
   let onSelect: (String) -> Void
 
   @Environment(\.dismiss) private var dismiss
@@ -23,8 +24,14 @@ struct CountryPickerSheet: View {
         }
 
         Section(allCountriesSectionTitle) {
-          ForEach(filteredOptions) { option in
-            countryRow(for: option)
+          if filteredOptions.isEmpty {
+            Text("No compatible countries match your search.")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+          } else {
+            ForEach(filteredOptions) { option in
+              countryRow(for: option)
+            }
           }
         }
       }
@@ -57,11 +64,25 @@ struct CountryPickerSheet: View {
     }
   }
 
+  private var availableCatalogOptions: [CountryOption] {
+    guard let allowedRegionCodes else {
+      return CountryCatalog.allOptions
+    }
+
+    return CountryCatalog.allOptions.filter { option in
+      return allowedRegionCodes.contains(option.regionCode)
+    }
+  }
+
   private var prioritizedOptions: [CountryOption] {
     var results: [CountryOption] = []
     var seen: Set<String> = []
     for code in prioritizedRegionCodes {
       let upper = code.uppercased()
+      if let allowedRegionCodes, !allowedRegionCodes.contains(upper) {
+        continue
+      }
+
       if !seen.contains(upper), let option = CountryCatalog.option(for: upper) {
         seen.insert(upper)
         results.append(option)
@@ -73,12 +94,13 @@ struct CountryPickerSheet: View {
 
   private var filteredOptions: [CountryOption] {
     let query = trimmedQuery.lowercased()
+    let baseOptions = availableCatalogOptions
     guard !query.isEmpty else {
-      return CountryCatalog.allOptions
+      return baseOptions
     }
 
     let strippedPlusQuery = query.replacingOccurrences(of: "+", with: "")
-    return CountryCatalog.allOptions.filter { option in
+    return baseOptions.filter { option in
       if option.localizedName.lowercased().contains(query) {
         return true
       }

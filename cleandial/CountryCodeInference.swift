@@ -762,32 +762,24 @@ enum CountryCodeResolver {
       withRegion: upper,
       ignoreType: false
     ),
-      strictParsed.countryCode == option.callingCode
+      numberBelongsToTerritory(
+        strictParsed,
+        regionCode: upper,
+        phoneNumberUtility: phoneNumberUtility
+      )
     {
+      if let expectedExt = split.extensionDigits, !expectedExt.isEmpty,
+        strictParsed.numberExtension != expectedExt
+      {
+        return nil
+      }
+
       return CountryCodeCandidate(
         regionCode: upper,
         callingCode: option.callingCode,
         parsedPhoneNumber: strictParsed,
         e164: phoneNumberUtility.format(strictParsed, toType: .e164),
         internationalPreview: phoneNumberUtility.format(strictParsed, toType: .international),
-        score: 100,
-        reason: "Selected \(option.localizedName)"
-      )
-    }
-
-    if let lenientParsed = try? phoneNumberUtility.parse(
-      parseInput,
-      withRegion: upper,
-      ignoreType: true
-    ),
-      lenientParsed.countryCode == option.callingCode
-    {
-      return CountryCodeCandidate(
-        regionCode: upper,
-        callingCode: option.callingCode,
-        parsedPhoneNumber: lenientParsed,
-        e164: phoneNumberUtility.format(lenientParsed, toType: .e164),
-        internationalPreview: phoneNumberUtility.format(lenientParsed, toType: .international),
         score: 100,
         reason: "Selected \(option.localizedName)"
       )
@@ -843,10 +835,20 @@ enum CountryCodeResolver {
       if let fallbackParsed = try? phoneNumberUtility.parse(
         explicitPlus,
         withRegion: upper,
-        ignoreType: true
+        ignoreType: false
       ),
-        fallbackParsed.countryCode == option.callingCode
+        numberBelongsToTerritory(
+          fallbackParsed,
+          regionCode: upper,
+          phoneNumberUtility: phoneNumberUtility
+        )
       {
+        if let expectedExt = split.extensionDigits, !expectedExt.isEmpty,
+          fallbackParsed.numberExtension != expectedExt
+        {
+          continue
+        }
+
         return CountryCodeCandidate(
           regionCode: upper,
           callingCode: option.callingCode,
@@ -860,6 +862,97 @@ enum CountryCodeResolver {
     }
 
     return nil
+  }
+
+  /// Returns all ISO region codes in `CountryCatalog` that can validly parse `contact.phoneNumber`.
+  static func compatibleOverrideRegionCodes(
+    for contact: Contact,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> Set<String> {
+    var compatible: Set<String> = []
+    for option in CountryCatalog.allOptions {
+      if makeOverrideCandidate(
+        for: contact,
+        regionCode: option.regionCode,
+        phoneNumberUtility: phoneNumberUtility
+      ) != nil {
+        compatible.insert(option.regionCode)
+      }
+    }
+
+    return compatible
+  }
+
+  /// Verifies that `parsed` is genuinely valid in `regionCode`, including shared ranges (such as
+  /// NANP `800` toll-free in `CA` or `0800` in `JE`/`GG`/`IM`) where `PhoneNumberKit.getRegionCode`
+  /// attributes the number to the calling code's primary territory (`US`/`GB`/`RU`).
+  static func numberBelongsToTerritory(
+    _ parsed: PhoneNumber,
+    regionCode: String,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> Bool {
+    let upper = regionCode.uppercased()
+    guard let option = CountryCatalog.option(for: upper),
+      parsed.countryCode == option.callingCode
+    else {
+      return false
+    }
+
+    let matchedRegion = AddressBookCountryProfile.resolveRegion(
+      for: parsed,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    if matchedRegion == upper {
+      return true
+    }
+
+    guard let territory = phoneNumberUtility.metadata(for: upper) else {
+      return false
+    }
+
+    let adjustedNational = parsed.adjustedNationalNumber()
+    let rawNational = String(parsed.nationalNumber)
+    let descriptors: [MetadataPhoneNumberDesc?] = [
+      territory.fixedLine,
+      territory.mobile,
+      territory.tollFree,
+      territory.sharedCost,
+      territory.personalNumber,
+      territory.voip,
+      territory.premiumRate,
+      territory.pager,
+      territory.uan,
+      territory.voicemail,
+    ]
+
+    for descriptor in descriptors {
+      guard let pattern = descriptor?.nationalNumberPattern, !pattern.isEmpty else {
+        continue
+      }
+
+      if matchesEntirePattern(pattern, in: adjustedNational) {
+        return true
+      }
+
+      if adjustedNational != rawNational && matchesEntirePattern(pattern, in: rawNational) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private static func matchesEntirePattern(_ pattern: String, in text: String) -> Bool {
+    guard let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$") else {
+      return false
+    }
+
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    if regex.firstMatch(in: text, options: [], range: range) != nil {
+      return true
+    } else {
+      return false
+    }
   }
 
   // MARK: - Candidate Scoring
@@ -902,17 +995,15 @@ enum CountryCodeResolver {
         continue
       }
 
-      // Ensure PhoneNumberKit kept this exact territory rather than crossing into an out-of-pool
-      // shared-calling-code territory (e.g. NANP +1-664 MS / +1-939 PR or +7 KZ).
-      guard parsed.countryCode == option.callingCode else {
-        continue
-      }
-
-      let matchedRegion = AddressBookCountryProfile.resolveRegion(
-        for: parsed,
-        phoneNumberUtility: phoneNumberUtility
-      )
-      guard matchedRegion == region else {
+      // Ensure PhoneNumberKit kept this exact territory (or a valid shared range on its metadata)
+      // rather than crossing into an out-of-pool shared-calling-code territory.
+      guard
+        numberBelongsToTerritory(
+          parsed,
+          regionCode: region,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      else {
         continue
       }
 

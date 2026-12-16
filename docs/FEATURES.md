@@ -159,7 +159,8 @@ in `cleandialTests/cleandialTests.swift`.
     country).
   - **Ready to Add (checked):** Unique or `>= 25`-margin matches use `ReadyCountryCodeRowView` with
     **Select All** / **Deselect All**, reason tags, and tappable override pill (`🇮🇳 +91 ▾` →
-    `CountryPickerSheet`, validating target `callingCode`).
+    `CountryPickerSheet` filtered to territories whose numbering plan accepts the number, including
+    shared toll-free ranges in non-primary territories such as `CA`, `JE`, `GG`, `IM`, and `KZ`).
 - Teal CTA (`"Add Country Code to N Numbers"`) saves via
   `ContactStoreService.savePhoneNumberUpdates(_:)` in `.e164` (when selected and extension-free) or
   `.international` (never stripping `+CC`), logging `.addCountryCodes`.
