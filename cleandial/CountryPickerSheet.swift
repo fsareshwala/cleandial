@@ -271,11 +271,17 @@ struct ActiveCountriesSheet: View {
 
   private var filteredPinOptions: [CountryOption] {
     let defaultUpper = defaultRegionCode.uppercased()
+    let detectedSet = Set(detectedRegions.map { $0.regionCode.uppercased() })
+    let currentPinned = pinnedSet
     let query = trimmedQuery.lowercased()
     let strippedPlus = query.replacingOccurrences(of: "+", with: "")
 
     return CountryCatalog.allOptions.filter { option in
       if option.regionCode == defaultUpper {
+        return false
+      }
+
+      if detectedSet.contains(option.regionCode) && !currentPinned.contains(option.regionCode) {
         return false
       }
 

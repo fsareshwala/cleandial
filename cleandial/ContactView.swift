@@ -106,6 +106,24 @@ struct ContactView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityValue(selectionAccessibilityValue)
+    .accessibilityAddTraits(selectionAccessibilityTraits)
+  }
+
+  private var selectionAccessibilityValue: String {
+    if isChecked {
+      return "Selected"
+    } else {
+      return "Not selected"
+    }
+  }
+
+  private var selectionAccessibilityTraits: AccessibilityTraits {
+    if isChecked {
+      return .isSelected
+    } else {
+      return []
+    }
   }
 
   private var proposedNumberText: some View {

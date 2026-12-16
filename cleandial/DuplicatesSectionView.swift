@@ -9,13 +9,10 @@ struct DuplicateGroupRowView: View {
 
   var body: some View {
     HStack(alignment: .center, spacing: 12) {
-      Button(action: onToggleCheck) {
-        ContactAvatarView(
-          initials: group.mergedPreview.initials,
-          colorIndex: group.mergedPreview.avatarColorIndex
-        )
-      }
-      .buttonStyle(.borderless)
+      ContactAvatarView(
+        initials: group.mergedPreview.initials,
+        colorIndex: group.mergedPreview.avatarColorIndex
+      )
 
       VStack(alignment: .leading, spacing: 4) {
         Button(action: onToggleCheck) {
@@ -45,6 +42,8 @@ struct DuplicateGroupRowView: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        .accessibilityValue(selectionAccessibilityValue)
+        .accessibilityAddTraits(selectionAccessibilityTraits)
 
         HStack(spacing: 6) {
           Button(action: onTapPreview) {
@@ -76,8 +75,26 @@ struct DuplicateGroupRowView: View {
       }
       .buttonStyle(.borderless)
       .accessibilityLabel("Toggle \(group.mergedPreview.displayName)")
+      .accessibilityValue(selectionAccessibilityValue)
+      .accessibilityAddTraits(selectionAccessibilityTraits)
     }
     .padding(.vertical, 3)
+  }
+
+  private var selectionAccessibilityValue: String {
+    if group.isChecked {
+      return "Selected"
+    } else {
+      return "Not selected"
+    }
+  }
+
+  private var selectionAccessibilityTraits: AccessibilityTraits {
+    if group.isChecked {
+      return .isSelected
+    } else {
+      return []
+    }
   }
 
   private var reasonColor: Color {
