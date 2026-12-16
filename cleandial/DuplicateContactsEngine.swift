@@ -1235,6 +1235,7 @@ enum ContactMerger {
         }
       }
     }
+
     fillScalarIfEmpty(
       key: CNContactPreviousFamilyNameKey,
       getter: { $0.previousFamilyName },
@@ -1751,6 +1752,7 @@ enum ContactMerger {
           } else {
             calID = ""
           }
+
           let leapFlag: String
           if d.isLeapMonth {
             leapFlag = "leap"

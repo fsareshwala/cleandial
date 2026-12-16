@@ -25,6 +25,65 @@ private final class FetchWaiterCancellationToken: @unchecked Sendable {
   }
 }
 
+private final class FetchLoopSession: @unchecked Sendable {
+  private let lock = NSLock()
+  let task: Task<Void, Never>
+  private var uncancelledWaiters = 0
+  private var cancelled = false
+
+  init(task: Task<Void, Never>) {
+    self.task = task
+  }
+
+  var isCancelled: Bool {
+    return lock.withLock {
+      if cancelled || task.isCancelled {
+        return true
+      } else {
+        return false
+      }
+    }
+  }
+
+  func tryAddWaiter() -> Bool {
+    return lock.withLock {
+      if cancelled || task.isCancelled {
+        return false
+      }
+
+      uncancelledWaiters += 1
+      return true
+    }
+  }
+
+  func removeCompletedWaiter() {
+    lock.withLock {
+      if uncancelledWaiters > 0 {
+        uncancelledWaiters -= 1
+      }
+    }
+  }
+
+  func cancelWaiter() {
+    let shouldCancelTask = lock.withLock { () -> Bool in
+      if uncancelledWaiters > 0 {
+        uncancelledWaiters -= 1
+      }
+
+      if uncancelledWaiters == 0 && !cancelled {
+        cancelled = true
+        return true
+      }
+
+      return false
+    }
+
+    if shouldCancelTask {
+      task.cancel()
+    }
+  }
+}
+
 @MainActor
 @Observable
 final class ContactListViewModel {
@@ -46,8 +105,7 @@ final class ContactListViewModel {
   private let preferences: CountryCodePreferences
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
-  private var uncancelledFetchWaiters = 0
-  private var activeFetchTask: Task<Void, Never>?
+  private var activeFetchSession: FetchLoopSession?
   private var reevaluationTask: Task<Void, Never>?
   private let batchSize: Int
   private var nonExplicitContactsCache: [Contact] = []
@@ -589,7 +647,7 @@ final class ContactListViewModel {
   }
 
   func reloadContactsAfterChange() async {
-    if activeFetchTask != nil {
+    if let existingSession = activeFetchSession, !existingSession.isCancelled {
       pendingReloadAfterFetch = true
     }
 
@@ -597,64 +655,68 @@ final class ContactListViewModel {
   }
 
   func getContacts() async {
-    if activeFetchTask != nil {
-      await startOrJoinFetchLoop()
-      return
-    }
-
     await startOrJoinFetchLoop()
   }
 
   private func startOrJoinFetchLoop() async {
-    let fetchWork: Task<Void, Never>
-    if let existingTask = activeFetchTask {
-      fetchWork = existingTask
-    } else {
-      reevaluationTask?.cancel()
-      isFetchingContacts = true
-      isLoading = true
-
-      let createdTask = Task { @MainActor in
-        repeat {
-          pendingReloadAfterFetch = false
-          await executeSingleFetchPass()
-        } while pendingReloadAfterFetch && !Task.isCancelled
-
-        activeFetchTask = nil
-        isFetchingContacts = false
-        isLoading = false
+    while !Task.isCancelled {
+      if let windingDown = activeFetchSession, windingDown.isCancelled {
+        await windingDown.task.value
+        continue
       }
-      activeFetchTask = createdTask
-      fetchWork = createdTask
-    }
 
-    let waiterToken = FetchWaiterCancellationToken()
-    uncancelledFetchWaiters += 1
+      let session: FetchLoopSession
+      if let existingSession = activeFetchSession {
+        if !existingSession.tryAddWaiter() {
+          await existingSession.task.value
+          continue
+        }
 
-    await withTaskCancellationHandler {
-      await fetchWork.value
-    } onCancel: {
-      if waiterToken.markCancelledOnce() {
-        Task { @MainActor [weak self] in
-          guard let self else {
-            fetchWork.cancel()
-            return
+        session = existingSession
+      } else {
+        reevaluationTask?.cancel()
+        isFetchingContacts = true
+        isLoading = true
+
+        let createdTask = Task { @MainActor in
+          repeat {
+            pendingReloadAfterFetch = false
+            await executeSingleFetchPass()
+          } while pendingReloadAfterFetch && !Task.isCancelled
+
+          if Task.isCancelled {
+            pendingReloadAfterFetch = false
           }
 
-          self.handleWaiterCancelled(for: fetchWork)
+          activeFetchSession = nil
+          isFetchingContacts = false
+          isLoading = false
+        }
+        let createdSession = FetchLoopSession(task: createdTask)
+        _ = createdSession.tryAddWaiter()
+        activeFetchSession = createdSession
+        session = createdSession
+      }
+
+      let waiterToken = FetchWaiterCancellationToken()
+
+      await withTaskCancellationHandler {
+        await session.task.value
+      } onCancel: {
+        if waiterToken.markCancelledOnce() {
+          session.cancelWaiter()
         }
       }
-    }
 
-    if !waiterToken.isCancelled {
-      uncancelledFetchWaiters = max(0, uncancelledFetchWaiters - 1)
-    }
-  }
+      if !waiterToken.isCancelled {
+        session.removeCompletedWaiter()
+      }
 
-  private func handleWaiterCancelled(for fetchWork: Task<Void, Never>) {
-    uncancelledFetchWaiters = max(0, uncancelledFetchWaiters - 1)
-    if uncancelledFetchWaiters == 0 && activeFetchTask == fetchWork {
-      fetchWork.cancel()
+      if session.isCancelled && !Task.isCancelled {
+        continue
+      }
+
+      break
     }
   }
 

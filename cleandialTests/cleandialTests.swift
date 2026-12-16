@@ -91,16 +91,29 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
     }
 
     return AsyncStream { continuation in
-      Task {
+      let worker = Task {
         if delay > 0 {
           try? await Task.sleep(nanoseconds: delay)
         }
 
+        if Task.isCancelled {
+          continuation.finish()
+          return
+        }
+
         for contact in contacts {
+          if Task.isCancelled {
+            break
+          }
+
           continuation.yield(contact)
         }
 
         continuation.finish()
+      }
+
+      continuation.onTermination = { _ in
+        worker.cancel()
       }
     }
   }
@@ -112,20 +125,37 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
     }
 
     return AsyncStream { continuation in
-      Task {
+      let worker = Task {
         if delay > 0 {
           try? await Task.sleep(nanoseconds: delay)
         }
 
+        if Task.isCancelled {
+          continuation.finish()
+          return
+        }
+
         for contact in contacts {
+          if Task.isCancelled {
+            break
+          }
+
           continuation.yield(.phoneEntry(contact))
         }
 
         for phonelessContact in phoneless {
+          if Task.isCancelled {
+            break
+          }
+
           continuation.yield(.phonelessContact(phonelessContact))
         }
 
         continuation.finish()
+      }
+
+      continuation.onTermination = { _ in
+        worker.cancel()
       }
     }
   }
@@ -1212,6 +1242,20 @@ struct ContactListViewModelTests {
     await passiveFetch.value
 
     #expect(viewModel.validContacts.map(\.name) == ["RepairedContact"])
+
+    // Cancelling an in-flight scan and immediately starting an uncancelled fetch during wind-down
+    // starts a fresh scan rather than returning empty from the cancelled loop.
+    let cancelledFetch = Task {
+      await viewModel.getContacts()
+    }
+    try? await Task.sleep(nanoseconds: 10_000_000)
+    cancelledFetch.cancel()
+
+    store.contactsToStream = [
+      makeContact(givenName: "AfterCancel", phoneNumber: "+1 415-555-0188")
+    ]
+    await viewModel.getContacts()
+    #expect(viewModel.validContacts.map(\.name) == ["AfterCancel"])
   }
 }
 
@@ -2347,6 +2391,7 @@ struct DuplicateContactsTests {
     let lunarSurvivor = CNMutableContact()
     lunarSurvivor.givenName = "Mei"
     lunarSurvivor.familyName = "Lin"
+    lunarSurvivor.organizationName = "Lunar Studio"
     lunarSurvivor.phoneNumbers = [
       CNLabeledValue(
         label: CNLabelPhoneNumberMobile,
