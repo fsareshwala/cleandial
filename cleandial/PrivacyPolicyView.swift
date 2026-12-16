@@ -4,7 +4,7 @@ struct PrivacyPolicyView: View {
   static let policyText = """
     **Effective Date:** June 11, 2025
 
-    Your privacy is our priority. This app is designed to format contact information locally on your device. Your presonal contact data is never collected, stored, or shared.
+    Your privacy is our priority. This app is designed to format contact information locally on your device. Your personal contact data is never collected, stored, or shared.
 
     **1. Local Processing**
     All contact formatting is performed entirely on your device. None of your contacts, phone numbers, or address book details are ever uploaded to a server, stored, or shared with third parties.
@@ -15,7 +15,7 @@ struct PrivacyPolicyView: View {
     **3. Information Collected**
     To help improve the app’s performance and stability, two types of anonymous data are collected:
 
-      **Usage Analytics:** Google Analytics to collect anonymous information about how the app is used (e.g., which buttons are clicked or which features are most popular). This does not include any personal information or contact data.
+      **Usage Analytics:** Google Analytics is used to collect anonymous information about how the app is used (e.g., which buttons are clicked or which features are most popular). This does not include any personal information or contact data.
 
       **Crash Reporting:** If the app crashes, the app uploads a technical report containing details about the error and your device model on the next app launch. This helps identify and fix bugs to make the app more stable.
 

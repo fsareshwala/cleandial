@@ -6,18 +6,20 @@ struct ActionView: View {
   let action: () -> Void
 
   var body: some View {
-    VStack {
-      Spacer()
+    ScrollView {
       MessageView(message: message)
-      Spacer()
-
+        .padding(.vertical, 32)
+    }
+    .safeAreaInset(edge: .bottom) {
       Button(action: { action() }) {
         Text(button)
           .font(.headline)
+          .frame(maxWidth: .infinity)
       }
       .buttonStyle(.borderedProminent)
       .controlSize(.large)
-      .padding(.bottom)
+      .padding()
+      .background(.ultraThinMaterial)
     }
   }
 }

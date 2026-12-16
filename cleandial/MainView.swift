@@ -34,25 +34,36 @@ struct RestrictedView: View {
     """
 
   var body: some View {
-    MessageView(message: restrictedMessage)
+    ScrollView {
+      MessageView(message: restrictedMessage)
+        .padding(.vertical, 32)
+    }
   }
 }
 
 struct MainView: View {
   @State private var authorizationStatus = ContactStoreService.shared.authorizationStatus()
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
-    switch authorizationStatus {
-    case .authorized, .limited:
-      ContactListView()
-    case .notDetermined:
-      LandingView(authorizationStatus: $authorizationStatus)
-    case .restricted:
-      RestrictedView()
-    case .denied:
-      DeniedView()
-    @unknown default:
-      DeniedView()
+    Group {
+      switch authorizationStatus {
+      case .authorized, .limited:
+        ContactListView()
+      case .notDetermined:
+        LandingView(authorizationStatus: $authorizationStatus)
+      case .restricted:
+        RestrictedView()
+      case .denied:
+        DeniedView()
+      @unknown default:
+        DeniedView()
+      }
+    }
+    .onChange(of: scenePhase) {
+      if scenePhase == .active {
+        authorizationStatus = ContactStoreService.shared.authorizationStatus()
+      }
     }
   }
 }
