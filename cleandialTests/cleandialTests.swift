@@ -2103,6 +2103,48 @@ struct DuplicateContactsTests {
     #expect(suffixGroup.confidence == .needsReview)
     #expect(!suffixGroup.isChecked)
 
+    // 3b. One-sided suffix ("Robert Smith" vs "Robert Smith Jr.") sharing a landline also requires review,
+    // and merging a single-field full name ("John Smith" in givenName) with structured ("John" + "Smith")
+    // normalizes to ("John", "Smith") instead of duplicating to "John Smith Smith".
+    let plainFather = makeCNContact(
+      givenName: "Robert",
+      familyName: "Smith",
+      phoneNumbers: [(label: CNLabelHome, value: "+1 415-555-0100")]
+    )
+    let oneSidedSuffixGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [plainFather, son.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(oneSidedSuffixGroup.confidence == .needsReview)
+    #expect(!oneSidedSuffixGroup.isChecked)
+
+    let singleFieldSurvivor = CNMutableContact()
+    singleFieldSurvivor.givenName = "John Smith"
+    singleFieldSurvivor.imageData = Data([0x01, 0x02])
+    singleFieldSurvivor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0155")
+      )
+    ]
+    let structuredDonor = makeCNContact(
+      givenName: "John",
+      familyName: "Smith",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0155")]
+    )
+    let singleFieldGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [singleFieldSurvivor.copy() as! CNContact, structuredDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(singleFieldGroup.confidence == .high)
+    #expect(singleFieldGroup.mergeOperation.survivorMutableContact.givenName == "John")
+    #expect(singleFieldGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+    #expect(singleFieldGroup.mergedPreview.displayName == "John Smith")
+
     // 4. Initialed survivor ("D. Park") upgrades to full givenName ("Daniel"), enriches birth year,
     // keeps distinct extensions on the same base number, and keeps cross-state addresses separate.
     let richInitial = CNMutableContact()

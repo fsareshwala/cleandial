@@ -830,8 +830,9 @@ enum DuplicateDetector {
       return .oneEmpty
     }
 
-    // Conflicting generational suffixes (e.g. "Jr." vs "Sr.") represent distinct people.
-    if !a.suffixFolded.isEmpty && !b.suffixFolded.isEmpty && a.suffixFolded != b.suffixFolded {
+    // Any suffix mismatch (including one-sided suffixes like "Robert Smith" vs "Robert Smith Jr.")
+    // requires user review rather than auto-merging parent and child cards.
+    if a.suffixFolded != b.suffixFolded {
       return .distinctNames
     }
 
@@ -1108,24 +1109,138 @@ enum ContactMerger {
       mutableGetter: { $0.namePrefix },
       setter: { $0.namePrefix = $1 }
     )
-    fillScalarIfEmpty(
-      key: CNContactGivenNameKey,
-      getter: { $0.givenName },
-      mutableGetter: { $0.givenName },
-      setter: { $0.givenName = $1 }
-    )
-    fillScalarIfEmpty(
-      key: CNContactMiddleNameKey,
-      getter: { $0.middleName },
-      mutableGetter: { $0.middleName },
-      setter: { $0.middleName = $1 }
-    )
-    fillScalarIfEmpty(
-      key: CNContactFamilyNameKey,
-      getter: { $0.familyName },
-      mutableGetter: { $0.familyName },
-      setter: { $0.familyName = $1 }
-    )
+
+    // Normalize unstructured single-field names (e.g. givenName = "John Smith", familyName = "")
+    // to a donor's structured (givenName, middleName, familyName) when tokens match, and avoid
+    // appending duplicate name tokens (such as "John Smith Smith").
+    func personNameTokens(given: String, middle: String, family: String) -> [String] {
+      let joined = [foldToken(given), foldToken(middle), foldToken(family)]
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+      if joined.isEmpty {
+        return []
+      }
+
+      return joined.split(separator: " ").map(String.init)
+    }
+
+    func populatedNameFieldCount(given: String, middle: String, family: String) -> Int {
+      var count = 0
+      if !given.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        count += 1
+      }
+
+      if !middle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        count += 1
+      }
+
+      if !family.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        count += 1
+      }
+
+      return count
+    }
+
+    let canReadAllPersonNameKeys =
+      survivor.isKeyAvailable(CNContactGivenNameKey)
+      && survivor.isKeyAvailable(CNContactMiddleNameKey)
+      && survivor.isKeyAvailable(CNContactFamilyNameKey)
+    if canReadAllPersonNameKeys {
+      let survivorTokens = personNameTokens(
+        given: merged.givenName,
+        middle: merged.middleName,
+        family: merged.familyName
+      )
+      let survivorFieldCount = populatedNameFieldCount(
+        given: merged.givenName,
+        middle: merged.middleName,
+        family: merged.familyName
+      )
+      if !survivorTokens.isEmpty {
+        for donor in absorbed
+        where donor.isKeyAvailable(CNContactGivenNameKey)
+          && donor.isKeyAvailable(CNContactMiddleNameKey)
+          && donor.isKeyAvailable(CNContactFamilyNameKey)
+        {
+          let donorGiven = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorMiddle = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorFamily = donor.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorTokens = personNameTokens(
+            given: donorGiven,
+            middle: donorMiddle,
+            family: donorFamily
+          )
+          let donorFieldCount = populatedNameFieldCount(
+            given: donorGiven,
+            middle: donorMiddle,
+            family: donorFamily
+          )
+          if donorTokens == survivorTokens && donorFieldCount > survivorFieldCount {
+            merged.givenName = donorGiven
+            merged.middleName = donorMiddle
+            merged.familyName = donorFamily
+            break
+          }
+        }
+      }
+    }
+
+    if survivor.isKeyAvailable(CNContactGivenNameKey)
+      && merged.givenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      let existingTokens = personNameTokens(
+        given: merged.givenName,
+        middle: merged.middleName,
+        family: merged.familyName
+      )
+      for donor in absorbed where donor.isKeyAvailable(CNContactGivenNameKey) {
+        let candidate = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
+        if !candidateTokens.isEmpty && !existingTokens.starts(with: candidateTokens) {
+          merged.givenName = candidate
+          newlyAddedFieldCount += 1
+          break
+        }
+      }
+    }
+
+    if survivor.isKeyAvailable(CNContactFamilyNameKey)
+      && merged.familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      let existingTokens = personNameTokens(
+        given: merged.givenName,
+        middle: merged.middleName,
+        family: merged.familyName
+      )
+      for donor in absorbed where donor.isKeyAvailable(CNContactFamilyNameKey) {
+        let candidate = donor.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
+        if !candidateTokens.isEmpty
+          && Array(existingTokens.suffix(candidateTokens.count)) != candidateTokens
+        {
+          merged.familyName = candidate
+          newlyAddedFieldCount += 1
+          break
+        }
+      }
+    }
+
+    if survivor.isKeyAvailable(CNContactMiddleNameKey)
+      && merged.middleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      let givenTokens = foldToken(merged.givenName).split(separator: " ").map(String.init)
+      let familyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
+      let interiorTokens = Set(givenTokens.dropFirst()).union(familyTokens.dropLast())
+      for donor in absorbed where donor.isKeyAvailable(CNContactMiddleNameKey) {
+        let candidate = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateFolded = foldToken(candidate)
+        if !candidateFolded.isEmpty && !interiorTokens.contains(candidateFolded) {
+          merged.middleName = candidate
+          newlyAddedFieldCount += 1
+          break
+        }
+      }
+    }
     fillScalarIfEmpty(
       key: CNContactPreviousFamilyNameKey,
       getter: { $0.previousFamilyName },
