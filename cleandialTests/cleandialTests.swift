@@ -207,6 +207,28 @@ struct ContactTests {
     let unchecked = makeContact(phoneNumber: "+14155550100", isChecked: false)
     #expect(!unchecked.isChecked)
   }
+
+  @Test(arguments: [
+    ("Aria Lin", "AL"),
+    ("Alice", "A"),
+    ("Mary Jane Watson", "MW"),
+    ("Unknown name", "#"),
+    ("", "#"),
+    ("   ", "#"),
+    ("...", "#"),
+  ])
+  func makeInitialsExtractsExpectedMonogram(fullName: String, expected: String) {
+    #expect(Contact.makeInitials(from: fullName) == expected)
+  }
+
+  @Test func avatarColorIndexIsDeterministicAndWithinPaletteBounds() {
+    let first = Contact.makeAvatarColorIndex(for: "Aria Lin")
+    let second = Contact.makeAvatarColorIndex(for: "Aria Lin")
+
+    #expect(first == second)
+    #expect(first >= 0)
+    #expect(first < Contact.avatarPaletteCount)
+  }
 }
 
 // MARK: - PhoneNumberFormat Tests

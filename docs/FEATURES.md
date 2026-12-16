@@ -34,17 +34,19 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - **Files:** `FormatTypeView.swift`, `Contact.swift`, `SelectionIndicatorView.swift`,
   `ContactListViewModel.swift`, `cleandialTests/cleandialTests.swift`.
 
-### 3. Streaming Contact Enumeration, Partitioning & Auto-Refresh
+### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
 - `ContactStoreService.fetchContacts()` streams one `Contact` per phone number (`AGENTS.md §3`),
   parsing once via `PhoneNumberUtility.parse(_:ignoreType: true)` on
-  `Contact.sharedPhoneNumberUtility`.
+  `Contact.sharedPhoneNumberUtility` and precomputing display name, localized label, deterministic
+  monogram `initials` / `avatarColorIndex`, and all 3 formatted strings on the background task.
 - `ContactListViewModel.getContacts()` ingests in guarded 50-item batches (`AGENTS.md §3`), splits
   into `validContacts` and `invalidContacts`, and sorts both alphabetically by `CNContactFormatter`
   full name (fallback `"Unknown name"`).
 - Auto-reloads on launch (`init`), foreground (`scenePhase` `.active`), pull-to-refresh
   (`.refreshable`), and post-save.
-- **Rationale:** Streaming avoids large-address-book stalls that falsely triggered the empty state;
+- **Rationale:** Streaming avoids large-address-book stalls, precomputing formatted strings and
+  monogram metadata off the main thread keeps format switching and 5,000+ contact scrolling smooth,
   required descriptors prevent crashes, `isFetchingContacts` prevents duplicate rows, and
   foreground/manual refreshes surface edits made in Contacts or in-app.
 - **Files:** `ContactStoreService.swift`, `ContactListViewModel.swift`, `Contact.swift`,

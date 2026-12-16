@@ -29,6 +29,7 @@ extension PhoneNumberFormat {
 
 struct Contact: Identifiable, @unchecked Sendable {
   static let sharedPhoneNumberUtility = PhoneNumberUtility()
+  static let avatarPaletteCount = 8
 
   let id = UUID()
   private let phoneNumberUtility: PhoneNumberUtility
@@ -37,23 +38,19 @@ struct Contact: Identifiable, @unchecked Sendable {
   let devicePhoneNumber: CNLabeledValue<CNPhoneNumber>
   let parsedPhoneNumber: PhoneNumber
 
+  // Precomputed once during background streaming so main-thread list scrolling and format switching
+  // avoid repeated CNContactFormatter and PhoneNumberKit formatting calls.
+  let name: String
+  let phoneNumberLabel: String
+  let phoneNumber: String
+  let initials: String
+  let avatarColorIndex: Int
+
+  private let formattedInternational: String?
+  private let formattedNational: String?
+  private let formattedE164: String?
+
   var isChecked: Bool = true
-
-  var name: String {
-    CNContactFormatter.string(from: deviceContact, style: .fullName) ?? "Unknown name"
-  }
-
-  var phoneNumberLabel: String {
-    guard let label = devicePhoneNumber.label else {
-      return ""
-    }
-
-    return CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: label)
-  }
-
-  var phoneNumber: String {
-    devicePhoneNumber.value.stringValue
-  }
 
   init(
     deviceContact: CNContact,
@@ -66,13 +63,38 @@ struct Contact: Identifiable, @unchecked Sendable {
     self.isChecked = isChecked
     self.phoneNumberUtility = phoneNumberUtility
 
+    let resolvedName =
+      CNContactFormatter.string(from: deviceContact, style: .fullName) ?? "Unknown name"
+    self.name = resolvedName
+    self.initials = Self.makeInitials(from: resolvedName)
+    self.avatarColorIndex = Self.makeAvatarColorIndex(for: resolvedName)
+
+    if let label = devicePhoneNumber.label {
+      self.phoneNumberLabel = CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: label)
+    } else {
+      self.phoneNumberLabel = ""
+    }
+
+    let rawPhoneNumber = devicePhoneNumber.value.stringValue
+    self.phoneNumber = rawPhoneNumber
+
+    let parsed: PhoneNumber
     do {
-      parsedPhoneNumber = try phoneNumberUtility.parse(
-        devicePhoneNumber.value.stringValue,
-        ignoreType: true
-      )
+      parsed = try phoneNumberUtility.parse(rawPhoneNumber, ignoreType: true)
     } catch {
-      parsedPhoneNumber = PhoneNumber.notPhoneNumber()
+      parsed = PhoneNumber.notPhoneNumber()
+    }
+
+    self.parsedPhoneNumber = parsed
+
+    if parsed == PhoneNumber.notPhoneNumber() {
+      self.formattedInternational = nil
+      self.formattedNational = nil
+      self.formattedE164 = nil
+    } else {
+      self.formattedInternational = phoneNumberUtility.format(parsed, toType: .international)
+      self.formattedNational = phoneNumberUtility.format(parsed, toType: .national)
+      self.formattedE164 = phoneNumberUtility.format(parsed, toType: .e164)
     }
   }
 
@@ -106,6 +128,60 @@ struct Contact: Identifiable, @unchecked Sendable {
   }
 
   func formatPhoneNumber(_ toFormat: PhoneNumberFormat) -> String {
-    phoneNumberUtility.format(parsedPhoneNumber, toType: toFormat)
+    switch toFormat {
+    case .international:
+      if let formattedInternational {
+        return formattedInternational
+      }
+
+      return phoneNumberUtility.format(parsedPhoneNumber, toType: .international)
+    case .national:
+      if let formattedNational {
+        return formattedNational
+      }
+
+      return phoneNumberUtility.format(parsedPhoneNumber, toType: .national)
+    case .e164:
+      if let formattedE164 {
+        return formattedE164
+      }
+
+      return phoneNumberUtility.format(parsedPhoneNumber, toType: .e164)
+    }
+  }
+
+  static func makeInitials(from fullName: String) -> String {
+    let trimmed = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty && trimmed != "Unknown name" else {
+      return "#"
+    }
+
+    let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
+    let letters = parts.compactMap { part in
+      part.first(where: { $0.isLetter || $0.isNumber })
+    }
+
+    guard let first = letters.first else {
+      return "#"
+    }
+
+    if letters.count >= 2, let last = letters.last {
+      return "\(first)\(last)".uppercased()
+    } else {
+      return String(first).uppercased()
+    }
+  }
+
+  static func makeAvatarColorIndex(for fullName: String) -> Int {
+    guard avatarPaletteCount > 0 else {
+      return 0
+    }
+
+    var hash: UInt64 = 5381
+    for scalar in fullName.unicodeScalars {
+      hash = ((hash &<< 5) &+ hash) &+ UInt64(scalar.value)
+    }
+
+    return Int(hash % UInt64(avatarPaletteCount))
   }
 }
