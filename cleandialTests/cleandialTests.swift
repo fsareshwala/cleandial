@@ -1723,9 +1723,150 @@ struct DuplicateContactsTests {
     // Duplicate email collapsed case-insensitively; distinct work email combined.
     #expect(merged.emailAddresses.count == 2)
 
-    // Matching street + city home address enriches postalCode and isoCountryCode in-place without duplicating!
+    // Matching street + city home address enriches postalCode and isoCountryCode in-place without duplicating,
+    // and preserves the primary survivor's (card2's) CNLabeledValue identifiers across phones, emails, and addresses!
+    let survivor = group.sourceContacts[0]
+    #expect(survivor.identifier == card2.identifier)
     #expect(merged.postalAddresses.count == 1)
     #expect(merged.postalAddresses[0].value.postalCode == "94105")
     #expect(merged.postalAddresses[0].value.isoCountryCode == "US")
+    #expect(merged.postalAddresses[0].identifier == survivor.postalAddresses[0].identifier)
+    #expect(merged.emailAddresses[0].identifier == survivor.emailAddresses[0].identifier)
+    #expect(mobileEntry?.identifier == survivor.phoneNumbers[0].identifier)
+  }
+
+  @Test func guardrailsPreventCrossCountryPhonelessSuffixOrgAndExtensionDataLoss() {
+    // 1. Explicit +65 vs explicit +852 sharing 8 national digits are NEVER auto-merged via nat: bucket.
+    let sgJohn = makeCNContact(
+      givenName: "John",
+      familyName: "Lee",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+65 9123 4567")]
+    )
+    let hkJohn = makeCNContact(
+      givenName: "John",
+      familyName: "Lee",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+852 9123 4567")]
+    )
+    let crossCountry = try! #require(
+      DuplicateDetector.detectGroups(from: [sgJohn, hkJohn], defaultRegionCode: "US").first
+    )
+    #expect(crossCountry.confidence == .needsReview)
+    #expect(!crossCountry.isChecked)
+
+    // 2. Two 0-phone, 0-email cards with the same name require review (never auto-checked as Exact duplicate).
+    let johnNY = makeCNContact(
+      givenName: "John",
+      familyName: "Smith",
+      postalCountries: [(isoCode: "US", countryName: "United States")]
+    )
+    let johnUK = makeCNContact(
+      givenName: "John",
+      familyName: "Smith",
+      postalCountries: [(isoCode: "GB", countryName: "United Kingdom")]
+    )
+    let phonelessGroup = try! #require(
+      DuplicateDetector.detectGroups(from: [johnNY, johnUK], defaultRegionCode: "US").first
+    )
+    #expect(phonelessGroup.confidence == .needsReview)
+    #expect(!phonelessGroup.isChecked)
+
+    // 3. Generational suffixes (Jr. vs Sr.) sharing a landline require review.
+    let father = CNMutableContact()
+    father.givenName = "Robert"
+    father.familyName = "Smith"
+    father.nameSuffix = "Sr."
+    father.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let son = CNMutableContact()
+    son.givenName = "Robert"
+    son.familyName = "Smith"
+    son.nameSuffix = "Jr."
+    son.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let suffixGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [father.copy() as! CNContact, son.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(suffixGroup.confidence == .needsReview)
+    #expect(!suffixGroup.isChecked)
+
+    // 4. Initialed survivor ("D. Park") upgrades to full givenName ("Daniel"), enriches birth year,
+    // keeps distinct extensions on the same base number, and keeps cross-state addresses separate.
+    let richInitial = CNMutableContact()
+    richInitial.givenName = "D."
+    richInitial.familyName = "Park"
+    richInitial.birthday = DateComponents(month: 3, day: 15)
+    richInitial.imageData = Data([0x01, 0x02])
+    richInitial.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0100 ext. 101")),
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0100 ext. 202")),
+    ]
+    let ilAddr = CNMutablePostalAddress()
+    ilAddr.street = "100 Main St"
+    ilAddr.city = "Springfield"
+    ilAddr.state = "IL"
+    richInitial.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: ilAddr.copy() as! CNPostalAddress)
+    ]
+
+    let fullDonor = CNMutableContact()
+    fullDonor.givenName = "Daniel"
+    fullDonor.familyName = "Park"
+    fullDonor.birthday = DateComponents(year: 1990, month: 3, day: 15)
+    fullDonor.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0100 ext. 101"))
+    ]
+    let maAddr = CNMutablePostalAddress()
+    maAddr.street = "100 Main St"
+    maAddr.city = "Springfield"
+    maAddr.state = "MA"
+    let countryOnlyAddr = CNMutablePostalAddress()
+    countryOnlyAddr.country = "Japan"
+    fullDonor.postalAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: maAddr.copy() as! CNPostalAddress),
+      CNLabeledValue(label: CNLabelOther, value: countryOnlyAddr.copy() as! CNPostalAddress),
+    ]
+
+    let enrichedGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [richInitial.copy() as! CNContact, fullDonor.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let synthesized = enrichedGroup.mergeOperation.survivorMutableContact
+    #expect(synthesized.givenName == "Daniel")
+    #expect(synthesized.birthday?.year == 1990)
+    #expect(synthesized.phoneNumbers.count == 2)
+    #expect(synthesized.postalAddresses.count == 3)
+
+    // 5. Two-phase Union-Find keeps a .high duplicate pair unpolluted by an unrelated same-name 3rd person.
+    let david1 = makeCNContact(
+      givenName: "David",
+      familyName: "Kim",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0111")]
+    )
+    let david2 = makeCNContact(
+      givenName: "David",
+      familyName: "Kim",
+      phoneNumbers: [(label: nil, value: "(415) 555-0111")],
+      emails: ["david@home.io"]
+    )
+    let unrelatedDavid = makeCNContact(
+      givenName: "David",
+      familyName: "Kim",
+      phoneNumbers: [(label: CNLabelWork, value: "+1 650-555-0199")],
+      emails: ["dkim@othercorp.com"]
+    )
+    let davidGroups = DuplicateDetector.detectGroups(
+      from: [david1, david2, unrelatedDavid],
+      defaultRegionCode: "US"
+    )
+    #expect(davidGroups.count == 1)
+    #expect(davidGroups[0].cardCount == 2)
+    #expect(davidGroups[0].confidence == .high)
   }
 }

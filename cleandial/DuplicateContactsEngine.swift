@@ -158,10 +158,9 @@ enum DuplicateDetector {
       return []
     }
 
-    // 4. Evaluate candidate pairs and merge connected components via Union-Find.
-    var unionFind = UnionFind(count: uniqueContacts.count)
-    var matchedEdges: [MatchedEdge] = []
-
+    // 4. Evaluate candidate pairs and merge connected components via two-phase Union-Find so
+    // name-only Needs Review collisions never pollute high-confidence shared-phone/email clusters.
+    var candidateEdges: [MatchedEdge] = []
     for pair in candidatePairs.sorted(by: { lhs, rhs in
       if lhs.low != rhs.low {
         return lhs.low < rhs.low
@@ -175,13 +174,49 @@ enum DuplicateDetector {
         fpA: fingerprints[pair.low],
         fpB: fingerprints[pair.high]
       ) {
-        unionFind.unite(pair.low, pair.high)
-        matchedEdges.append(edge)
+        candidateEdges.append(edge)
       }
     }
 
-    guard !matchedEdges.isEmpty else {
+    guard !candidateEdges.isEmpty else {
       return []
+    }
+
+    var unionFind = UnionFind(count: uniqueContacts.count)
+    var matchedEdges: [MatchedEdge] = []
+
+    for edge in candidateEdges where edge.confidence == .high {
+      unionFind.unite(edge.lowIndex, edge.highIndex)
+      matchedEdges.append(edge)
+    }
+
+    var highComponentSizes: [Int: Int] = [:]
+    for index in 0..<uniqueContacts.count {
+      let root = unionFind.find(index)
+      highComponentSizes[root, default: 0] += 1
+    }
+
+    let establishedHighRoots = Set(
+      highComponentSizes.compactMap { key, count in
+        if count >= 2 {
+          return key
+        } else {
+          return nil
+        }
+      }
+    )
+
+    for edge in candidateEdges where edge.confidence == .needsReview {
+      let rootLow = unionFind.find(edge.lowIndex)
+      let rootHigh = unionFind.find(edge.highIndex)
+      let touchesEstablishedHighCluster =
+        establishedHighRoots.contains(rootLow) || establishedHighRoots.contains(rootHigh)
+      if !edge.sharesContactPoint && touchesEstablishedHighCluster && rootLow != rootHigh {
+        continue
+      }
+
+      unionFind.unite(edge.lowIndex, edge.highIndex)
+      matchedEdges.append(edge)
     }
 
     var membersByRoot: [Int: [Int]] = [:]
@@ -239,12 +274,24 @@ enum DuplicateDetector {
 
   // MARK: - Fingerprinting & Pair Classification
 
+  fileprivate struct NormalizedPhoneRecord: Hashable {
+    let dedupKey: String
+    let e164Base: String?
+    let nationalDigits: String?
+    let extensionDigits: String
+    let hasExplicitPlus: Bool
+  }
+
   fileprivate struct ContactFingerprint {
     let givenFolded: String
     let middleFolded: String
     let familyFolded: String
+    let suffixFolded: String
     let foldedPersonFullName: String
     let foldedOrgName: String
+    let isOrganizationCard: Bool
+    let birthdayYMD: (year: Int?, month: Int, day: Int)?
+    let phones: [NormalizedPhoneRecord]
     let canonicalPhones: Set<String>
     let phoneBucketKeys: Set<String>
     let canonicalEmails: Set<String>
@@ -271,6 +318,7 @@ enum DuplicateDetector {
     let confidence: DuplicateConfidence
     let priority: Int
     let reason: String
+    let sharesContactPoint: Bool
   }
 
   private enum NameCompatibility {
@@ -278,7 +326,14 @@ enum DuplicateDetector {
     case oneEmpty
     case exact
     case compatibleSubsetOrInitial
+    case organizationAndPerson
     case distinctNames
+  }
+
+  private enum PhoneMatchKind {
+    case none
+    case extensionMismatch
+    case matched
   }
 
   fileprivate static func makeFingerprint(
@@ -291,13 +346,30 @@ enum DuplicateDetector {
     let given = foldToken(safeString(contact, key: CNContactGivenNameKey) { $0.givenName })
     let middle = foldToken(safeString(contact, key: CNContactMiddleNameKey) { $0.middleName })
     let family = foldToken(safeString(contact, key: CNContactFamilyNameKey) { $0.familyName })
+    let suffix = foldToken(safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix })
     let org = foldToken(
       safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
     )
+    let isOrgCard: Bool
+    if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
+      isOrgCard = true
+    } else {
+      isOrgCard = false
+    }
+
+    var birthdayYMD: (year: Int?, month: Int, day: Int)?
+    if contact.isKeyAvailable(CNContactBirthdayKey),
+      let bday = contact.birthday,
+      let month = bday.month,
+      let day = bday.day
+    {
+      birthdayYMD = (year: bday.year, month: month, day: day)
+    }
 
     let personTokens = [given, family].filter { !$0.isEmpty }
     let foldedPersonFullName = personTokens.joined(separator: " ")
 
+    var phones: [NormalizedPhoneRecord] = []
     var canonicalPhones: Set<String> = []
     var phoneBucketKeys: Set<String> = []
 
@@ -312,8 +384,9 @@ enum DuplicateDetector {
           countryProfile: countryProfile,
           phoneNumberUtility: phoneNumberUtility
         )
-        if let primaryKey = keys.primary {
-          canonicalPhones.insert(primaryKey)
+        if let record = keys.record {
+          phones.append(record)
+          canonicalPhones.insert(record.dedupKey)
         }
 
         phoneBucketKeys.formUnion(keys.bucketKeys)
@@ -336,8 +409,12 @@ enum DuplicateDetector {
       givenFolded: given,
       middleFolded: middle,
       familyFolded: family,
+      suffixFolded: suffix,
       foldedPersonFullName: foldedPersonFullName,
       foldedOrgName: org,
+      isOrganizationCard: isOrgCard,
+      birthdayYMD: birthdayYMD,
+      phones: phones,
       canonicalPhones: canonicalPhones,
       phoneBucketKeys: phoneBucketKeys,
       canonicalEmails: canonicalEmails
@@ -352,26 +429,46 @@ enum DuplicateDetector {
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
-  ) -> (primary: String?, bucketKeys: Set<String>) {
+  ) -> (record: NormalizedPhoneRecord?, bucketKeys: Set<String>) {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(rawPhone)
     guard !sanitized.isEmpty else {
       return (nil, [])
     }
 
+    let splitExt = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
+    let explicitExt = splitExt.extensionDigits ?? ""
+    let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     var buckets: Set<String> = []
 
     if sanitized.hasPrefix("+"),
-      let parsed = try? phoneNumberUtility.parse(sanitized, ignoreType: true),
+      !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+      let parsed = try? phoneNumberUtility.parse(
+        CountryCodeResolver.normalizeExtensionForParsing(sanitized),
+        withRegion: safeRegion,
+        ignoreType: true
+      ),
       parsed != PhoneNumber.notPhoneNumber()
     {
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
+      let ext = parsed.numberExtension ?? explicitExt
       buckets.insert("e164:\(e164)")
       let national = parsed.adjustedNationalNumber()
+      let nationalOpt: String?
       if national.count >= 8 {
         buckets.insert("nat:\(national)")
+        nationalOpt = national
+      } else {
+        nationalOpt = nil
       }
 
-      return (e164, buckets)
+      let record = NormalizedPhoneRecord(
+        dedupKey: "\(e164)#ext:\(ext)",
+        e164Base: e164,
+        nationalDigits: nationalOpt,
+        extensionDigits: ext,
+        hasExplicitPlus: true
+      )
+      return (record, buckets)
     }
 
     let tempContact = Contact(
@@ -386,32 +483,132 @@ enum DuplicateDetector {
       profile: countryProfile,
       phoneNumberUtility: phoneNumberUtility
     ) {
+      let parsed = resolution.selectedCandidate.parsedPhoneNumber
       let e164 = resolution.selectedCandidate.e164
+      let ext = parsed.numberExtension ?? explicitExt
       buckets.insert("e164:\(e164)")
-      let national = resolution.selectedCandidate.parsedPhoneNumber.adjustedNationalNumber()
+      let national = parsed.adjustedNationalNumber()
+      let nationalOpt: String?
       if national.count >= 8 {
         buckets.insert("nat:\(national)")
+        nationalOpt = national
+      } else {
+        nationalOpt = nil
       }
 
       if resolution.confidence == .high {
-        return (e164, buckets)
+        let record = NormalizedPhoneRecord(
+          dedupKey: "\(e164)#ext:\(ext)",
+          e164Base: e164,
+          nationalDigits: nationalOpt,
+          extensionDigits: ext,
+          hasExplicitPlus: false
+        )
+        return (record, buckets)
       }
 
-      return ("nat:\(national)", buckets)
+      let record = NormalizedPhoneRecord(
+        dedupKey: "nat:\(national)#ext:\(ext)",
+        e164Base: nil,
+        nationalDigits: nationalOpt,
+        extensionDigits: ext,
+        hasExplicitPlus: false
+      )
+      return (record, buckets)
     }
 
-    let asciiDigits = extractDigitsOnly(from: sanitized)
-    guard asciiDigits.count >= 7 else {
-      return (nil, [])
+    let asciiDigits = extractDigitsOnly(from: splitExt.body)
+    if asciiDigits.count >= 7 && !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized) {
+      let fallbackKey = "raw:\(asciiDigits)#ext:\(explicitExt)"
+      buckets.insert("raw:\(asciiDigits)")
+      let nationalOpt: String?
+      if asciiDigits.count >= 8 {
+        buckets.insert("nat:\(asciiDigits)")
+        nationalOpt = asciiDigits
+      } else {
+        nationalOpt = nil
+      }
+
+      let record = NormalizedPhoneRecord(
+        dedupKey: fallbackKey,
+        e164Base: nil,
+        nationalDigits: nationalOpt,
+        extensionDigits: explicitExt,
+        hasExplicitPlus: sanitized.hasPrefix("+")
+      )
+      return (record, buckets)
     }
 
-    let fallbackKey = "raw:\(asciiDigits)"
-    buckets.insert(fallbackKey)
-    if asciiDigits.count >= 8 {
-      buckets.insert("nat:\(asciiDigits)")
+    let verbatimKey = "verbatim:\(sanitized.lowercased())"
+    buckets.insert(verbatimKey)
+    let record = NormalizedPhoneRecord(
+      dedupKey: verbatimKey,
+      e164Base: nil,
+      nationalDigits: nil,
+      extensionDigits: explicitExt,
+      hasExplicitPlus: sanitized.hasPrefix("+")
+    )
+    return (record, buckets)
+  }
+
+  private static func comparePhoneLists(
+    _ listA: [NormalizedPhoneRecord],
+    _ listB: [NormalizedPhoneRecord]
+  ) -> PhoneMatchKind {
+    var sawExtensionMismatch = false
+    for pA in listA {
+      for pB in listB {
+        var baseMatches = false
+        if let eA = pA.e164Base, let eB = pB.e164Base {
+          if eA == eB {
+            baseMatches = true
+          }
+        } else if !pA.hasExplicitPlus || !pB.hasExplicitPlus {
+          if let nA = pA.nationalDigits, let nB = pB.nationalDigits, nA == nB {
+            baseMatches = true
+          }
+        }
+
+        if !baseMatches && pA.dedupKey == pB.dedupKey {
+          return .matched
+        }
+
+        if baseMatches {
+          if pA.extensionDigits == pB.extensionDigits {
+            return .matched
+          }
+
+          if pA.extensionDigits.isEmpty || pB.extensionDigits.isEmpty {
+            sawExtensionMismatch = true
+          }
+        }
+      }
     }
 
-    return (fallbackKey, buckets)
+    if sawExtensionMismatch {
+      return .extensionMismatch
+    }
+
+    return .none
+  }
+
+  private static func hasBirthdayConflict(
+    _ a: ContactFingerprint,
+    _ b: ContactFingerprint
+  ) -> Bool {
+    guard let bA = a.birthdayYMD, let bB = b.birthdayYMD else {
+      return false
+    }
+
+    if bA.month != bB.month || bA.day != bB.day {
+      return true
+    }
+
+    if let yA = bA.year, let yB = bB.year, yA != yB {
+      return true
+    }
+
+    return false
   }
 
   private static func evaluatePair(
@@ -420,12 +617,16 @@ enum DuplicateDetector {
     fpA: ContactFingerprint,
     fpB: ContactFingerprint
   ) -> MatchedEdge? {
-    let sharesPhone = !fpA.phoneBucketKeys.isDisjoint(with: fpB.phoneBucketKeys)
+    let phoneMatch = comparePhoneLists(fpA.phones, fpB.phones)
     let sharesEmail = !fpA.canonicalEmails.isDisjoint(with: fpB.canonicalEmails)
     let nameCompat = compareNames(fpA, fpB)
+    let birthdayConflict = hasBirthdayConflict(fpA, fpB)
 
-    // 1. Exact duplicate card (same non-empty name and identical phone & email sets).
+    // 1. Exact duplicate card (same non-empty name and identical non-empty phone/email sets).
+    let hasAnyContactPoint = !fpA.canonicalPhones.isEmpty || !fpA.canonicalEmails.isEmpty
     if nameCompat == .exact
+      && hasAnyContactPoint
+      && !birthdayConflict
       && fpA.canonicalPhones == fpB.canonicalPhones
       && fpA.canonicalEmails == fpB.canonicalEmails
     {
@@ -434,12 +635,24 @@ enum DuplicateDetector {
         highIndex: highIndex,
         confidence: .high,
         priority: 100,
-        reason: "Exact duplicate card"
+        reason: "Exact duplicate card",
+        sharesContactPoint: true
       )
     }
 
     // 2. Shared phone number.
-    if sharesPhone {
+    if phoneMatch == .matched {
+      if birthdayConflict {
+        return MatchedEdge(
+          lowIndex: lowIndex,
+          highIndex: highIndex,
+          confidence: .needsReview,
+          priority: 42,
+          reason: "Shared phone, different birthdays",
+          sharesContactPoint: true
+        )
+      }
+
       switch nameCompat {
       case .exact, .compatibleSubsetOrInitial, .oneEmpty, .bothEmpty:
         return MatchedEdge(
@@ -447,7 +660,17 @@ enum DuplicateDetector {
           highIndex: highIndex,
           confidence: .high,
           priority: 90,
-          reason: "Same phone number"
+          reason: "Same phone number",
+          sharesContactPoint: true
+        )
+      case .organizationAndPerson:
+        return MatchedEdge(
+          lowIndex: lowIndex,
+          highIndex: highIndex,
+          confidence: .needsReview,
+          priority: 45,
+          reason: "Shared phone, business & person",
+          sharesContactPoint: true
         )
       case .distinctNames:
         return MatchedEdge(
@@ -455,13 +678,34 @@ enum DuplicateDetector {
           highIndex: highIndex,
           confidence: .needsReview,
           priority: 40,
-          reason: "Shared phone, different names"
+          reason: "Shared phone, different names",
+          sharesContactPoint: true
         )
       }
+    } else if phoneMatch == .extensionMismatch {
+      return MatchedEdge(
+        lowIndex: lowIndex,
+        highIndex: highIndex,
+        confidence: .needsReview,
+        priority: 44,
+        reason: "Main number & extension — verify same person",
+        sharesContactPoint: true
+      )
     }
 
     // 3. Shared email address.
     if sharesEmail {
+      if birthdayConflict {
+        return MatchedEdge(
+          lowIndex: lowIndex,
+          highIndex: highIndex,
+          confidence: .needsReview,
+          priority: 38,
+          reason: "Shared email, different birthdays",
+          sharesContactPoint: true
+        )
+      }
+
       switch nameCompat {
       case .exact, .compatibleSubsetOrInitial, .oneEmpty, .bothEmpty:
         return MatchedEdge(
@@ -469,7 +713,17 @@ enum DuplicateDetector {
           highIndex: highIndex,
           confidence: .high,
           priority: 85,
-          reason: "Same email address"
+          reason: "Same email address",
+          sharesContactPoint: true
+        )
+      case .organizationAndPerson:
+        return MatchedEdge(
+          lowIndex: lowIndex,
+          highIndex: highIndex,
+          confidence: .needsReview,
+          priority: 37,
+          reason: "Shared email, business & person",
+          sharesContactPoint: true
         )
       case .distinctNames:
         return MatchedEdge(
@@ -477,7 +731,8 @@ enum DuplicateDetector {
           highIndex: highIndex,
           confidence: .needsReview,
           priority: 35,
-          reason: "Shared email, different names"
+          reason: "Shared email, different names",
+          sharesContactPoint: true
         )
       }
     }
@@ -489,7 +744,8 @@ enum DuplicateDetector {
         highIndex: highIndex,
         confidence: .needsReview,
         priority: 50,
-        reason: "Same name — verify same person"
+        reason: "Same name — verify same person",
+        sharesContactPoint: false
       )
     }
 
@@ -520,7 +776,18 @@ enum DuplicateDetector {
     }
 
     if !aHasPerson || !bHasPerson {
+      let aIsOrg = !aHasPerson && (!a.foldedOrgName.isEmpty || a.isOrganizationCard)
+      let bIsOrg = !bHasPerson && (!b.foldedOrgName.isEmpty || b.isOrganizationCard)
+      if aIsOrg || bIsOrg {
+        return .organizationAndPerson
+      }
+
       return .oneEmpty
+    }
+
+    // Conflicting generational suffixes (e.g. "Jr." vs "Sr.") represent distinct people.
+    if !a.suffixFolded.isEmpty && !b.suffixFolded.isEmpty && a.suffixFolded != b.suffixFolded {
+      return .distinctNames
     }
 
     if a.foldedPersonFullName == b.foldedPersonFullName {
@@ -579,7 +846,9 @@ enum DuplicateDetector {
           fingerprints[memberIndices[i]],
           fingerprints[memberIndices[j]]
         )
-        if compat == .distinctNames {
+        if compat == .distinctNames || compat == .organizationAndPerson
+          || hasBirthdayConflict(fingerprints[memberIndices[i]], fingerprints[memberIndices[j]])
+        {
           hasConflictingNames = true
           break
         }
@@ -622,7 +891,15 @@ enum DuplicateDetector {
     let bestReview = edges
       .filter { $0.confidence == .needsReview }
       .max { $0.priority < $1.priority }
-    return (.needsReview, bestReview?.reason ?? "Same name — verify same person")
+    if let bestReview {
+      return (.needsReview, bestReview.reason)
+    }
+
+    if hasConflictingNames {
+      return (.needsReview, "Conflicting details — verify same person")
+    }
+
+    return (.needsReview, "Same name — verify same person")
   }
 }
 
@@ -704,8 +981,13 @@ enum ContactMerger {
 
     let given = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
     let family = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
+    let foldedGiven = foldToken(given)
     if !given.isEmpty && !family.isEmpty {
-      score += 15
+      if foldedGiven.count > 1 {
+        score += 18
+      } else {
+        score += 11
+      }
     } else if !given.isEmpty || !family.isEmpty {
       score += 7
     }
@@ -860,25 +1142,99 @@ enum ContactMerger {
       setter: { $0.jobTitle = $1 }
     )
 
-    // 2. Birthdays
-    if survivor.isKeyAvailable(CNContactBirthdayKey) && merged.birthday == nil {
-      for donor in absorbed where donor.isKeyAvailable(CNContactBirthdayKey) {
-        if let bday = donor.birthday {
-          merged.birthday = bday
-          newlyAddedFieldCount += 1
-          break
+    // Upgrade 1-letter initial given/middle names (e.g. "D." -> "Daniel", "M." -> "Michelle")
+    // when an absorbed duplicate card carries the expanded name.
+    if survivor.isKeyAvailable(CNContactGivenNameKey) {
+      let currentGivenFolded = foldToken(merged.givenName)
+      if currentGivenFolded.count == 1 {
+        for donor in absorbed where donor.isKeyAvailable(CNContactGivenNameKey) {
+          let donorGiven = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorGivenFolded = foldToken(donorGiven)
+          if donorGivenFolded.count > 1 && donorGivenFolded.hasPrefix(currentGivenFolded) {
+            merged.givenName = donorGiven
+            newlyAddedFieldCount += 1
+            break
+          }
         }
       }
     }
 
-    if survivor.isKeyAvailable(CNContactNonGregorianBirthdayKey)
-      && merged.nonGregorianBirthday == nil
-    {
-      for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
-        if let altBday = donor.nonGregorianBirthday {
-          merged.nonGregorianBirthday = altBday
-          newlyAddedFieldCount += 1
-          break
+    if survivor.isKeyAvailable(CNContactMiddleNameKey) {
+      let currentMiddleFolded = foldToken(merged.middleName)
+      if currentMiddleFolded.count == 1 {
+        for donor in absorbed where donor.isKeyAvailable(CNContactMiddleNameKey) {
+          let donorMiddle = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorMiddleFolded = foldToken(donorMiddle)
+          if donorMiddleFolded.count > 1 && donorMiddleFolded.hasPrefix(currentMiddleFolded) {
+            merged.middleName = donorMiddle
+            newlyAddedFieldCount += 1
+            break
+          }
+        }
+      }
+    }
+
+    // If an organization card won survivorship over a person card, switch contactType to .person
+    // once person name fields are populated so iOS Contacts renders the person's full name.
+    if survivor.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization {
+      let hasPersonName =
+        !merged.givenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || !merged.familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let anyPersonCard = ([survivor] + absorbed).contains { card in
+        card.isKeyAvailable(CNContactTypeKey) && card.contactType == .person
+      }
+      if hasPersonName && anyPersonCard {
+        merged.contactType = .person
+      }
+    }
+
+    // 2. Birthdays (including enriching a yearless month/day birthday with a donor's birth year)
+    if survivor.isKeyAvailable(CNContactBirthdayKey) {
+      if merged.birthday == nil {
+        for donor in absorbed where donor.isKeyAvailable(CNContactBirthdayKey) {
+          if let bday = donor.birthday {
+            merged.birthday = bday
+            newlyAddedFieldCount += 1
+            break
+          }
+        }
+      } else if var existingBday = merged.birthday, existingBday.year == nil {
+        for donor in absorbed where donor.isKeyAvailable(CNContactBirthdayKey) {
+          if let donorBday = donor.birthday,
+            let donorYear = donorBday.year,
+            donorBday.month == existingBday.month,
+            donorBday.day == existingBday.day
+          {
+            existingBday.year = donorYear
+            merged.birthday = existingBday
+            newlyAddedFieldCount += 1
+            break
+          }
+        }
+      }
+    }
+
+    if survivor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
+      if merged.nonGregorianBirthday == nil {
+        for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
+          if let altBday = donor.nonGregorianBirthday {
+            merged.nonGregorianBirthday = altBday
+            newlyAddedFieldCount += 1
+            break
+          }
+        }
+      } else if var existingAlt = merged.nonGregorianBirthday, existingAlt.year == nil {
+        for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
+          if let donorAlt = donor.nonGregorianBirthday,
+            let donorYear = donorAlt.year,
+            donorAlt.month == existingAlt.month,
+            donorAlt.day == existingAlt.day
+          {
+            existingAlt.year = donorYear
+            merged.nonGregorianBirthday = existingAlt
+            newlyAddedFieldCount += 1
+            break
+          }
         }
       }
     }
@@ -899,10 +1255,38 @@ enum ContactMerger {
       }
     }
 
-    // 4. Phone Numbers (deduplicated by canonical phone identity, upgrading to explicit '+' when available)
+    // 4. Phone Numbers (deduplicated by canonical phone + extension identity, preserving survivor
+    // CNLabeledValue identifiers and upgrading to explicit '+' when available)
     var mergedPhones: [CNLabeledValue<CNPhoneNumber>] = []
-    var phoneIndexByKey: [String: Int] = [:]
+    var mergedPhoneRecords: [DuplicateDetector.NormalizedPhoneRecord] = []
     var newlyAddedPhoneIndices: Set<Int> = []
+
+    func findMatchingPhoneIndex(
+      for incoming: DuplicateDetector.NormalizedPhoneRecord
+    ) -> Int? {
+      for idx in mergedPhoneRecords.indices {
+        let existing = mergedPhoneRecords[idx]
+        guard existing.extensionDigits == incoming.extensionDigits else {
+          continue
+        }
+
+        if existing.dedupKey == incoming.dedupKey {
+          return idx
+        }
+
+        if let eA = existing.e164Base, let eB = incoming.e164Base, eA == eB {
+          return idx
+        }
+
+        if !existing.hasExplicitPlus || !incoming.hasExplicitPlus {
+          if let nA = existing.nationalDigits, let nB = incoming.nationalDigits, nA == nB {
+            return idx
+          }
+        }
+      }
+
+      return nil
+    }
 
     func ingestPhones(from card: CNContact, isSurvivor: Bool) {
       guard card.isKeyAvailable(CNContactPhoneNumbersKey) else {
@@ -915,7 +1299,7 @@ enum ContactMerger {
           continue
         }
 
-        let canonical =
+        let resolvedRecord =
           DuplicateDetector.canonicalPhoneKeys(
             rawPhone: rawVal,
             on: card,
@@ -924,32 +1308,46 @@ enum ContactMerger {
             pinnedRegionCodes: pinnedRegionCodes,
             countryProfile: countryProfile,
             phoneNumberUtility: phoneNumberUtility
-          ).primary ?? "raw:\(extractDigitsOnly(from: rawVal))"
+          ).record
+          ?? DuplicateDetector.NormalizedPhoneRecord(
+            dedupKey: "verbatim:\(rawVal.lowercased())",
+            e164Base: nil,
+            nationalDigits: nil,
+            extensionDigits: "",
+            hasExplicitPlus: CountryCodeResolver.hasExplicitPlusPrefix(rawVal)
+          )
 
-        if let existingIdx = phoneIndexByKey[canonical] {
+        if let existingIdx = findMatchingPhoneIndex(for: resolvedRecord) {
           let existing = mergedPhones[existingIdx]
           let existingStr = existing.value.stringValue
           let existingHasPlus = CountryCodeResolver.hasExplicitPlusPrefix(existingStr)
           let candidateHasPlus = CountryCodeResolver.hasExplicitPlusPrefix(rawVal)
 
           let chosenValue: CNPhoneNumber
+          let didUpgradeToPlus: Bool
           if !existingHasPlus && candidateHasPlus {
             chosenValue = CNPhoneNumber(stringValue: rawVal)
+            didUpgradeToPlus = true
           } else {
             chosenValue = existing.value
+            didUpgradeToPlus = false
           }
 
           let existingLabelEmpty = (existing.label ?? "").isEmpty
           let candidateLabelEmpty = (entry.label ?? "").isEmpty
           if existingLabelEmpty && !candidateLabelEmpty {
-            mergedPhones[existingIdx] = CNLabeledValue(label: entry.label, value: chosenValue)
+            mergedPhones[existingIdx] = existing.settingLabel(entry.label, value: chosenValue)
           } else if chosenValue.stringValue != existingStr {
             mergedPhones[existingIdx] = existing.settingValue(chosenValue)
           }
+
+          if didUpgradeToPlus {
+            mergedPhoneRecords[existingIdx] = resolvedRecord
+          }
         } else {
           let newIndex = mergedPhones.count
-          phoneIndexByKey[canonical] = newIndex
           mergedPhones.append(entry)
+          mergedPhoneRecords.append(resolvedRecord)
           if !isSurvivor {
             newlyAddedPhoneIndices.insert(newIndex)
             newlyAddedFieldCount += 1
@@ -987,7 +1385,7 @@ enum ContactMerger {
         if let existingIdx = emailIndexByKey[key] {
           let existing = mergedEmails[existingIdx]
           if (existing.label ?? "").isEmpty && !(entry.label ?? "").isEmpty {
-            mergedEmails[existingIdx] = CNLabeledValue(label: entry.label, value: existing.value)
+            mergedEmails[existingIdx] = existing.settingLabel(entry.label)
           }
         } else {
           let newIdx = mergedEmails.count
@@ -1029,28 +1427,28 @@ enum ContactMerger {
 
         for entry in card.postalAddresses {
           let addr = entry.value
-          let streetKey = foldToken(addr.street)
-          let cityKey = foldToken(addr.city)
-          let zipKey = foldToken(addr.postalCode)
-          if streetKey.isEmpty && cityKey.isEmpty && zipKey.isEmpty {
+          if isPostalAddressCompletelyEmpty(addr) {
             continue
           }
 
           if let matchIdx = mergedAddresses.firstIndex(where: { existing in
             addressesRepresentSameLocation(existing.value, addr)
           }) {
+            let existingLabeled = mergedAddresses[matchIdx]
             let mergedAddr = mergeAddressFields(
-              primary: mergedAddresses[matchIdx].value,
+              primary: existingLabeled.value,
               secondary: addr
             )
-            let chosenLabel: String?
-            if (mergedAddresses[matchIdx].label ?? "").isEmpty {
-              chosenLabel = entry.label
-            } else {
-              chosenLabel = mergedAddresses[matchIdx].label
+            let existingLabelEmpty = (existingLabeled.label ?? "").isEmpty
+            let incomingLabelEmpty = (entry.label ?? "").isEmpty
+            if existingLabelEmpty && !incomingLabelEmpty {
+              mergedAddresses[matchIdx] = existingLabeled.settingLabel(
+                entry.label,
+                value: mergedAddr
+              )
+            } else if mergedAddr != existingLabeled.value {
+              mergedAddresses[matchIdx] = existingLabeled.settingValue(mergedAddr)
             }
-
-            mergedAddresses[matchIdx] = CNLabeledValue(label: chosenLabel, value: mergedAddr)
           } else {
             let newIdx = mergedAddresses.count
             mergedAddresses.append(entry)
@@ -1099,7 +1497,7 @@ enum ContactMerger {
       where card.isKeyAvailable(CNContactSocialProfilesKey) {
         for entry in card.socialProfiles {
           let key =
-            "\(entry.value.service.lowercased())|\(entry.value.username.lowercased())|\(entry.value.urlString.lowercased())"
+            "\(entry.value.service.lowercased())|\(entry.value.username.lowercased())|\(entry.value.urlString.lowercased())|\(entry.value.userIdentifier.lowercased())"
           if !seenSocials.contains(key) {
             seenSocials.insert(key)
             socials.append(entry)
@@ -1163,7 +1561,21 @@ enum ContactMerger {
       where card.isKeyAvailable(CNContactDatesKey) {
         for entry in card.dates {
           let d = entry.value
-          let key = "\((entry.label ?? "").lowercased())|\(d.year)|\(d.month)|\(d.day)"
+          let calID: String
+          if let identifier = d.calendar?.identifier {
+            calID = String(describing: identifier)
+          } else {
+            calID = ""
+          }
+          let leapFlag: String
+          if d.isLeapMonth {
+            leapFlag = "leap"
+          } else {
+            leapFlag = "std"
+          }
+
+          let key =
+            "\((entry.label ?? "").lowercased())|\(calID)|\(leapFlag)|\(d.era)|\(d.year)|\(d.month)|\(d.day)"
           if !seenDates.contains(key) {
             seenDates.insert(key)
             dates.append(entry)
@@ -1344,25 +1756,100 @@ enum ContactMerger {
     return "Keeps " + parts.joined(separator: ", ")
   }
 
+  private static func isPostalAddressCompletelyEmpty(_ address: CNPostalAddress) -> Bool {
+    let fields = [
+      address.street,
+      address.subLocality,
+      address.city,
+      address.subAdministrativeArea,
+      address.state,
+      address.postalCode,
+      address.country,
+      address.isoCountryCode,
+    ]
+    for field in fields {
+      if !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  private static func canonicalPostalCountryKey(_ address: CNPostalAddress) -> String {
+    let iso = address.isoCountryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    if iso.count == 2 {
+      return iso
+    }
+
+    if let resolved = CountryCatalog.resolveRegionCode(fromCountryName: address.country) {
+      return resolved
+    }
+
+    return foldToken(address.country)
+  }
+
   private static func addressesRepresentSameLocation(
     _ a: CNPostalAddress,
     _ b: CNPostalAddress
   ) -> Bool {
     let streetA = foldToken(a.street)
     let streetB = foldToken(b.street)
+    let subLocalityA = foldToken(a.subLocality)
+    let subLocalityB = foldToken(b.subLocality)
     let cityA = foldToken(a.city)
     let cityB = foldToken(b.city)
+    let stateA = foldToken(a.state)
+    let stateB = foldToken(b.state)
     let zipA = foldToken(a.postalCode)
     let zipB = foldToken(b.postalCode)
+    let countryA = canonicalPostalCountryKey(a)
+    let countryB = canonicalPostalCountryKey(b)
+
+    // Conflicting non-empty state, postal code, country, or city always represent distinct locations.
+    if !stateA.isEmpty && !stateB.isEmpty && stateA != stateB {
+      return false
+    }
+
+    if !zipA.isEmpty && !zipB.isEmpty && zipA != zipB {
+      return false
+    }
+
+    if !countryA.isEmpty && !countryB.isEmpty && countryA != countryB {
+      return false
+    }
+
+    if !cityA.isEmpty && !cityB.isEmpty && cityA != cityB {
+      return false
+    }
+
+    if !subLocalityA.isEmpty && !subLocalityB.isEmpty && subLocalityA != subLocalityB {
+      return false
+    }
 
     if !streetA.isEmpty && streetA == streetB {
-      if cityA.isEmpty || cityB.isEmpty || cityA == cityB || (!zipA.isEmpty && zipA == zipB) {
+      if (!cityA.isEmpty && cityA == cityB) || (!zipA.isEmpty && zipA == zipB) {
+        return true
+      }
+
+      if cityA.isEmpty && cityB.isEmpty && zipA.isEmpty && zipB.isEmpty {
         return true
       }
     }
 
-    if streetA.isEmpty && streetB.isEmpty && !cityA.isEmpty && cityA == cityB && zipA == zipB {
-      return true
+    if streetA.isEmpty && streetB.isEmpty {
+      if !cityA.isEmpty && cityA == cityB {
+        if (!stateA.isEmpty && stateA == stateB)
+          || (!zipA.isEmpty && zipA == zipB)
+          || (!countryA.isEmpty && countryA == countryB)
+        {
+          return true
+        }
+      } else if cityA.isEmpty && cityB.isEmpty && !countryA.isEmpty && countryA == countryB
+        && stateA == stateB && subLocalityA == subLocalityB && zipA == zipB
+      {
+        return true
+      }
     }
 
     return false
@@ -1485,12 +1972,21 @@ enum ContactMerger {
   }
 
   private static func formatPostalAddressOneLine(_ address: CNPostalAddress) -> String {
+    let countryDisplay: String
+    if address.country.isEmpty {
+      countryDisplay = address.isoCountryCode
+    } else {
+      countryDisplay = address.country
+    }
+
     let parts = [
       address.street.replacingOccurrences(of: "\n", with: ", "),
+      address.subLocality,
       address.city,
+      address.subAdministrativeArea,
       address.state,
       address.postalCode,
-      address.country,
+      countryDisplay,
     ]
     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
     .filter { !$0.isEmpty }
