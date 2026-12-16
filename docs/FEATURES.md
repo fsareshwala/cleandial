@@ -54,7 +54,8 @@ in `cleandialTests/cleandialTests.swift`.
   (`AGENTS.md §3`), builds `AddressBookCountryProfile`, resolves non-`+` numbers into
   `countryCodeItems` or `invalidContacts`, detects `duplicateGroups` across unique `CNContact` cards
   (`§10`) off-thread, preserves user selections/overrides across refreshes via deterministic
-  `Contact.id`, clears cached state on permission revocation, sorts via
+  `Contact.id` validated against the raw phone string (retaining failed items' selections on partial
+  saves and clearing all cached state on permission revocation), sorts via
   `localizedCaseInsensitiveCompare` (fallback `"Unknown name"`), and reloads on `init` / `MainView`
   `.active` `scenePhase`, `.refreshable`, detail-sheet dismissal, and post-save.
 - **Rationale:** Auto-refreshing reflects external Contacts edits immediately; streaming 0-phone

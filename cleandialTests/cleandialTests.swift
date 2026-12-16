@@ -1098,6 +1098,76 @@ struct ContactListViewModelTests {
     #expect(viewModel.operationErrorMessage != nil)
     #expect(analytics.loggedEvents.count == 1)
   }
+
+  @Test func externalPhoneEditInvalidatesStaleOverrideAndPartialSaveKeepsFailedOverride() async {
+    let store = MockContactStore()
+    let analytics = MockAnalyticsLogger()
+    let prefs = makeIsolatedPreferences(defaultRegion: "US")
+
+    let refIN = makeContact(givenName: "RefIN", phoneNumber: "+919820011223")
+    let priyaCN = makeCNContact(
+      givenName: "Priya",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "9727072587")]
+    )
+    let priyaOriginal = Contact(
+      deviceContact: priyaCN,
+      devicePhoneNumber: priyaCN.phoneNumbers[0]
+    )
+    let rohanOriginal = makeContact(givenName: "Rohan", phoneNumber: "9256997548")
+    store.contactsToStream = [refIN, priyaOriginal, rohanOriginal]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    // User manually selects IN (+91) on Priya's ambiguous "9727072587".
+    viewModel.selectCountryCode("IN", for: priyaOriginal.id)
+    #expect(
+      viewModel.countryCodeItems.first(where: { $0.id == priyaOriginal.id })?
+        .selectedCandidate.e164 == "+919727072587"
+    )
+
+    // Simulate partial save failure (Rohan succeeded and became +1, Priya failed in read-only account).
+    store.simulatedSaveResult = SaveOperationResult(succeededCount: 1, failedCount: 1)
+    let rohanSaved = makeContact(givenName: "Rohan", phoneNumber: "+1 925-699-7548")
+    store.contactsToStream = [refIN, priyaOriginal, rohanSaved]
+    await viewModel.saveCountryCodes()
+
+    // Priya's failed item retains her manual IN (+91) override and checked state!
+    let priyaAfterPartialFail = try! #require(
+      viewModel.countryCodeItems.first(where: { $0.id == priyaOriginal.id })
+    )
+    #expect(priyaAfterPartialFail.isUserOverridden)
+    #expect(priyaAfterPartialFail.isChecked)
+    #expect(priyaAfterPartialFail.selectedCandidate.regionCode == "IN")
+
+    // Now simulate Priya's existing CNLabeledValue being edited externally to a new number "9810123456"
+    // (preserving CNLabeledValue.identifier and Contact.id).
+    let editedMutable = priyaCN.mutableCopy() as! CNMutableContact
+    editedMutable.phoneNumbers[0] = priyaCN.phoneNumbers[0].settingValue(
+      CNPhoneNumber(stringValue: "9810123456")
+    )
+    let editedCN = editedMutable.copy() as! CNContact
+    let priyaEdited = Contact(
+      deviceContact: editedCN,
+      devicePhoneNumber: editedCN.phoneNumbers[0]
+    )
+    #expect(priyaEdited.id == priyaOriginal.id)
+
+    store.contactsToStream = [refIN, priyaEdited, rohanSaved]
+    await viewModel.getContacts()
+
+    // Stale "+919727072587" override is discarded; new number "9810123456" resolves cleanly to "+919810123456"!
+    let priyaReloaded = try! #require(
+      viewModel.countryCodeItems.first(where: { $0.id == priyaEdited.id })
+    )
+    #expect(!priyaReloaded.isUserOverridden)
+    #expect(priyaReloaded.selectedCandidate.e164 == "+919810123456")
+  }
 }
 
 // MARK: - AnalyticsEvent Tests

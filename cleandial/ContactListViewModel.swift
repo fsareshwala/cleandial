@@ -30,14 +30,29 @@ final class ContactListViewModel {
   private var nonExplicitContactsCache: [Contact] = []
   private var allUniqueDeviceContactsCache: [CNContact] = []
 
+  private struct SavedPhoneCheck: Sendable {
+    let rawPhoneNumber: String
+    let isChecked: Bool
+  }
+
+  private struct SavedCountryOverride: Sendable {
+    let rawPhoneNumber: String
+    let candidate: CountryCodeCandidate
+    let isChecked: Bool
+  }
+
+  private struct SavedDuplicateCheck: Sendable {
+    let isChecked: Bool
+    let wasNeedsReview: Bool
+  }
+
   // Preserves explicit user checkbox toggles and manual country overrides across foreground refreshes
-  // and candidate country pool changes, keyed by deterministic Contact.id / DuplicateGroup.id.
-  private var userFormatChecksByID: [String: Bool] = [:]
-  private var userCountryChecksByID: [String: Bool] = [:]
-  private var manualCountryOverridesByID:
-    [String: (candidate: CountryCodeCandidate, isChecked: Bool)] = [:]
-  private var userDuplicateChecksByID:
-    [String: (isChecked: Bool, wasNeedsReview: Bool)] = [:]
+  // and candidate country pool changes, keyed by deterministic Contact.id / DuplicateGroup.id and
+  // validated against the raw phone string so external edits never reuse stale parsed numbers.
+  private var userFormatChecksByID: [String: SavedPhoneCheck] = [:]
+  private var userCountryChecksByID: [String: SavedPhoneCheck] = [:]
+  private var manualCountryOverridesByID: [String: SavedCountryOverride] = [:]
+  private var userDuplicateChecksByID: [String: SavedDuplicateCheck] = [:]
 
   init(
     contactStore: any ContactStoreProviding = ContactStoreService.shared,
@@ -252,7 +267,10 @@ final class ContactListViewModel {
     }
 
     validContacts[index].isChecked.toggle()
-    userFormatChecksByID[contactID] = validContacts[index].isChecked
+    userFormatChecksByID[contactID] = SavedPhoneCheck(
+      rawPhoneNumber: validContacts[index].phoneNumber,
+      isChecked: validContacts[index].isChecked
+    )
   }
 
   func setAllPendingContactsChecked(_ isChecked: Bool) {
@@ -260,7 +278,10 @@ final class ContactListViewModel {
     for index in validContacts.indices {
       if validContacts[index].needsFormatting(toFormat: format) {
         validContacts[index].isChecked = isChecked
-        userFormatChecksByID[validContacts[index].id] = isChecked
+        userFormatChecksByID[validContacts[index].id] = SavedPhoneCheck(
+          rawPhoneNumber: validContacts[index].phoneNumber,
+          isChecked: isChecked
+        )
       }
     }
   }
@@ -279,27 +300,43 @@ final class ContactListViewModel {
 
     countryCodeItems[index].isChecked.toggle()
     let newState = countryCodeItems[index].isChecked
-    userCountryChecksByID[itemID] = newState
+    let rawPhone = countryCodeItems[index].contact.phoneNumber
+    userCountryChecksByID[itemID] = SavedPhoneCheck(
+      rawPhoneNumber: rawPhone,
+      isChecked: newState
+    )
     if countryCodeItems[index].isUserOverridden {
-      manualCountryOverridesByID[itemID] = (countryCodeItems[index].selectedCandidate, newState)
+      manualCountryOverridesByID[itemID] = SavedCountryOverride(
+        rawPhoneNumber: rawPhone,
+        candidate: countryCodeItems[index].selectedCandidate,
+        isChecked: newState
+      )
     }
   }
 
   func setAllReadyCountryCodesChecked(_ isChecked: Bool) {
     for index in countryCodeItems.indices {
+      let itemID = countryCodeItems[index].id
+      let rawPhone = countryCodeItems[index].contact.phoneNumber
       if countryCodeItems[index].isReadyToApply {
         countryCodeItems[index].isChecked = isChecked
-        let itemID = countryCodeItems[index].id
-        userCountryChecksByID[itemID] = isChecked
+        userCountryChecksByID[itemID] = SavedPhoneCheck(
+          rawPhoneNumber: rawPhone,
+          isChecked: isChecked
+        )
         if countryCodeItems[index].isUserOverridden {
-          manualCountryOverridesByID[itemID] = (
-            countryCodeItems[index].selectedCandidate,
-            isChecked
+          manualCountryOverridesByID[itemID] = SavedCountryOverride(
+            rawPhoneNumber: rawPhone,
+            candidate: countryCodeItems[index].selectedCandidate,
+            isChecked: isChecked
           )
         }
       } else if !isChecked && countryCodeItems[index].isChecked {
         countryCodeItems[index].isChecked = false
-        userCountryChecksByID[countryCodeItems[index].id] = false
+        userCountryChecksByID[itemID] = SavedPhoneCheck(
+          rawPhoneNumber: rawPhone,
+          isChecked: false
+        )
       }
     }
   }
@@ -327,10 +364,18 @@ final class ContactListViewModel {
       return
     }
 
+    let rawPhone = countryCodeItems[index].contact.phoneNumber
     countryCodeItems[index].isUserOverridden = true
     countryCodeItems[index].isChecked = true
-    manualCountryOverridesByID[itemID] = (countryCodeItems[index].selectedCandidate, true)
-    userCountryChecksByID[itemID] = true
+    manualCountryOverridesByID[itemID] = SavedCountryOverride(
+      rawPhoneNumber: rawPhone,
+      candidate: countryCodeItems[index].selectedCandidate,
+      isChecked: true
+    )
+    userCountryChecksByID[itemID] = SavedPhoneCheck(
+      rawPhoneNumber: rawPhone,
+      isChecked: true
+    )
     analytics.log(.countryCodeOverridden)
   }
 
@@ -379,7 +424,7 @@ final class ContactListViewModel {
     }
 
     duplicateGroups[index].isChecked.toggle()
-    userDuplicateChecksByID[groupID] = (
+    userDuplicateChecksByID[groupID] = SavedDuplicateCheck(
       isChecked: duplicateGroups[index].isChecked,
       wasNeedsReview: duplicateGroups[index].needsReview
     )
@@ -389,13 +434,13 @@ final class ContactListViewModel {
     for index in duplicateGroups.indices {
       if duplicateGroups[index].isReadyToMerge {
         duplicateGroups[index].isChecked = isChecked
-        userDuplicateChecksByID[duplicateGroups[index].id] = (
+        userDuplicateChecksByID[duplicateGroups[index].id] = SavedDuplicateCheck(
           isChecked: isChecked,
           wasNeedsReview: false
         )
       } else if !isChecked && duplicateGroups[index].isChecked {
         duplicateGroups[index].isChecked = false
-        userDuplicateChecksByID[duplicateGroups[index].id] = (
+        userDuplicateChecksByID[duplicateGroups[index].id] = SavedDuplicateCheck(
           isChecked: false,
           wasNeedsReview: true
         )
@@ -412,8 +457,10 @@ final class ContactListViewModel {
     let operations = selectedGroups.map(\.mergeOperation)
     let result = await contactStore.mergeDuplicateGroups(operations)
     if result.succeededCount > 0 {
-      for group in selectedGroups {
-        userDuplicateChecksByID.removeValue(forKey: group.id)
+      if result.failedCount == 0 {
+        for group in selectedGroups {
+          userDuplicateChecksByID.removeValue(forKey: group.id)
+        }
       }
 
       analytics.log(.mergeDuplicates(groupCount: result.succeededCount))
@@ -430,7 +477,10 @@ final class ContactListViewModel {
 
     let result = await contactStore.mergeDuplicateGroups([group.mergeOperation])
     if result.succeededCount > 0 {
-      userDuplicateChecksByID.removeValue(forKey: groupID)
+      if result.failedCount == 0 {
+        userDuplicateChecksByID.removeValue(forKey: groupID)
+      }
+
       analytics.log(.mergeDuplicates(groupCount: result.succeededCount))
     }
 
@@ -456,8 +506,10 @@ final class ContactListViewModel {
 
     let result = await contactStore.saveFormattedContacts(contactsToFormat, toFormat: formatType)
     if result.succeededCount > 0 {
-      for contact in contactsToFormat {
-        userFormatChecksByID.removeValue(forKey: contact.id)
+      if result.failedCount == 0 {
+        for contact in contactsToFormat {
+          userFormatChecksByID.removeValue(forKey: contact.id)
+        }
       }
 
       analytics.log(.formatTypeSaved(formatType))
@@ -483,9 +535,11 @@ final class ContactListViewModel {
 
     let result = await contactStore.savePhoneNumberUpdates(updates)
     if result.succeededCount > 0 {
-      for item in checkedItems {
-        manualCountryOverridesByID.removeValue(forKey: item.id)
-        userCountryChecksByID.removeValue(forKey: item.id)
+      if result.failedCount == 0 {
+        for item in checkedItems {
+          manualCountryOverridesByID.removeValue(forKey: item.id)
+          userCountryChecksByID.removeValue(forKey: item.id)
+        }
       }
 
       analytics.log(.addCountryCodes(count: result.succeededCount))
@@ -580,6 +634,10 @@ final class ContactListViewModel {
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
     countryProfile = .empty
+    userFormatChecksByID = [:]
+    userCountryChecksByID = [:]
+    manualCountryOverridesByID = [:]
+    userDuplicateChecksByID = [:]
   }
 
   private func requestAuthorization() async -> Bool {
@@ -720,7 +778,40 @@ final class ContactListViewModel {
     var combinedInvalid = explicitInvalidContacts + unresolvedInvalids
     combinedInvalid.sort(by: Self.localeNameOrder)
     invalidContacts = combinedInvalid
+    pruneSavedUserSelections(
+      validContacts: stagedValidContacts,
+      nonExplicitContacts: pendingNonExplicit,
+      duplicateGroups: detectedDuplicates
+    )
     hasCompletedInitialLoad = true
+  }
+
+  private func pruneSavedUserSelections(
+    validContacts: [Contact],
+    nonExplicitContacts: [Contact],
+    duplicateGroups: [DuplicateGroup]
+  ) {
+    let validPhoneByID = Dictionary(
+      uniqueKeysWithValues: validContacts.map { ($0.id, $0.phoneNumber) }
+    )
+    userFormatChecksByID = userFormatChecksByID.filter { id, saved in
+      return validPhoneByID[id] == saved.rawPhoneNumber
+    }
+
+    let nonExplicitPhoneByID = Dictionary(
+      uniqueKeysWithValues: nonExplicitContacts.map { ($0.id, $0.phoneNumber) }
+    )
+    userCountryChecksByID = userCountryChecksByID.filter { id, saved in
+      return nonExplicitPhoneByID[id] == saved.rawPhoneNumber
+    }
+    manualCountryOverridesByID = manualCountryOverridesByID.filter { id, saved in
+      return nonExplicitPhoneByID[id] == saved.rawPhoneNumber
+    }
+
+    let activeGroupIDs = Set(duplicateGroups.map(\.id))
+    userDuplicateChecksByID = userDuplicateChecksByID.filter { id, _ in
+      return activeGroupIDs.contains(id)
+    }
   }
 
   private func ingestStreamedRecordBatch(
@@ -745,8 +836,10 @@ final class ContactListViewModel {
         allStreamedPhones.append(contact)
         if contact.hasExplicitCountryCode {
           if contact.hasValidPhoneNumber {
-            if let savedCheck = userFormatChecksByID[contact.id] {
-              contact.isChecked = savedCheck
+            if let savedCheck = userFormatChecksByID[contact.id],
+              savedCheck.rawPhoneNumber == contact.phoneNumber
+            {
+              contact.isChecked = savedCheck.isChecked
             }
 
             stagedValid.append(contact)
@@ -856,8 +949,8 @@ final class ContactListViewModel {
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     profile: AddressBookCountryProfile,
-    manualOverridesByID: [String: (candidate: CountryCodeCandidate, isChecked: Bool)],
-    userChecksByID: [String: Bool]
+    manualOverridesByID: [String: SavedCountryOverride],
+    userChecksByID: [String: SavedPhoneCheck]
   ) -> (items: [CountryCodeItem], unresolvedInvalids: [Contact]) {
     var items: [CountryCodeItem] = []
     var invalids: [Contact] = []
@@ -870,7 +963,9 @@ final class ContactListViewModel {
         profile: profile
       )
 
-      if let manual = manualOverridesByID[contact.id] {
+      if let manual = manualOverridesByID[contact.id],
+        manual.rawPhoneNumber == contact.phoneNumber
+      {
         let candidateList: [CountryCodeCandidate]
         let confidence: CountryCodeConfidence
         if let resolution {
@@ -895,8 +990,10 @@ final class ContactListViewModel {
         let checkedState: Bool
         if resolution.needsReview {
           checkedState = false
-        } else if let savedCheck = userChecksByID[contact.id] {
-          checkedState = savedCheck
+        } else if let savedCheck = userChecksByID[contact.id],
+          savedCheck.rawPhoneNumber == contact.phoneNumber
+        {
+          checkedState = savedCheck.isChecked
         } else {
           checkedState = true
         }
@@ -919,7 +1016,7 @@ final class ContactListViewModel {
   }
 
   nonisolated private static func applySavedDuplicateChecks(
-    _ savedChecks: [String: (isChecked: Bool, wasNeedsReview: Bool)],
+    _ savedChecks: [String: SavedDuplicateCheck],
     to groups: inout [DuplicateGroup]
   ) {
     for index in groups.indices {
