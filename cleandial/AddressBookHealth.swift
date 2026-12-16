@@ -4,10 +4,23 @@ import Foundation
 struct AddressBookHealth: Equatable, Sendable {
   let totalContacts: Int
   let pendingFormatCount: Int
+  let missingCountryCodeCount: Int
   let invalidCount: Int
 
+  init(
+    totalContacts: Int,
+    pendingFormatCount: Int,
+    missingCountryCodeCount: Int = 0,
+    invalidCount: Int
+  ) {
+    self.totalContacts = totalContacts
+    self.pendingFormatCount = pendingFormatCount
+    self.missingCountryCodeCount = missingCountryCodeCount
+    self.invalidCount = invalidCount
+  }
+
   var issueCount: Int {
-    pendingFormatCount + invalidCount
+    pendingFormatCount + missingCountryCodeCount + invalidCount
   }
 
   var cleanCount: Int {

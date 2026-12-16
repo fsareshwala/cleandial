@@ -2,11 +2,17 @@ import Contacts
 import ContactsUI
 import PhoneNumberKit
 
+struct PhoneNumberUpdate: Sendable {
+  let contact: Contact
+  let replacementPhoneNumber: String
+}
+
 protocol ContactStoreProviding: Sendable {
   func authorizationStatus() -> CNAuthorizationStatus
   func requestAccess() async throws -> Bool
   func fetchContacts() -> AsyncStream<Contact>
   func saveFormattedContacts(_ contacts: [Contact], toFormat format: PhoneNumberFormat) async
+  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async
 }
 
 struct ContactStoreService: ContactStoreProviding {
@@ -27,6 +33,10 @@ struct ContactStoreService: ContactStoreProviding {
         let keys: [any CNKeyDescriptor] = await [
           CNContactTypeKey as any CNKeyDescriptor,
           CNContactPhoneNumbersKey as any CNKeyDescriptor,
+          CNContactPostalAddressesKey as any CNKeyDescriptor,
+          CNContactEmailAddressesKey as any CNKeyDescriptor,
+          CNContactOrganizationNameKey as any CNKeyDescriptor,
+          CNContactFamilyNameKey as any CNKeyDescriptor,
           CNContactViewController.descriptorForRequiredKeys(),
           CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
         ]
@@ -52,9 +62,23 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   func saveFormattedContacts(_ contacts: [Contact], toFormat format: PhoneNumberFormat) async {
+    let updates = contacts.map { contact in
+      PhoneNumberUpdate(
+        contact: contact,
+        replacementPhoneNumber: contact.formatPhoneNumber(format)
+      )
+    }
+    await savePhoneNumberUpdates(updates)
+  }
+
+  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async {
+    guard !updates.isEmpty else {
+      return
+    }
+
     await Task.detached {
       let store = CNContactStore()
-      let updatedContacts = Self.makeUpdatedContacts(from: contacts, toFormat: format)
+      let updatedContacts = Self.makeUpdatedContacts(from: updates)
 
       for entry in updatedContacts {
         let saveRequest = CNSaveRequest()
@@ -75,42 +99,54 @@ struct ContactStoreService: ContactStoreProviding {
     from contacts: [Contact],
     toFormat format: PhoneNumberFormat
   ) -> [(name: String, mutableContact: CNMutableContact)] {
-    var contactOrder: [String] = []
-    var groupedContacts: [String: [Contact]] = [:]
+    let updates = contacts.map { contact in
+      PhoneNumberUpdate(
+        contact: contact,
+        replacementPhoneNumber: contact.formatPhoneNumber(format)
+      )
+    }
+    return makeUpdatedContacts(from: updates)
+  }
 
-    for contact in contacts {
-      let identifier = contact.deviceContact.identifier
-      if groupedContacts[identifier] == nil {
+  static func makeUpdatedContacts(
+    from updates: [PhoneNumberUpdate]
+  ) -> [(name: String, mutableContact: CNMutableContact)] {
+    var contactOrder: [String] = []
+    var groupedUpdates: [String: [PhoneNumberUpdate]] = [:]
+
+    for update in updates {
+      let identifier = update.contact.deviceContact.identifier
+      if groupedUpdates[identifier] == nil {
         contactOrder.append(identifier)
-        groupedContacts[identifier] = [contact]
+        groupedUpdates[identifier] = [update]
       } else {
-        groupedContacts[identifier]?.append(contact)
+        groupedUpdates[identifier]?.append(update)
       }
     }
 
     var updatedContacts: [(name: String, mutableContact: CNMutableContact)] = []
     for identifier in contactOrder {
-      guard let group = groupedContacts[identifier], let first = group.first else {
+      guard let group = groupedUpdates[identifier], let first = group.first else {
         continue
       }
 
-      let replacements = group.map { contact in
+      let replacements = group.map { item in
         (
-          original: contact.devicePhoneNumber,
-          formatted: contact.formatPhoneNumber(format)
+          original: item.contact.devicePhoneNumber,
+          formatted: item.replacementPhoneNumber
         )
       }
 
       guard
         let mutableContact = makeUpdatedContact(
-          from: first.deviceContact,
+          from: first.contact.deviceContact,
           replacing: replacements
         )
       else {
         continue
       }
 
-      updatedContacts.append((name: first.name, mutableContact: mutableContact))
+      updatedContacts.append((name: first.contact.name, mutableContact: mutableContact))
     }
 
     return updatedContacts

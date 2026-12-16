@@ -43,6 +43,7 @@ struct Contact: Identifiable, @unchecked Sendable {
   let name: String
   let phoneNumberLabel: String
   let phoneNumber: String
+  let hasExplicitCountryCode: Bool
   let initials: String
   let avatarColorIndex: Int
 
@@ -77,10 +78,16 @@ struct Contact: Identifiable, @unchecked Sendable {
 
     let rawPhoneNumber = devicePhoneNumber.value.stringValue
     self.phoneNumber = rawPhoneNumber
+    let sanitizedPhoneNumber = CountryCodeResolver.sanitizeRawPhoneString(rawPhoneNumber)
+    if sanitizedPhoneNumber.hasPrefix("+") {
+      self.hasExplicitCountryCode = true
+    } else {
+      self.hasExplicitCountryCode = false
+    }
 
     let parsed: PhoneNumber
     do {
-      parsed = try phoneNumberUtility.parse(rawPhoneNumber, ignoreType: true)
+      parsed = try phoneNumberUtility.parse(sanitizedPhoneNumber, ignoreType: true)
     } catch {
       parsed = PhoneNumber.notPhoneNumber()
     }

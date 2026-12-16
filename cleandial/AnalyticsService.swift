@@ -5,6 +5,9 @@ enum AnalyticsEvent: Equatable, Sendable {
   case formatContacts(PhoneNumberFormat)
   case formatTypeSaved(PhoneNumberFormat)
   case formatTypeSelected(PhoneNumberFormat)
+  case addCountryCodes(count: Int)
+  case defaultCountrySelected(regionCode: String)
+  case countryCodeOverridden
   case viewInvalidContactsInfo
   case viewInvalidContactDetail
   case refreshContacts
@@ -22,6 +25,12 @@ enum AnalyticsEvent: Equatable, Sendable {
       AnalyticsEventSelectItem
     case .formatTypeSelected:
       "format_type_selected"
+    case .addCountryCodes:
+      "add_country_codes"
+    case .defaultCountrySelected:
+      "default_country_selected"
+    case .countryCodeOverridden:
+      "country_code_overridden"
     case .viewInvalidContactsInfo:
       "view_invalid_contacts_info"
     case .viewInvalidContactDetail:
@@ -53,9 +62,14 @@ enum AnalyticsEvent: Equatable, Sendable {
       ]
     case .formatTypeSelected(let format):
       ["type": format.displayName]
+    case .addCountryCodes(let count):
+      ["count": count]
+    case .defaultCountrySelected(let regionCode):
+      ["region": regionCode]
     case .tapOtherApp(let name):
       ["app_name": name]
-    case .viewInvalidContactsInfo,
+    case .countryCodeOverridden,
+      .viewInvalidContactsInfo,
       .viewInvalidContactDetail,
       .refreshContacts,
       .viewAbout,

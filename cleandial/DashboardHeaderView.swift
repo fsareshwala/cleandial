@@ -201,6 +201,8 @@ private struct SmartTileButton: View {
         switch category {
         case .formatNumbers:
           return 38
+        case .countryCodes:
+          return 6
         case .invalidContacts:
           return 5
         }

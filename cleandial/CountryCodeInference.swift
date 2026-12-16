@@ -1,0 +1,1303 @@
+import Contacts
+import Foundation
+import PhoneNumberKit
+
+// MARK: - Address Book Country Profile
+
+/// Personalized on-device country frequency and contact-context profile built from the user's
+/// address book (`+CC` phone numbers, postal addresses, prefixes, organizations, and surnames).
+struct AddressBookCountryProfile: Sendable {
+  static let empty = AddressBookCountryProfile(
+    regionCounts: [:],
+    siblingRegionsByContactID: [:],
+    postalRegionsByContactID: [:],
+    prefix3CountsByRegion: [:],
+    prefix4CountsByRegion: [:],
+    organizationRegions: [:],
+    familyNameRegions: [:]
+  )
+
+  let regionCounts: [String: Int]
+  let siblingRegionsByContactID: [String: Set<String>]
+  let postalRegionsByContactID: [String: Set<String>]
+  let prefix3CountsByRegion: [String: [String: Int]]
+  let prefix4CountsByRegion: [String: [String: Int]]
+  let organizationRegions: [String: [String: Int]]
+  let familyNameRegions: [String: [String: Int]]
+
+  var detectedRegionsSorted: [(regionCode: String, count: Int)] {
+    regionCounts
+      .map { (regionCode: $0.key, count: $0.value) }
+      .sorted { lhs, rhs in
+        if lhs.count != rhs.count {
+          return lhs.count > rhs.count
+        }
+
+        return lhs.regionCode < rhs.regionCode
+      }
+  }
+
+  static func build(
+    from contacts: [Contact],
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> AddressBookCountryProfile {
+    var regionCounts: [String: Int] = [:]
+    var siblingRegionsByContactID: [String: Set<String>] = [:]
+    var postalRegionsByContactID: [String: Set<String>] = [:]
+    var prefix3CountsByRegion: [String: [String: Int]] = [:]
+    var prefix4CountsByRegion: [String: [String: Int]] = [:]
+    var organizationRegions: [String: [String: Int]] = [:]
+    var familyNameRegions: [String: [String: Int]] = [:]
+    var processedPostalContactIDs: Set<String> = []
+
+    for contact in contacts {
+      let deviceContact = contact.deviceContact
+      let contactID = deviceContact.identifier
+
+      if !processedPostalContactIDs.contains(contactID) {
+        processedPostalContactIDs.insert(contactID)
+        let postalRegions = extractPostalRegions(from: deviceContact)
+        if !postalRegions.isEmpty {
+          postalRegionsByContactID[contactID] = postalRegions
+          for region in postalRegions {
+            regionCounts[region, default: 0] += 1
+          }
+        }
+      }
+
+      guard contact.hasExplicitCountryCode && contact.hasValidPhoneNumber else {
+        continue
+      }
+
+      guard
+        let region = resolveRegion(
+          for: contact.parsedPhoneNumber,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      else {
+        continue
+      }
+
+      regionCounts[region, default: 0] += 1
+      siblingRegionsByContactID[contactID, default: []].insert(region)
+
+      let nationalDigits = contact.parsedPhoneNumber.adjustedNationalNumber()
+      if nationalDigits.count >= 3 {
+        let p3 = String(nationalDigits.prefix(3))
+        prefix3CountsByRegion[region, default: [:]][p3, default: 0] += 1
+      }
+
+      if nationalDigits.count >= 4 {
+        let p4 = String(nationalDigits.prefix(4))
+        prefix4CountsByRegion[region, default: [:]][p4, default: 0] += 1
+      }
+
+      if let orgKey = normalizedOrganizationKey(from: deviceContact) {
+        organizationRegions[orgKey, default: [:]][region, default: 0] += 1
+      }
+
+      if let familyKey = normalizedFamilyNameKey(from: deviceContact) {
+        familyNameRegions[familyKey, default: [:]][region, default: 0] += 1
+      }
+    }
+
+    return AddressBookCountryProfile(
+      regionCounts: regionCounts,
+      siblingRegionsByContactID: siblingRegionsByContactID,
+      postalRegionsByContactID: postalRegionsByContactID,
+      prefix3CountsByRegion: prefix3CountsByRegion,
+      prefix4CountsByRegion: prefix4CountsByRegion,
+      organizationRegions: organizationRegions,
+      familyNameRegions: familyNameRegions
+    )
+  }
+
+  func candidateRegionPool(
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String],
+    contactHintRegions: Set<String>
+  ) -> [String] {
+    var ordered: [String] = []
+    var seen: Set<String> = []
+
+    func appendIfValid(_ raw: String) {
+      let code = raw.uppercased()
+      guard CountryCatalog.option(for: code) != nil else {
+        return
+      }
+
+      if !seen.contains(code) {
+        seen.insert(code)
+        ordered.append(code)
+      }
+    }
+
+    appendIfValid(defaultRegionCode)
+
+    for code in pinnedRegionCodes {
+      appendIfValid(code)
+    }
+
+    for code in contactHintRegions.sorted() {
+      appendIfValid(code)
+    }
+
+    for entry in detectedRegionsSorted {
+      appendIfValid(entry.regionCode)
+    }
+
+    return ordered
+  }
+
+  // MARK: - Contact Metadata Extractors
+
+  static func extractPostalRegions(from deviceContact: CNContact) -> Set<String> {
+    guard deviceContact.isKeyAvailable(CNContactPostalAddressesKey) else {
+      return []
+    }
+
+    var regions: Set<String> = []
+    for labeledAddress in deviceContact.postalAddresses {
+      let address = labeledAddress.value
+      let iso = address.isoCountryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+      if iso.count == 2 && CountryCatalog.option(for: iso) != nil {
+        regions.insert(iso)
+        continue
+      }
+
+      if let resolved = CountryCatalog.resolveRegionCode(fromCountryName: address.country) {
+        regions.insert(resolved)
+      }
+    }
+
+    return regions
+  }
+
+  static func extractEmailRegions(from deviceContact: CNContact) -> Set<String> {
+    guard deviceContact.isKeyAvailable(CNContactEmailAddressesKey) else {
+      return []
+    }
+
+    // Generic / repurposed ccTLDs that do not reliably indicate geographic residence.
+    let genericCCs: Set<String> = [
+      "AI", "CC", "CO", "FM", "GG", "IO", "LA", "LY", "ME", "MS",
+      "NU", "PW", "SC", "SH", "SO", "TK", "TO", "TV", "VC", "WS",
+    ]
+
+    var regions: Set<String> = []
+    for labeledEmail in deviceContact.emailAddresses {
+      let email = String(labeledEmail.value).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let atIndex = email.lastIndex(of: "@") else {
+        continue
+      }
+
+      let domain = email[email.index(after: atIndex)...]
+      guard let dotIndex = domain.lastIndex(of: ".") else {
+        continue
+      }
+
+      let tld = String(domain[domain.index(after: dotIndex)...]).uppercased()
+      if tld.count == 2 && !genericCCs.contains(tld) && CountryCatalog.option(for: tld) != nil {
+        regions.insert(tld)
+      }
+    }
+
+    return regions
+  }
+
+  static func extractScriptRegions(from fullName: String, deviceContact: CNContact) -> Set<String> {
+    var combinedText = fullName
+    if deviceContact.isKeyAvailable(CNContactOrganizationNameKey),
+      !deviceContact.organizationName.isEmpty
+    {
+      combinedText += " " + deviceContact.organizationName
+    }
+
+    var hasHangul = false
+    var hasKana = false
+    var hasHan = false
+    var hasIndic = false
+    var hasThai = false
+    var hasGreek = false
+    var hasHebrew = false
+    var hasRomanianSpecific = false
+
+    let romanianChars: Set<UInt32> = [
+      0x0218, 0x0219, 0x021A, 0x021B, 0x015E, 0x015F, 0x0162, 0x0163, 0x0102, 0x0103,
+    ]
+
+    for scalar in combinedText.unicodeScalars {
+      let v = scalar.value
+      if (v >= 0xAC00 && v <= 0xD7AF) || (v >= 0x1100 && v <= 0x11FF)
+        || (v >= 0x3130 && v <= 0x318F)
+      {
+        hasHangul = true
+      } else if v >= 0x3040 && v <= 0x30FF {
+        hasKana = true
+      } else if v >= 0x4E00 && v <= 0x9FFF {
+        hasHan = true
+      } else if v >= 0x0900 && v <= 0x0D7F {
+        hasIndic = true
+      } else if v >= 0x0E00 && v <= 0x0E7F {
+        hasThai = true
+      } else if v >= 0x0370 && v <= 0x03FF {
+        hasGreek = true
+      } else if v >= 0x0590 && v <= 0x05FF {
+        hasHebrew = true
+      } else if romanianChars.contains(v) {
+        hasRomanianSpecific = true
+      }
+    }
+
+    var regions: Set<String> = []
+    if hasHangul {
+      regions.insert("KR")
+    }
+
+    if hasKana {
+      regions.insert("JP")
+    }
+
+    if hasHan && !hasKana && !hasHangul {
+      regions.insert("CN")
+      regions.insert("TW")
+      regions.insert("HK")
+      regions.insert("SG")
+    }
+
+    if hasIndic {
+      regions.insert("IN")
+    }
+
+    if hasThai {
+      regions.insert("TH")
+    }
+
+    if hasGreek {
+      regions.insert("GR")
+    }
+
+    if hasHebrew {
+      regions.insert("IL")
+    }
+
+    if hasRomanianSpecific {
+      regions.insert("RO")
+    }
+
+    return regions
+  }
+
+  static func normalizedOrganizationKey(from deviceContact: CNContact) -> String? {
+    guard deviceContact.isKeyAvailable(CNContactOrganizationNameKey) else {
+      return nil
+    }
+
+    let trimmed = deviceContact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if trimmed.count < 2 {
+      return nil
+    }
+
+    return trimmed
+  }
+
+  static func normalizedFamilyNameKey(from deviceContact: CNContact) -> String? {
+    guard deviceContact.isKeyAvailable(CNContactFamilyNameKey) else {
+      return nil
+    }
+
+    let trimmed = deviceContact.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if trimmed.count < 3 {
+      return nil
+    }
+
+    return trimmed
+  }
+
+  static func resolveRegion(
+    for phoneNumber: PhoneNumber,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> String? {
+    if let regionID = phoneNumber.regionID, CountryCatalog.option(for: regionID) != nil {
+      if let specific = phoneNumberUtility.getRegionCode(of: phoneNumber),
+        CountryCatalog.option(for: specific) != nil
+      {
+        return specific.uppercased()
+      }
+
+      return regionID.uppercased()
+    }
+
+    if let specific = phoneNumberUtility.getRegionCode(of: phoneNumber),
+      CountryCatalog.option(for: specific) != nil
+    {
+      return specific.uppercased()
+    }
+
+    if let main = phoneNumberUtility.mainCountry(forCode: phoneNumber.countryCode),
+      CountryCatalog.option(for: main) != nil
+    {
+      return main.uppercased()
+    }
+
+    return nil
+  }
+}
+
+// MARK: - Inference Output Models
+
+struct CountryCodeCandidate: Equatable, Identifiable, Sendable {
+  let regionCode: String
+  let callingCode: UInt64
+  let parsedPhoneNumber: PhoneNumber
+  let e164: String
+  let internationalPreview: String
+  let score: Int
+  let reason: String
+
+  var id: String {
+    regionCode
+  }
+}
+
+enum CountryCodeConfidence: Equatable, Sendable {
+  case high
+  case needsReview
+}
+
+struct CountryCodeResolution: Equatable, Sendable {
+  let selectedCandidate: CountryCodeCandidate
+  let candidates: [CountryCodeCandidate]
+  let confidence: CountryCodeConfidence
+
+  var needsReview: Bool {
+    if confidence == .needsReview {
+      return true
+    } else {
+      return false
+    }
+  }
+}
+
+/// Interactive row item displayed inside the **Country Codes** tile.
+struct CountryCodeItem: Identifiable, Sendable {
+  let contact: Contact
+  var selectedCandidate: CountryCodeCandidate
+  let candidates: [CountryCodeCandidate]
+  var confidence: CountryCodeConfidence
+  var isChecked: Bool
+  var isUserOverridden: Bool = false
+
+  var id: UUID {
+    contact.id
+  }
+
+  var needsReview: Bool {
+    if isUserOverridden {
+      return false
+    }
+
+    if confidence == .needsReview {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  var isReadyToApply: Bool {
+    if needsReview {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  func formattedReplacement(
+    preferredFormat: PhoneNumberFormat,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> String {
+    // E.164 drops extensions and National drops the newly added +CC, so only use E.164 when
+    // explicitly selected and the number has no extension; otherwise use International.
+    if preferredFormat == .e164 && selectedCandidate.parsedPhoneNumber.numberExtension == nil {
+      return selectedCandidate.e164
+    }
+
+    return phoneNumberUtility.format(selectedCandidate.parsedPhoneNumber, toType: .international)
+  }
+}
+
+// MARK: - Seven-Signal Global Country Code Resolver
+
+enum CountryCodeResolver {
+  /// Minimum score lead required over a competing active-pool E.164 interpretation to auto-check.
+  private static let highConfidenceMargin = 25
+
+  /// Invisible Unicode bidi/directional formatting scalars often inserted by iOS Contacts/WhatsApp.
+  private static let directionalFormatScalars: Set<UInt32> = [
+    0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+    0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF,
+  ]
+
+  static func sanitizeRawPhoneString(_ raw: String) -> String {
+    var output = ""
+    for scalar in raw.unicodeScalars {
+      if directionalFormatScalars.contains(scalar.value) {
+        continue
+      }
+
+      if scalar.value == 0xFF0B {
+        output.append("+")
+      } else {
+        output.unicodeScalars.append(scalar)
+      }
+    }
+
+    return output.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  static func hasExplicitPlusPrefix(_ raw: String) -> Bool {
+    let sanitized = sanitizeRawPhoneString(raw)
+    if sanitized.hasPrefix("+") {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  static func resolve(
+    for contact: Contact,
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String] = [],
+    profile: AddressBookCountryProfile = .empty,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> CountryCodeResolution? {
+    let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
+    guard !sanitized.isEmpty && !sanitized.hasPrefix("+") else {
+      return nil
+    }
+
+    // Never auto-rewrite DTMF conference pause/wait strings ("," or ";") or service shortcodes ("*", "#").
+    if containsUnsupportedDialControlCharacters(sanitized) {
+      return nil
+    }
+
+    let rawDigits = extractASCIIPhoneDigits(from: sanitized)
+    guard rawDigits.count >= 5 && rawDigits.count <= 16 else {
+      return nil
+    }
+
+    // Reject strings containing arbitrary alphabetic words outside a trailing extension ("ext", "x").
+    if containsDisallowedLetters(sanitized) {
+      return nil
+    }
+
+    let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    let contactID = contact.deviceContact.identifier
+    let siblingRegions = profile.siblingRegionsByContactID[contactID] ?? []
+    let postalRegions =
+      profile.postalRegionsByContactID[contactID]
+      ?? AddressBookCountryProfile.extractPostalRegions(from: contact.deviceContact)
+    let emailRegions = AddressBookCountryProfile.extractEmailRegions(from: contact.deviceContact)
+    let scriptRegions = AddressBookCountryProfile.extractScriptRegions(
+      from: contact.name,
+      deviceContact: contact.deviceContact
+    )
+
+    var contactHints: Set<String> = []
+    contactHints.formUnion(siblingRegions)
+    contactHints.formUnion(postalRegions)
+    contactHints.formUnion(emailRegions)
+    contactHints.formUnion(scriptRegions)
+
+    let candidateRegions = profile.candidateRegionPool(
+      defaultRegionCode: normalizedDefault,
+      pinnedRegionCodes: pinnedRegionCodes,
+      contactHintRegions: contactHints
+    )
+
+    // Step 0A: Explicit ITU "00" international exit prefix (e.g., "00 91 97270 72587").
+    if rawDigits.hasPrefix("00") && rawDigits.count >= 9 {
+      let plusNormalized = "+" + String(rawDigits.dropFirst(2))
+      if let candidate = makeDirectPlusCandidate(
+        plusString: plusNormalized,
+        reason: "International 00 prefix",
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        return CountryCodeResolution(
+          selectedCandidate: candidate,
+          candidates: [candidate],
+          confidence: .high
+        )
+      }
+    }
+
+    // Step 1: Strict validation (`ignoreType: false`) across the Personal Candidate Pool.
+    let poolCandidates = evaluateRegions(
+      candidateRegions,
+      sanitizedRaw: sanitized,
+      rawDigits: rawDigits,
+      contact: contact,
+      defaultRegionCode: normalizedDefault,
+      pinnedRegionCodes: Set(pinnedRegionCodes.map { $0.uppercased() }),
+      siblingRegions: siblingRegions,
+      postalRegions: postalRegions,
+      emailRegions: emailRegions,
+      scriptRegions: scriptRegions,
+      profile: profile,
+      phoneNumberUtility: phoneNumberUtility
+    )
+
+    if !poolCandidates.isEmpty {
+      return buildResolution(from: poolCandidates, forceNeedsReview: false)
+    }
+
+    // Step 1B: NANP "011" international exit prefix when no national interpretation matched.
+    if rawDigits.hasPrefix("011") && rawDigits.count >= 10
+      && (normalizedDefault == "US" || normalizedDefault == "CA")
+    {
+      let plusNormalized = "+" + String(rawDigits.dropFirst(3))
+      if let candidate = makeDirectPlusCandidate(
+        plusString: plusNormalized,
+        reason: "International 011 prefix",
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        return CountryCodeResolution(
+          selectedCandidate: candidate,
+          candidates: [candidate],
+          confidence: .high
+        )
+      }
+    }
+
+    // Step 1C: Embedded calling code without '+' for an out-of-pool country (e.g., "919727072587").
+    if !rawDigits.hasPrefix("0") && rawDigits.count >= 10 {
+      if let embeddedCandidate = detectOutOfPoolEmbeddedCountryCode(
+        rawDigits: rawDigits,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        return CountryCodeResolution(
+          selectedCandidate: embeddedCandidate,
+          candidates: [embeddedCandidate],
+          confidence: .needsReview
+        )
+      }
+    }
+
+    // Step 2: Guard against local numbers missing an area code (e.g., 7-digit US "522-8243").
+    if isLocalOnlyLengthMissingAreaCode(
+      digitCount: rawDigits.count,
+      hasLeadingZero: rawDigits.hasPrefix("0"),
+      defaultRegionCode: normalizedDefault,
+      contactHints: contactHints,
+      phoneNumberUtility: phoneNumberUtility
+    ) {
+      return nil
+    }
+
+    // Step 3: Strict out-of-pool mobile fallback ONLY for numbers with strong structural cues
+    // (leading '0' trunk + >= 9 digits, or >= 10 digits) — always marked Needs Review.
+    let allowsGlobalFallback: Bool
+    if rawDigits.hasPrefix("0") && rawDigits.count >= 9 {
+      allowsGlobalFallback = true
+    } else if rawDigits.count >= 10 {
+      allowsGlobalFallback = true
+    } else {
+      allowsGlobalFallback = false
+    }
+
+    guard allowsGlobalFallback else {
+      return nil
+    }
+
+    let fallbackRegions = CountryCatalog.allOptions.map(\.regionCode).filter {
+      !candidateRegions.contains($0)
+    }
+    let outOfPoolCandidates = evaluateOutOfPoolMobileRegions(
+      fallbackRegions,
+      sanitizedRaw: sanitized,
+      rawDigits: rawDigits,
+      phoneNumberUtility: phoneNumberUtility
+    )
+
+    if outOfPoolCandidates.isEmpty {
+      return nil
+    }
+
+    return buildResolution(from: Array(outOfPoolCandidates.prefix(4)), forceNeedsReview: true)
+  }
+
+  /// Creates a manual override candidate when the user picks a specific country in the UI.
+  static func makeOverrideCandidate(
+    for contact: Contact,
+    regionCode: String,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> CountryCodeCandidate? {
+    let upper = regionCode.uppercased()
+    guard let option = CountryCatalog.option(for: upper) else {
+      return nil
+    }
+
+    let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
+    if let strictParsed = try? phoneNumberUtility.parse(
+      sanitized,
+      withRegion: upper,
+      ignoreType: false
+    ) {
+      return CountryCodeCandidate(
+        regionCode: upper,
+        callingCode: strictParsed.countryCode,
+        parsedPhoneNumber: strictParsed,
+        e164: phoneNumberUtility.format(strictParsed, toType: .e164),
+        internationalPreview: phoneNumberUtility.format(strictParsed, toType: .international),
+        score: 100,
+        reason: "Selected \(option.localizedName)"
+      )
+    }
+
+    if let lenientParsed = try? phoneNumberUtility.parse(
+      sanitized,
+      withRegion: upper,
+      ignoreType: true
+    ) {
+      return CountryCodeCandidate(
+        regionCode: upper,
+        callingCode: lenientParsed.countryCode,
+        parsedPhoneNumber: lenientParsed,
+        e164: phoneNumberUtility.format(lenientParsed, toType: .e164),
+        internationalPreview: phoneNumberUtility.format(lenientParsed, toType: .international),
+        score: 100,
+        reason: "Selected \(option.localizedName)"
+      )
+    }
+
+    let rawDigits = extractASCIIPhoneDigits(from: sanitized)
+    let strippedDigits: String
+    if rawDigits.hasPrefix("0") && rawDigits.count > 1 {
+      strippedDigits = String(rawDigits.dropFirst())
+    } else {
+      strippedDigits = rawDigits
+    }
+
+    let explicitPlus = "+\(option.callingCode)\(strippedDigits)"
+    if let fallbackParsed = try? phoneNumberUtility.parse(explicitPlus, ignoreType: true) {
+      return CountryCodeCandidate(
+        regionCode: upper,
+        callingCode: option.callingCode,
+        parsedPhoneNumber: fallbackParsed,
+        e164: phoneNumberUtility.format(fallbackParsed, toType: .e164),
+        internationalPreview: phoneNumberUtility.format(fallbackParsed, toType: .international),
+        score: 100,
+        reason: "Selected \(option.localizedName)"
+      )
+    }
+
+    return nil
+  }
+
+  // MARK: - Candidate Scoring
+
+  private static func evaluateRegions(
+    _ regions: [String],
+    sanitizedRaw: String,
+    rawDigits: String,
+    contact: Contact,
+    defaultRegionCode: String,
+    pinnedRegionCodes: Set<String>,
+    siblingRegions: Set<String>,
+    postalRegions: Set<String>,
+    emailRegions: Set<String>,
+    scriptRegions: Set<String>,
+    profile: AddressBookCountryProfile,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> [CountryCodeCandidate] {
+    let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
+    let hasFormattingSeparators = rawGroups.count >= 2
+    let labelExpectation = classifyPhoneLabel(contact.devicePhoneNumber.label)
+    let orgKey = AddressBookCountryProfile.normalizedOrganizationKey(from: contact.deviceContact)
+    let familyKey = AddressBookCountryProfile.normalizedFamilyNameKey(from: contact.deviceContact)
+
+    var bestByE164: [String: CountryCodeCandidate] = [:]
+
+    for region in regions {
+      guard let option = CountryCatalog.option(for: region) else {
+        continue
+      }
+
+      guard
+        let parsed = try? phoneNumberUtility.parse(
+          sanitizedRaw,
+          withRegion: region,
+          ignoreType: false
+        )
+      else {
+        continue
+      }
+
+      // Ensure PhoneNumberKit kept this region's calling code rather than extracting an accidental CC.
+      guard parsed.countryCode == option.callingCode else {
+        continue
+      }
+
+      let e164 = phoneNumberUtility.format(parsed, toType: .e164)
+      let internationalPreview = phoneNumberUtility.format(parsed, toType: .international)
+
+      var score = 0
+      var topReasonWeight = -1
+      var topReason = "Matches \(option.localizedName)"
+
+      func recordSignal(weight: Int, reason: String) {
+        score += weight
+        if weight > topReasonWeight {
+          topReasonWeight = weight
+          topReason = reason
+        }
+      }
+
+      // Signal 1: Sibling +CC phone number on the same CNContact (+55)
+      if siblingRegions.contains(region) {
+        recordSignal(weight: 55, reason: "Contact has +\(option.callingCode) number")
+      }
+
+      // Signal 2: Postal address on the same CNContact (+50)
+      if postalRegions.contains(region) {
+        recordSignal(weight: 50, reason: "Address in \(option.localizedName)")
+      }
+
+      // Signal 3: Unicode script / diacritics in contact name or org (+40)
+      if scriptRegions.contains(region) {
+        recordSignal(weight: 40, reason: "\(option.localizedName) name script")
+      }
+
+      // Signal 4: Non-generic email ccTLD (+35)
+      if emailRegions.contains(region) {
+        recordSignal(weight: 35, reason: ".\(region.lowercased()) email domain")
+      }
+
+      // Signal 5: Raw national digit-grouping & punctuation template match (+35)
+      if hasFormattingSeparators {
+        let nationalFormatted = phoneNumberUtility.format(parsed, toType: .national)
+        if rawGroupingMatchesNationalFormat(rawGroups: rawGroups, nationalFormatted: nationalFormatted) {
+          recordSignal(weight: 35, reason: "Matches \(option.regionCode) number format")
+        }
+      }
+
+      // Embedded calling-code digits without '+' (e.g. "919727072587" for IN +91)
+      let ccDigits = String(option.callingCode)
+      let nationalDigits = parsed.adjustedNationalNumber()
+      if !rawDigits.hasPrefix("0")
+        && rawDigits.hasPrefix(ccDigits)
+        && rawDigits.count == ccDigits.count + nationalDigits.count
+      {
+        recordSignal(weight: 28, reason: "Includes +\(ccDigits) country code")
+      }
+
+      // Signal 6: Number type vs. phone label & mobile specificity (+18)
+      let isMobileType = (parsed.type == .mobile || parsed.type == .fixedOrMobile)
+      if labelExpectation == .mobile && isMobileType {
+        recordSignal(weight: 18, reason: "Valid \(option.regionCode) mobile")
+      } else if labelExpectation == .landline && (parsed.type == .fixedLine || parsed.type == .fixedOrMobile) {
+        recordSignal(weight: 12, reason: "Valid \(option.regionCode) landline")
+      } else if isMobileType {
+        recordSignal(weight: 10, reason: "Valid \(option.regionCode) mobile")
+      }
+
+      // Signal 7: Address-book area-code / mobile-circle prefix & org/surname affinity (+28 / +16)
+      let prefixMatches = prefixAffinityCount(
+        nationalDigits: nationalDigits,
+        region: region,
+        profile: profile
+      )
+      if prefixMatches >= 2 {
+        let weight: Int
+        if region == defaultRegionCode {
+          weight = 25
+        } else {
+          weight = 33
+        }
+
+        let prefixSample = String(nationalDigits.prefix(3))
+        recordSignal(weight: weight, reason: "Matches your \(prefixSample) contacts")
+      } else if prefixMatches == 1 {
+        recordSignal(weight: 14, reason: "Matches existing +\(option.callingCode) contact")
+      }
+
+      if let orgKey, dominantRegion(in: profile.organizationRegions[orgKey]) == region {
+        recordSignal(weight: 18, reason: "Same organization uses +\(option.callingCode)")
+      } else if let familyKey, dominantRegion(in: profile.familyNameRegions[familyKey]) == region {
+        recordSignal(weight: 15, reason: "Family contacts use +\(option.callingCode)")
+      }
+
+      // Signal 8: Default country & pool frequency tie-breaker (deliberately small so genuine
+      // two-country collisions stay in Needs Review unless real evidence breaks the tie!)
+      if region == defaultRegionCode {
+        recordSignal(weight: 8, reason: "Default country (\(option.regionCode))")
+      } else if pinnedRegionCodes.contains(region) || (profile.regionCounts[region] ?? 0) > 0 {
+        recordSignal(weight: 4, reason: "Active country (\(option.regionCode))")
+      }
+
+      let candidate = CountryCodeCandidate(
+        regionCode: region,
+        callingCode: option.callingCode,
+        parsedPhoneNumber: parsed,
+        e164: e164,
+        internationalPreview: internationalPreview,
+        score: score,
+        reason: topReason
+      )
+
+      if let existing = bestByE164[e164] {
+        // Keep the higher-scored territory (preferring defaultRegionCode on exact ties, e.g. US over CA).
+        if candidate.score > existing.score
+          || (candidate.score == existing.score && candidate.regionCode == defaultRegionCode)
+        {
+          bestByE164[e164] = candidate
+        }
+      } else {
+        bestByE164[e164] = candidate
+      }
+    }
+
+    var sorted = Array(bestByE164.values)
+    sorted.sort { lhs, rhs in
+      if lhs.score != rhs.score {
+        return lhs.score > rhs.score
+      }
+
+      if lhs.regionCode == defaultRegionCode {
+        return true
+      }
+
+      if rhs.regionCode == defaultRegionCode {
+        return false
+      }
+
+      return lhs.regionCode < rhs.regionCode
+    }
+
+    // Upgrade single-candidate reason clarity when a non-default country won by strict elimination!
+    if sorted.count == 1, let only = sorted.first, only.regionCode != defaultRegionCode {
+      let name = CountryCatalog.localizedName(for: only.regionCode)
+      let reason: String
+      if only.score <= 22 {
+        reason = "Valid only in \(name)"
+      } else {
+        reason = only.reason
+      }
+
+      sorted[0] = CountryCodeCandidate(
+        regionCode: only.regionCode,
+        callingCode: only.callingCode,
+        parsedPhoneNumber: only.parsedPhoneNumber,
+        e164: only.e164,
+        internationalPreview: only.internationalPreview,
+        score: only.score,
+        reason: reason
+      )
+    }
+
+    return sorted
+  }
+
+  private static func buildResolution(
+    from sortedCandidates: [CountryCodeCandidate],
+    forceNeedsReview: Bool
+  ) -> CountryCodeResolution? {
+    guard let best = sortedCandidates.first else {
+      return nil
+    }
+
+    let topAlternatives = Array(sortedCandidates.prefix(3))
+    if forceNeedsReview {
+      return CountryCodeResolution(
+        selectedCandidate: best,
+        candidates: topAlternatives,
+        confidence: .needsReview
+      )
+    }
+
+    if sortedCandidates.count == 1 {
+      return CountryCodeResolution(
+        selectedCandidate: best,
+        candidates: topAlternatives,
+        confidence: .high
+      )
+    }
+
+    let runnerUp = sortedCandidates[1]
+    let margin = best.score - runnerUp.score
+    if margin >= highConfidenceMargin {
+      return CountryCodeResolution(
+        selectedCandidate: best,
+        candidates: topAlternatives,
+        confidence: .high
+      )
+    } else {
+      return CountryCodeResolution(
+        selectedCandidate: best,
+        candidates: topAlternatives,
+        confidence: .needsReview
+      )
+    }
+  }
+
+  // MARK: - Out-of-Pool & Special-Case Helpers
+
+  private static func makeDirectPlusCandidate(
+    plusString: String,
+    reason: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> CountryCodeCandidate? {
+    guard let parsed = try? phoneNumberUtility.parse(plusString, ignoreType: false) else {
+      return nil
+    }
+
+    guard
+      let region = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    else {
+      return nil
+    }
+
+    return CountryCodeCandidate(
+      regionCode: region,
+      callingCode: parsed.countryCode,
+      parsedPhoneNumber: parsed,
+      e164: phoneNumberUtility.format(parsed, toType: .e164),
+      internationalPreview: phoneNumberUtility.format(parsed, toType: .international),
+      score: 80,
+      reason: reason
+    )
+  }
+
+  private static func detectOutOfPoolEmbeddedCountryCode(
+    rawDigits: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> CountryCodeCandidate? {
+    let plusString = "+" + rawDigits
+    guard let parsed = try? phoneNumberUtility.parse(plusString, ignoreType: false) else {
+      return nil
+    }
+
+    let ccString = String(parsed.countryCode)
+    let nationalString = parsed.adjustedNationalNumber()
+    guard rawDigits == ccString + nationalString && nationalString.count >= 7 else {
+      return nil
+    }
+
+    guard
+      let region = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    else {
+      return nil
+    }
+
+    return CountryCodeCandidate(
+      regionCode: region,
+      callingCode: parsed.countryCode,
+      parsedPhoneNumber: parsed,
+      e164: phoneNumberUtility.format(parsed, toType: .e164),
+      internationalPreview: phoneNumberUtility.format(parsed, toType: .international),
+      score: 40,
+      reason: "Possible +\(ccString) country code"
+    )
+  }
+
+  private static func isLocalOnlyLengthMissingAreaCode(
+    digitCount: Int,
+    hasLeadingZero: Bool,
+    defaultRegionCode: String,
+    contactHints: Set<String>,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> Bool {
+    if hasLeadingZero || !contactHints.isEmpty {
+      return false
+    }
+
+    let localLengths = phoneNumberUtility.possiblePhoneNumberLengths(
+      forCountry: defaultRegionCode,
+      phoneNumberType: .fixedLine,
+      lengthType: .localOnly
+    )
+    let nationalLengths = phoneNumberUtility.possiblePhoneNumberLengths(
+      forCountry: defaultRegionCode,
+      phoneNumberType: .fixedLine,
+      lengthType: .national
+    )
+
+    if localLengths.contains(digitCount) && !nationalLengths.contains(digitCount) {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func evaluateOutOfPoolMobileRegions(
+    _ regions: [String],
+    sanitizedRaw: String,
+    rawDigits: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> [CountryCodeCandidate] {
+    let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
+    let hasFormatting = rawGroups.count >= 2
+    var bestByE164: [String: CountryCodeCandidate] = [:]
+
+    for region in regions {
+      guard let option = CountryCatalog.option(for: region) else {
+        continue
+      }
+
+      guard
+        let parsed = try? phoneNumberUtility.parse(
+          sanitizedRaw,
+          withRegion: region,
+          ignoreType: false
+        )
+      else {
+        continue
+      }
+
+      guard parsed.countryCode == option.callingCode else {
+        continue
+      }
+
+      // Require strict mobile (not fixedOrMobile/landline) for out-of-pool guesses to avoid broad collisions.
+      guard parsed.type == .mobile else {
+        continue
+      }
+
+      var score = 10
+      if rawDigits.hasPrefix("0") {
+        score += 10
+      }
+
+      if hasFormatting {
+        let national = phoneNumberUtility.format(parsed, toType: .national)
+        if rawGroupingMatchesNationalFormat(rawGroups: rawGroups, nationalFormatted: national) {
+          score += 25
+        }
+      }
+
+      let e164 = phoneNumberUtility.format(parsed, toType: .e164)
+      let candidate = CountryCodeCandidate(
+        regionCode: region,
+        callingCode: option.callingCode,
+        parsedPhoneNumber: parsed,
+        e164: e164,
+        internationalPreview: phoneNumberUtility.format(parsed, toType: .international),
+        score: score,
+        reason: "Possible \(option.localizedName) mobile"
+      )
+
+      if let existing = bestByE164[e164] {
+        if candidate.score > existing.score {
+          bestByE164[e164] = candidate
+        }
+      } else {
+        bestByE164[e164] = candidate
+      }
+    }
+
+    return bestByE164.values.sorted { lhs, rhs in
+      if lhs.score != rhs.score {
+        return lhs.score > rhs.score
+      }
+
+      return lhs.regionCode < rhs.regionCode
+    }
+  }
+
+  // MARK: - String & Pattern Utilities
+
+  private enum LabelExpectation {
+    case mobile
+    case landline
+    case neutral
+  }
+
+  private static func classifyPhoneLabel(_ rawLabel: String?) -> LabelExpectation {
+    guard let rawLabel else {
+      return .neutral
+    }
+
+    if rawLabel == CNLabelPhoneNumberMobile || rawLabel == CNLabelPhoneNumberiPhone {
+      return .mobile
+    }
+
+    let lower = rawLabel.lowercased()
+    if lower.contains("mobile") || lower.contains("cell") || lower.contains("iphone") {
+      return .mobile
+    }
+
+    if rawLabel == CNLabelHome || rawLabel == CNLabelWork
+      || rawLabel == CNLabelPhoneNumberHomeFax || rawLabel == CNLabelPhoneNumberWorkFax
+      || rawLabel == CNLabelPhoneNumberMain
+    {
+      return .landline
+    }
+
+    return .neutral
+  }
+
+  private static func prefixAffinityCount(
+    nationalDigits: String,
+    region: String,
+    profile: AddressBookCountryProfile
+  ) -> Int {
+    var best = 0
+    if nationalDigits.count >= 4 {
+      let p4 = String(nationalDigits.prefix(4))
+      let c4 = profile.prefix4CountsByRegion[region]?[p4] ?? 0
+      if c4 > best {
+        best = c4
+      }
+    }
+
+    if nationalDigits.count >= 3 {
+      let p3 = String(nationalDigits.prefix(3))
+      let c3 = profile.prefix3CountsByRegion[region]?[p3] ?? 0
+      if c3 > best {
+        best = c3
+      }
+    }
+
+    return best
+  }
+
+  private static func dominantRegion(in counts: [String: Int]?) -> String? {
+    guard let counts, !counts.isEmpty else {
+      return nil
+    }
+
+    var total = 0
+    var topRegion: String?
+    var topCount = 0
+    for (region, count) in counts {
+      total += count
+      if count > topCount {
+        topCount = count
+        topRegion = region
+      }
+    }
+
+    // Require at least 2 matching contacts and >= 75% consensus.
+    if topCount >= 2 && Double(topCount) / Double(total) >= 0.75 {
+      return topRegion
+    }
+
+    return nil
+  }
+
+  private static func rawGroupingMatchesNationalFormat(
+    rawGroups: [Int],
+    nationalFormatted: String
+  ) -> Bool {
+    let nationalGroups = extractDigitGroupLengths(from: nationalFormatted)
+    if rawGroups == nationalGroups {
+      return true
+    }
+
+    // Handle national formats that prepend a trunk '0' to the first group (e.g., IN "097270 72587"
+    // groups [6, 5] vs user-typed "97270 72587" groups [5, 5]) or a separate leading '0'/'1' group.
+    let trimmedNational = nationalFormatted.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmedNational.hasPrefix("0"), nationalGroups.count == rawGroups.count,
+      let firstNat = nationalGroups.first, let firstRaw = rawGroups.first,
+      firstNat == firstRaw + 1
+    {
+      if Array(nationalGroups.dropFirst()) == Array(rawGroups.dropFirst()) {
+        return true
+      }
+    }
+
+    if nationalGroups.count == rawGroups.count + 1,
+      let firstNat = nationalGroups.first,
+      firstNat == 1
+    {
+      if Array(nationalGroups.dropFirst()) == rawGroups {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private static func extractDigitGroupLengths(from text: String) -> [Int] {
+    let strippedExtn = stripTrailingExtensionText(from: text)
+    var groups: [Int] = []
+    var currentCount = 0
+
+    for scalar in strippedExtn.unicodeScalars {
+      if scalar.value >= 48 && scalar.value <= 57 {
+        currentCount += 1
+      } else if let digit = scalar.properties.numericValue,
+        digit >= 0 && digit <= 9 && floor(digit) == digit
+      {
+        currentCount += 1
+      } else {
+        if currentCount > 0 {
+          groups.append(currentCount)
+          currentCount = 0
+        }
+      }
+    }
+
+    if currentCount > 0 {
+      groups.append(currentCount)
+    }
+
+    return groups
+  }
+
+  private static func extractASCIIPhoneDigits(from text: String) -> String {
+    let strippedExtn = stripTrailingExtensionText(from: text)
+    var digits = ""
+    for scalar in strippedExtn.unicodeScalars {
+      if scalar.value >= 48 && scalar.value <= 57 {
+        digits.unicodeScalars.append(scalar)
+      } else if let num = scalar.properties.numericValue,
+        num >= 0 && num <= 9 && floor(num) == num
+      {
+        digits.append(String(Int(num)))
+      }
+    }
+
+    return digits
+  }
+
+  private static func stripTrailingExtensionText(from text: String) -> String {
+    let lower = text.lowercased()
+    for marker in [" ext.", " ext ", " extension ", " x", ";ext="] {
+      if let range = lower.range(of: marker) {
+        return String(text[..<range.lowerBound])
+      }
+    }
+
+    return text
+  }
+
+  private static func containsUnsupportedDialControlCharacters(_ text: String) -> Bool {
+    for ch in text {
+      if ch == "," || ch == ";" || ch == "*" || ch == "#" {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private static func containsDisallowedLetters(_ text: String) -> Bool {
+    let withoutExtn = stripTrailingExtensionText(from: text)
+    for scalar in withoutExtn.unicodeScalars {
+      if CharacterSet.letters.contains(scalar) {
+        return true
+      }
+    }
+
+    return false
+  }
+}

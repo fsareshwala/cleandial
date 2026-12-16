@@ -27,15 +27,17 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 - Scrollable top header in `ContactListView` shows `HealthSummaryCard` (animated circular
   `AddressBookHealth` ring capped at 99% while issues remain, initial-scan spinner, monospaced
-  summary) above a 2-column `SmartTileGrid` driven by `CleanupCategory` (`Format Numbers` [Default]
-  and `Invalid`, expanding in-place for future Country Codes and Duplicate Merge tools).
+  summary) above a 2-column `SmartTileGrid` driven by `CleanupCategory` (`Format Numbers` [Default],
+  `Country Codes`, and `Invalid`, expanding in-place for future Duplicate Merge tools).
 - Tapping a tile swaps the lower section and bottom CTA in-place (`.selection` haptics, zero push
   navigation). Under `Format Numbers`, segmented `FormatTypePicker` selects `PhoneNumberFormat`
   (`International` [**Default**], `National`, `e.164`), updating previews immediately and logging
-  `.formatTypeSelected`.
+  `.formatTypeSelected`. Numbers with an explicit `+` country code are formatted in `Format Numbers`;
+  numbers missing `+` are handled exclusively in `Country Codes` (`§9`).
 - **Rationale:** Surfaces glanceable progress and scales to a multi-tool suite without tab-bar
   crowding or navigation depth; replacing the 3-row radio list with a segmented picker reclaims
-  vertical space for contact previews.
+  vertical space, and isolating country-code-less numbers in `Country Codes` prevents `Format
+  Numbers` from silently stamping the device region onto foreign contacts.
 - **Files:** `DashboardHeaderView.swift`, `CleanupCategory.swift`, `AddressBookHealth.swift`,
   `FormatTypeView.swift`, `Contact.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
   `cleandialTests/cleandialTests.swift`.
@@ -43,25 +45,28 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 ### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
 - `ContactStoreService.fetchContacts()` streams one `Contact` per phone number (`AGENTS.md §3`),
-  parsing via `PhoneNumberUtility.parse(_:ignoreType: true)` and precomputing name, label,
-  deterministic monogram `initials` / `avatarColorIndex`, and all 3 formatted strings off the main
-  thread (`AGENTS.md §3`).
-- `ContactListViewModel.getContacts()` ingests in guarded 50-item batches (`AGENTS.md §3`),
-  partitions into `validContacts` / `invalidContacts`, sorts alphabetically by `CNContactFormatter`
+  fetching postal, email, organization, and family-name descriptors alongside required keys, parsing
+  via `PhoneNumberUtility.parse(_:ignoreType: true)` (stripping invisible directional Unicode marks),
+  and precomputing `hasExplicitCountryCode`, name, label, monogram `initials` / `avatarColorIndex`,
+  and all 3 formatted strings off the main thread (`AGENTS.md §3`).
+- `ContactListViewModel.getContacts()` ingests in guarded 50-item batches (`AGENTS.md §3`), builds an
+  on-device `AddressBookCountryProfile` and resolves non-`+` numbers off-thread into
+  `countryCodeItems` or `invalidContacts`, sorts all lists alphabetically by `CNContactFormatter`
   full name (fallback `"Unknown name"`), and auto-reloads on launch (`init`), `.active`
   `scenePhase`, `.refreshable`, and post-save.
 - **Rationale:** Foreground and pull-to-refresh syncing immediately reflects edits made in Contacts
-  or in-app; streaming, precomputation, and guards keep large address books fast and crash-free
-  (`AGENTS.md §3`).
+  or in-app; streaming, background country-code resolution, and guards keep large address books fast
+  and crash-free (`AGENTS.md §3`).
 - **Files:** `ContactStoreService.swift`, `ContactListViewModel.swift`, `Contact.swift`,
-  `ContactListView.swift`, `cleandialTests/cleandialTests.swift`.
+  `CountryCodeInference.swift`, `ContactListView.swift`, `cleandialTests/cleandialTests.swift`.
 
 ### 4. Monogram Preview Rows, Bulk Selection & Floating Format CTA
 
-- `Format Numbers` lists only `contactsNeedingFormatting` (`formattedPhoneNumberIfNeeded(for:)`) via
-  `ContactView`: colored `ContactAvatarView`, name + optional capsule phone label on line 1,
-  `ViewThatFits` monospaced-digit proposed + strikethrough original number on line 2, and trailing
-  `SelectionIndicatorView` (**default: checked**; full-row tap toggles selection).
+- `Format Numbers` lists only `contactsNeedingFormatting` (explicit-`+` contacts via
+  `formattedPhoneNumberIfNeeded(for:)`) using `ContactView`: colored `ContactAvatarView`, name +
+  optional capsule phone label on line 1, `ViewThatFits` monospaced-digit proposed + strikethrough
+  original number on line 2, and trailing `SelectionIndicatorView` (**default: checked**; full-row
+  tap toggles selection).
 - Header offers **Select All** / **Deselect All**; empty state renders `EmptyStateRowView` with a
   green `checkmark.circle.fill` icon ("All Numbers Formatted").
 - When `.formatNumbers` has pending numbers, a `safeAreaInset` CTA pill (`.glassProminent` on iOS
@@ -113,10 +118,10 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 - `AppDelegate` configures `FirebaseCore`, `FirebaseAnalyticsWithoutAdIdSupport`, and
   `FirebaseCrashlytics` with `DEBUG` collection and ad-network registration disabled (`AGENTS.md §3`).
-- Emits 11 typed `AnalyticsEvent` cases via `FirebaseAnalyticsLogger` (canonical names/parameters in
+- Emits 14 typed `AnalyticsEvent` cases via `FirebaseAnalyticsLogger` (canonical names/parameters in
   `AnalyticsService.swift`), covering formatting (`format_contacts`, `AnalyticsEventSelectItem` /
-  `select_item` for saved format), format selection, invalid-contact info/detail, refresh,
-  About/Privacy/Other Apps taps, authorization, and settings.
+  `select_item` for saved format), format selection, country-code addition/default/override,
+  invalid-contact info/detail, refresh, About/Privacy/Other Apps taps, authorization, and settings.
 - **Rationale:** Tracks feature usage and crashes without contact data or ad IDs; `DEBUG` opt-out
   keeps dev traffic out of metrics, and typed events prevent schema drift and support unit tests.
 - **Files:** `cleandialApp.swift`, `AnalyticsService.swift`, `Info.plist`,
@@ -137,3 +142,37 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - **Files:** `.github/workflows/release.yml`, `fsareshwala/ios-shared`
   (`.github/actions/ios-release/action.yml`, `.github/actions/ios-release/asc_release.py`),
   `cleandial.xcodeproj/project.xcproj`, `cleandial.xcodeproj/xcshareddata/xcodecloud/manifest.json`.
+
+### 9. Global Country Code Detection, Heuristics & Inline Review
+
+- Selecting `Country Codes` shows a region config card (**Default Country** searchable picker
+  persisted via `CountryCodePreferences` and **Active Countries** pool sheet showing auto-detected +
+  user-pinned countries from `CountryCatalog` across all ~240 ISO territories, with swipe-left
+  removal on pinned entries) above resolved contacts (`EmptyStateRowView` "All Country Codes
+  Present" when empty).
+- `CountryCodeResolver` builds a personal candidate pool (default country + address-book `+CC` and
+  postal regions + user-pinned countries + per-contact hints), handles `00`/`011` IDD prefixes and
+  embedded calling codes missing `+`, rejects local numbers missing area codes and DTMF dial strings,
+  validates candidates strictly (`ignoreType: false`), deduplicates by resulting E.164, and scores
+  across sibling `+CC` phones, postal addresses, Unicode scripts, non-generic email ccTLDs,
+  `libphonenumber` national digit-grouping templates, number-type/label alignment, and address-book
+  prefix/org/surname affinity.
+- **Confidence tiers:**
+  - **Needs Review (unchecked by default):** Overlapping multi-country matches with `< 25`-point
+    score margin (e.g., bare `9727072587` valid in both US and India with no contact metadata) render
+    in `NeedsReviewCountryCodeRowView` with inline 1-tap candidate pills (`🇺🇸 +1`, `🇮🇳 +91`,
+    `Other…`).
+  - **Ready to Add (checked by default):** Unique or high-margin matches render in
+    `ReadyCountryCodeRowView` with **Select All** / **Deselect All**, human-readable reason tags, and
+    a tappable country pill (`🇮🇳 +91 ▾`) for manual override (`CountryPickerSheet`).
+- Floating teal CTA (`"Add Country Code to N Numbers"`) saves checked updates via
+  `ContactStoreService.savePhoneNumberUpdates(_:)` using `.e164` when selected (and no extension is
+  present) or `.international` otherwise (never stripping the newly added `+CC`), and logs
+  `.addCountryCodes`.
+- **Rationale:** Testing only the user's on-device candidate pool avoids 240-country false
+  collisions while working globally (`US`, `IN`, `SG`, `AU`, `BR`, `CN`, `KR`, `RO`, etc.); keeping
+  genuinely ambiguous overlaps unchecked with 1-tap candidate pills prevents silent country-code
+  corruption.
+- **Files:** `CountryCatalog.swift`, `CountryCodeInference.swift`, `CountryCodesSectionView.swift`,
+  `CountryPickerSheet.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
+  `ContactStoreService.swift`, `cleandialTests/cleandialTests.swift`.

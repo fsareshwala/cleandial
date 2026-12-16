@@ -12,13 +12,26 @@ import Testing
 private func makeCNContact(
   givenName: String = "",
   familyName: String = "",
-  phoneNumbers: [(label: String?, value: String)] = []
+  organizationName: String = "",
+  phoneNumbers: [(label: String?, value: String)] = [],
+  postalCountries: [(isoCode: String, countryName: String)] = [],
+  emails: [String] = []
 ) -> CNContact {
   let contact = CNMutableContact()
   contact.givenName = givenName
   contact.familyName = familyName
+  contact.organizationName = organizationName
   contact.phoneNumbers = phoneNumbers.map {
     CNLabeledValue(label: $0.label, value: CNPhoneNumber(stringValue: $0.value))
+  }
+  contact.postalAddresses = postalCountries.map { entry in
+    let address = CNMutablePostalAddress()
+    address.isoCountryCode = entry.isoCode
+    address.country = entry.countryName
+    return CNLabeledValue(label: CNLabelHome, value: address.copy() as! CNPostalAddress)
+  }
+  contact.emailAddresses = emails.map { email in
+    CNLabeledValue(label: CNLabelWork, value: email as NSString)
   }
   return contact.copy() as! CNContact
 }
@@ -53,6 +66,7 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
   private(set) var requestAccessCallCount = 0
   private(set) var fetchCallCount = 0
   private(set) var savedBatches: [(contacts: [Contact], format: PhoneNumberFormat)] = []
+  private(set) var savedPhoneUpdates: [[PhoneNumberUpdate]] = []
 
   func authorizationStatus() -> CNAuthorizationStatus {
     lock.withLock { status }
@@ -92,6 +106,23 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
       savedBatches.append((contacts: contacts, format: format))
     }
   }
+
+  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async {
+    lock.withLock {
+      savedPhoneUpdates.append(updates)
+    }
+  }
+}
+
+private func makeIsolatedPreferences(defaultRegion: String? = "US") -> CountryCodePreferences {
+  let suiteName = "cleandial.tests.\(UUID().uuidString)"
+  let defaults = UserDefaults(suiteName: suiteName)!
+  let prefs = CountryCodePreferences(userDefaults: defaults)
+  if let defaultRegion {
+    prefs.saveDefaultRegionCode(defaultRegion)
+  }
+
+  return prefs
 }
 
 private final class MockAnalyticsLogger: AnalyticsLogging, @unchecked Sendable {
@@ -718,6 +749,71 @@ struct ContactListViewModelTests {
     #expect(viewModel.selectedFormatCount == 2)
     #expect(viewModel.allPendingContactsSelected)
   }
+
+  @Test func countryCodesFlowPartitionsExclusivelyResolvesAmbiguityAndSaves() async {
+    let store = MockContactStore()
+    let analytics = MockAnalyticsLogger()
+    let prefs = makeIsolatedPreferences(defaultRegion: "US")
+
+    // Address book has explicit US (+1), India (+91), and Singapore (+65) contacts so pool = {US, IN, SG}.
+    store.contactsToStream = [
+      makeContact(givenName: "ExistingUS", phoneNumber: "+14155550100"),
+      makeContact(givenName: "ExistingIN", phoneNumber: "+919820011223"),
+      makeContact(givenName: "ExistingSG", phoneNumber: "+6591112222"),
+      makeContact(givenName: "UnambiguousIN", phoneNumber: "9810123456"),
+      makeContact(givenName: "UnambiguousSG", phoneNumber: "91234567"),
+      makeContact(givenName: "AmbiguousOverlap", phoneNumber: "9727072587"),
+      makeContact(givenName: "BrokenCode", phoneNumber: "#4829*"),
+    ]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+
+    // Numbers without '+' go exclusively to countryCodeItems (or invalidContacts), never validContacts.
+    #expect(viewModel.validContacts.count == 3)
+    #expect(viewModel.countryCodeItems.count == 3)
+    #expect(viewModel.invalidContacts.map(\.name) == ["BrokenCode"])
+    #expect(viewModel.count(for: .countryCodes) == 3)
+
+    // Unambiguous matches are Ready to Add (checked by default); bare 9727072587 is Needs Review (unchecked).
+    #expect(
+      viewModel.readyCountryCodeItems.map(\.contact.name) == ["UnambiguousIN", "UnambiguousSG"]
+    )
+    #expect(viewModel.needsReviewCountryCodeItems.map(\.contact.name) == ["AmbiguousOverlap"])
+    #expect(viewModel.selectedCountryCodeCount == 2)
+
+    let ambiguousItem = try! #require(viewModel.needsReviewCountryCodeItems.first)
+    #expect(!ambiguousItem.isChecked)
+    #expect(ambiguousItem.candidates.map(\.regionCode).contains("US"))
+    #expect(ambiguousItem.candidates.map(\.regionCode).contains("IN"))
+
+    // 1-tap selection of IN resolves Needs Review, checks the row, and logs override.
+    viewModel.selectCountryCode("IN", for: ambiguousItem.id)
+    #expect(viewModel.needsReviewCountryCodeItems.isEmpty)
+    #expect(viewModel.selectedCountryCodeCount == 3)
+    #expect(analytics.loggedEvents.contains(.countryCodeOverridden))
+
+    // Even when selectedFormatType is .national, saving Country Codes uses International so +CC is kept!
+    viewModel.selectedFormatType = .national
+    await viewModel.saveCountryCodes()
+
+    #expect(store.savedPhoneUpdates.count == 1)
+    let savedNumbers = Dictionary(
+      uniqueKeysWithValues: store.savedPhoneUpdates[0].map {
+        ($0.contact.name, $0.replacementPhoneNumber)
+      }
+    )
+    #expect(savedNumbers["AmbiguousOverlap"] == "+91 97270 72587")
+    #expect(savedNumbers["UnambiguousIN"] == "+91 98101 23456")
+    #expect(savedNumbers["UnambiguousSG"] == "+65 9123 4567")
+    #expect(analytics.loggedEvents.contains(.addCountryCodes(count: 3)))
+  }
 }
 
 // MARK: - AnalyticsEvent Tests
@@ -756,6 +852,20 @@ struct AnalyticsEventTests {
     let event = AnalyticsEvent.tapOtherApp(name: "Forecash")
     #expect(event.name == "tap_other_app")
     #expect(event.parameters?["app_name"] as? String == "Forecash")
+  }
+
+  @Test func countryCodeEventsMatchSchema() {
+    let addEvent = AnalyticsEvent.addCountryCodes(count: 7)
+    #expect(addEvent.name == "add_country_codes")
+    #expect(addEvent.parameters?["count"] as? Int == 7)
+
+    let defaultEvent = AnalyticsEvent.defaultCountrySelected(regionCode: "IN")
+    #expect(defaultEvent.name == "default_country_selected")
+    #expect(defaultEvent.parameters?["region"] as? String == "IN")
+
+    let overrideEvent = AnalyticsEvent.countryCodeOverridden
+    #expect(overrideEvent.name == "country_code_overridden")
+    #expect(overrideEvent.parameters == nil)
   }
 
   @Test(arguments: [
@@ -848,8 +958,279 @@ struct SupportingTypesTests {
   }
 
   @Test func cleanupCategoryMetadataCoversCurrentTools() {
-    #expect(CleanupCategory.allCases == [.formatNumbers, .invalidContacts])
+    #expect(CleanupCategory.allCases == [.formatNumbers, .countryCodes, .invalidContacts])
     #expect(CleanupCategory.formatNumbers.title == "Format Numbers")
+    #expect(CleanupCategory.countryCodes.title == "Country Codes")
     #expect(CleanupCategory.invalidContacts.title == "Invalid")
+  }
+}
+
+// MARK: - Global Country Code Inference Tests
+
+@Suite("Country Code Inference Tests")
+struct CountryCodeInferenceTests {
+  @Test func catalogResolvesFlagsCallingCodesAndCountryNames() {
+    #expect(CountryCatalog.flagEmoji(for: "US") == "🇺🇸")
+    #expect(CountryCatalog.flagEmoji(for: "IN") == "🇮🇳")
+    #expect(CountryCatalog.callingCode(for: "SG") == 65)
+    #expect(CountryCatalog.callingCode(for: "RO") == 40)
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "India") == "IN")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "USA") == "US")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "South Korea") == "KR")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "România") == "RO")
+  }
+
+  @Test func preferencesPersistDefaultAndPinnedRegionsInIsolatedDefaults() {
+    let prefs = makeIsolatedPreferences(defaultRegion: nil)
+    prefs.saveDefaultRegionCode("sg")
+    prefs.savePinnedRegionCodes(["in", "au", "in", "INVALID"])
+
+    #expect(prefs.loadDefaultRegionCode() == "SG")
+    #expect(prefs.loadPinnedRegionCodes() == ["IN", "AU"])
+  }
+
+  @Test func explicitPlusAndDirectionalUnicodeWrappedPlusAreRecognized() {
+    let plainPlus = makeContact(phoneNumber: "+1 925-699-7548")
+    #expect(plainPlus.hasExplicitCountryCode)
+    #expect(CountryCodeResolver.resolve(for: plainPlus, defaultRegionCode: "US") == nil)
+
+    let bidiWrappedPlus = makeContact(phoneNumber: "\u{202A}+91 97270 72587\u{202C}")
+    #expect(bidiWrappedPlus.hasExplicitCountryCode)
+    #expect(bidiWrappedPlus.hasValidPhoneNumber)
+    #expect(CountryCodeResolver.resolve(for: bidiWrappedPlus, defaultRegionCode: "US") == nil)
+  }
+
+  @Test(arguments: [
+    ("US", "9256997548", ["US"], "US", "+19256997548"),
+    ("US", "9810123456", ["IN"], "IN", "+919810123456"),
+    ("US", "9987654321", ["IN"], "IN", "+919987654321"),
+    ("US", "91234567", ["IN", "SG"], "SG", "+6591234567"),
+    ("AU", "0412345678", ["US"], "AU", "+61412345678"),
+    ("BR", "11987654321", ["US"], "BR", "+5511987654321"),
+    ("CN", "13800138000", ["US"], "CN", "+8613800138000"),
+    ("KR", "01012345678", ["US"], "KR", "+821012345678"),
+    ("RO", "0722123456", ["US"], "RO", "+40722123456"),
+  ])
+  func strictValidationDisambiguatesGlobalNumberingPlansWithHighConfidence(
+    defaultRegion: String,
+    rawNumber: String,
+    pinned: [String],
+    expectedRegion: String,
+    expectedE164: String
+  ) {
+    let contact = makeContact(phoneNumber: rawNumber)
+    let resolution = CountryCodeResolver.resolve(
+      for: contact,
+      defaultRegionCode: defaultRegion,
+      pinnedRegionCodes: pinned
+    )
+
+    let unwrapped = try! #require(resolution)
+    #expect(unwrapped.confidence == .high)
+    #expect(unwrapped.selectedCandidate.regionCode == expectedRegion)
+    #expect(unwrapped.selectedCandidate.e164 == expectedE164)
+  }
+
+  @Test func overlappingTenDigitNumbersDisambiguateViaContactAndFormattingSignals() {
+    let usAndIndiaPool = AddressBookCountryProfile.build(
+      from: [
+        makeContact(givenName: "RefUS", phoneNumber: "+14155550100"),
+        makeContact(givenName: "RefIN", phoneNumber: "+919820011223"),
+      ]
+    )
+
+    // 1. Bare 9727072587 with zero metadata is flagged Needs Review (not silently assigned US +1!)
+    let bareOverlap = makeContact(givenName: "Bare", phoneNumber: "9727072587")
+    let bareRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: bareOverlap,
+        defaultRegionCode: "US",
+        profile: usAndIndiaPool
+      )
+    )
+    #expect(bareRes.confidence == .needsReview)
+    #expect(Set(bareRes.candidates.map(\.regionCode)) == ["US", "IN"])
+
+    // 2. Indian 5+5 spacing ("97270 72587") -> High Confidence IN (+91)
+    let indianFormatted = makeContact(givenName: "SpacedIN", phoneNumber: "97270 72587")
+    let indianFmtRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: indianFormatted,
+        defaultRegionCode: "US",
+        profile: usAndIndiaPool
+      )
+    )
+    #expect(indianFmtRes.confidence == .high)
+    #expect(indianFmtRes.selectedCandidate.regionCode == "IN")
+
+    // 3. US 3-3-4 punctuation ("(925) 699-7548") -> High Confidence US (+1)
+    let usFormatted = makeContact(givenName: "ParensUS", phoneNumber: "(925) 699-7548")
+    let usFmtRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: usFormatted,
+        defaultRegionCode: "US",
+        profile: usAndIndiaPool
+      )
+    )
+    #expect(usFmtRes.confidence == .high)
+    #expect(usFmtRes.selectedCandidate.regionCode == "US")
+
+    // 4. Bare 9727072587 + Indian postal address -> High Confidence IN (+91)
+    let cnWithIndianAddress = makeCNContact(
+      givenName: "Priya",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "9727072587")],
+      postalCountries: [(isoCode: "IN", countryName: "India")]
+    )
+    let contactWithAddress = Contact(
+      deviceContact: cnWithIndianAddress,
+      devicePhoneNumber: cnWithIndianAddress.phoneNumbers[0]
+    )
+    let addrRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: contactWithAddress,
+        defaultRegionCode: "US",
+        profile: usAndIndiaPool
+      )
+    )
+    #expect(addrRes.confidence == .high)
+    #expect(addrRes.selectedCandidate.regionCode == "IN")
+
+    // 5. Bare 9727072587 + sibling +91 phone number on the same CNContact -> High Confidence IN (+91)
+    let cnWithSibling = makeCNContact(
+      givenName: "Rohan",
+      phoneNumbers: [
+        (label: CNLabelWork, value: "+912240001234"),
+        (label: CNLabelPhoneNumberMobile, value: "9727072587"),
+      ]
+    )
+    let siblingExplicit = Contact(
+      deviceContact: cnWithSibling,
+      devicePhoneNumber: cnWithSibling.phoneNumbers[0]
+    )
+    let siblingBare = Contact(
+      deviceContact: cnWithSibling,
+      devicePhoneNumber: cnWithSibling.phoneNumbers[1]
+    )
+    let siblingProfile = AddressBookCountryProfile.build(
+      from: [
+        makeContact(givenName: "RefUS", phoneNumber: "+14155550100"),
+        siblingExplicit,
+        siblingBare,
+      ]
+    )
+    let sibRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: siblingBare,
+        defaultRegionCode: "US",
+        profile: siblingProfile
+      )
+    )
+    #expect(sibRes.confidence == .high)
+    #expect(sibRes.selectedCandidate.regionCode == "IN")
+
+    // 6. Bare 9727072587 + Devanagari script & .in email -> High Confidence IN (+91)
+    let cnWithScript = makeCNContact(
+      givenName: "प्रिया",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "9727072587")],
+      emails: ["priya@company.in"]
+    )
+    let scriptContact = Contact(
+      deviceContact: cnWithScript,
+      devicePhoneNumber: cnWithScript.phoneNumbers[0]
+    )
+    let scriptRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: scriptContact,
+        defaultRegionCode: "US",
+        profile: usAndIndiaPool
+      )
+    )
+    #expect(scriptRes.confidence == .high)
+    #expect(scriptRes.selectedCandidate.regionCode == "IN")
+
+    // 7. Address-book area-code / prefix affinity (East Bay 925 vs Gujarat 9727)
+    let prefixProfile = AddressBookCountryProfile.build(
+      from: [
+        makeContact(givenName: "Bay1", phoneNumber: "+19255550111"),
+        makeContact(givenName: "Bay2", phoneNumber: "+19255550112"),
+        makeContact(givenName: "Guj1", phoneNumber: "+919727111222"),
+        makeContact(givenName: "Guj2", phoneNumber: "+919727333444"),
+      ]
+    )
+    let bayRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(givenName: "EastBayFriend", phoneNumber: "9256997548"),
+        defaultRegionCode: "US",
+        profile: prefixProfile
+      )
+    )
+    #expect(bayRes.confidence == .high)
+    #expect(bayRes.selectedCandidate.regionCode == "US")
+
+    let gujRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(givenName: "GujaratFriend", phoneNumber: "9727072587"),
+        defaultRegionCode: "US",
+        profile: prefixProfile
+      )
+    )
+    #expect(gujRes.confidence == .high)
+    #expect(gujRes.selectedCandidate.regionCode == "IN")
+  }
+
+  @Test func sharedCallingCodeDoesNotTriggerFalseAmbiguityAndSpecialPrefixesWork() {
+    // US (+1) and CA (+1) both in pool -> deduplicated by resulting E.164 (+14155550142)
+    let usCaRes = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "4155550142"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["CA"]
+      )
+    )
+    #expect(usCaRes.confidence == .high)
+    #expect(usCaRes.selectedCandidate.e164 == "+14155550142")
+
+    // ITU 00 IDD prefix and NANP 011 IDD prefix
+    let idd00 = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "00 91 97270 72587"),
+        defaultRegionCode: "RO"
+      )
+    )
+    #expect(idd00.confidence == .high)
+    #expect(idd00.selectedCandidate.e164 == "+919727072587")
+
+    let idd011 = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "011 65 9123 4567"),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(idd011.confidence == .high)
+    #expect(idd011.selectedCandidate.e164 == "+6591234567")
+
+    // Embedded calling code missing '+' ("919727072587") never double-prepends!
+    let embedded91 = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "919727072587"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["IN"]
+      )
+    )
+    #expect(embedded91.selectedCandidate.e164 == "+919727072587")
+
+    // 7-digit US local number missing area code & DTMF conference string are safely rejected (nil -> Invalid)
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "522-8243"),
+        defaultRegionCode: "US"
+      ) == nil
+    )
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "(800) 555-0199,1234#"),
+        defaultRegionCode: "US"
+      ) == nil
+    )
   }
 }
