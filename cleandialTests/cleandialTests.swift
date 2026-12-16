@@ -602,6 +602,43 @@ struct ContactListViewModelTests {
     #expect(analytics.loggedEvents == [.formatTypeSaved(format)])
     #expect(store.savedBatches.first?.format == format)
   }
+
+  @Test func inlineCategoryCountsAndBulkSelectionRespondToFormatAndToggles() {
+    let viewModel = ContactListViewModel(
+      contactStore: MockContactStore(),
+      analytics: MockAnalyticsLogger(),
+      loadOnInit: false
+    )
+    let first = makeContact(givenName: "Alice", phoneNumber: "+14155550100")
+    let second = makeContact(givenName: "Bob", phoneNumber: "+14155550101")
+    let alreadyFormatted = makeContact(givenName: "Charlie", phoneNumber: "+1 415-555-0102")
+    let invalid = makeContact(givenName: "Gate", phoneNumber: "#4829*")
+
+    viewModel.selectedFormatType = .international
+    viewModel.validContacts = [first, second, alreadyFormatted]
+    viewModel.invalidContacts = [invalid]
+
+    #expect(viewModel.selectedCategory == .formatNumbers)
+    #expect(viewModel.count(for: .formatNumbers) == 2)
+    #expect(viewModel.count(for: .invalidContacts) == 1)
+    #expect(viewModel.contactsNeedingFormatting.map(\.name) == ["Alice", "Bob"])
+    #expect(viewModel.selectedFormatCount == 2)
+    #expect(viewModel.allPendingContactsSelected)
+    #expect(viewModel.addressBookHealth.totalContacts == 4)
+    #expect(viewModel.addressBookHealth.issueCount == 3)
+
+    viewModel.toggleSelection(for: first.id)
+    #expect(viewModel.selectedFormatCount == 1)
+    #expect(!viewModel.allPendingContactsSelected)
+
+    viewModel.setAllPendingContactsChecked(false)
+    #expect(viewModel.selectedFormatCount == 0)
+    #expect(!viewModel.allPendingContactsSelected)
+
+    viewModel.setAllPendingContactsChecked(true)
+    #expect(viewModel.selectedFormatCount == 2)
+    #expect(viewModel.allPendingContactsSelected)
+  }
 }
 
 // MARK: - AnalyticsEvent Tests
@@ -706,5 +743,34 @@ struct SupportingTypesTests {
 
   @Test func privacyPolicyContainsGitHubURL() {
     #expect(PrivacyPolicyView.policyText.contains(AppLinks.githubURLString))
+  }
+
+  @Test func addressBookHealthComputesPercentagesAndSummaryText() {
+    let empty = AddressBookHealth(totalContacts: 0, pendingFormatCount: 0, invalidCount: 0)
+    #expect(empty.percentage == 100)
+    #expect(empty.isAllClean)
+    #expect(empty.summaryText == "No phone numbers found")
+
+    let allClean = AddressBookHealth(totalContacts: 120, pendingFormatCount: 0, invalidCount: 0)
+    #expect(allClean.percentage == 100)
+    #expect(allClean.isAllClean)
+    #expect(allClean.summaryText == "120 numbers • All clean")
+
+    let almostClean = AddressBookHealth(totalContacts: 500, pendingFormatCount: 1, invalidCount: 0)
+    #expect(almostClean.percentage == 99)
+    #expect(!almostClean.isAllClean)
+    #expect(almostClean.summaryText == "500 numbers • 1 item to review")
+
+    let mixed = AddressBookHealth(totalContacts: 100, pendingFormatCount: 12, invalidCount: 3)
+    #expect(mixed.percentage == 85)
+    #expect(mixed.issueCount == 15)
+    #expect(mixed.cleanCount == 85)
+    #expect(mixed.summaryText == "100 numbers • 15 items to review")
+  }
+
+  @Test func cleanupCategoryMetadataCoversCurrentTools() {
+    #expect(CleanupCategory.allCases == [.formatNumbers, .invalidContacts])
+    #expect(CleanupCategory.formatNumbers.title == "Format Numbers")
+    #expect(CleanupCategory.invalidContacts.title == "Invalid")
   }
 }

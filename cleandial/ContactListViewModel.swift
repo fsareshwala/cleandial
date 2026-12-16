@@ -8,6 +8,9 @@ final class ContactListViewModel {
   var validContacts: [Contact] = []
   var invalidContacts: [Contact] = []
   var selectedFormatType: PhoneNumberFormat = .international
+  var selectedCategory: CleanupCategory = .formatNumbers
+  private(set) var isLoading = false
+  private(set) var hasCompletedInitialLoad = false
 
   private let contactStore: any ContactStoreProviding
   private let analytics: any AnalyticsLogging
@@ -31,9 +34,91 @@ final class ContactListViewModel {
     }
   }
 
+  // MARK: - Derived Health & Formatting State
+
+  var contactsNeedingFormatting: [Contact] {
+    let format = selectedFormatType
+    return validContacts.filter { $0.needsFormatting(toFormat: format) }
+  }
+
+  var pendingFormatCount: Int {
+    let format = selectedFormatType
+    var count = 0
+    for contact in validContacts {
+      if contact.needsFormatting(toFormat: format) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  var selectedFormatCount: Int {
+    let format = selectedFormatType
+    var count = 0
+    for contact in validContacts {
+      if contact.isChecked && contact.needsFormatting(toFormat: format) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  var allPendingContactsSelected: Bool {
+    let pending = pendingFormatCount
+    guard pending > 0 else {
+      return false
+    }
+
+    if selectedFormatCount == pending {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  var addressBookHealth: AddressBookHealth {
+    AddressBookHealth(
+      totalContacts: validContacts.count + invalidContacts.count,
+      pendingFormatCount: pendingFormatCount,
+      invalidCount: invalidContacts.count
+    )
+  }
+
+  func count(for category: CleanupCategory) -> Int {
+    switch category {
+    case .formatNumbers:
+      return pendingFormatCount
+    case .invalidContacts:
+      return invalidContacts.count
+    }
+  }
+
   func anyContactNeedsFormatting() -> Bool {
     return validContacts.contains { $0.needsFormatting(toFormat: selectedFormatType) }
   }
+
+  // MARK: - Selection Actions
+
+  func toggleSelection(for contactID: UUID) {
+    guard let index = validContacts.firstIndex(where: { $0.id == contactID }) else {
+      return
+    }
+
+    validContacts[index].isChecked.toggle()
+  }
+
+  func setAllPendingContactsChecked(_ isChecked: Bool) {
+    let format = selectedFormatType
+    for index in validContacts.indices {
+      if validContacts[index].needsFormatting(toFormat: format) {
+        validContacts[index].isChecked = isChecked
+      }
+    }
+  }
+
+  // MARK: - Contact Loading & Saving
 
   func saveContacts() async {
     guard anyContactNeedsFormatting() else {
@@ -61,8 +146,11 @@ final class ContactListViewModel {
     }
 
     isFetchingContacts = true
+    isLoading = true
     defer {
       isFetchingContacts = false
+      isLoading = false
+      hasCompletedInitialLoad = true
     }
 
     switch contactStore.authorizationStatus() {
