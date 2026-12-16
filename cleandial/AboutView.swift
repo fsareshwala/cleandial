@@ -6,95 +6,141 @@ struct AboutView: View {
 
   var body: some View {
     NavigationStack {
-      ZStack {
-        Color(UIColor.systemGroupedBackground).ignoresSafeArea()
-        VStack(spacing: 10) {
-          Image("AppIconInApp")
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(width: 100, height: 100)
-            .clipShape(.rect(cornerRadius: 20))
-            .shadow(radius: 10)
+      Form {
+        heroSection
+        aboutLinksSection
+        otherAppsSection
+      }
+      .navigationTitle("About Clean Dial")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button(action: { dismiss() }) {
+            Image(systemName: "xmark")
+          }
+          .accessibilityLabel("Close")
+        }
+      }
+    }
+  }
 
+  // MARK: - Hero Section
+
+  private var heroSection: some View {
+    Section {
+      VStack(spacing: 12) {
+        Image("AppIconInApp")
+          .resizable()
+          .aspectRatio(contentMode: .fit)
+          .frame(width: 84, height: 84)
+          .clipShape(.rect(cornerRadius: 20))
+          .shadow(color: Color.black.opacity(0.14), radius: 8, y: 4)
+
+        VStack(spacing: 6) {
           Text("Clean Dial")
-            .font(.largeTitle)
-            .fontWeight(.bold)
+            .font(.title2.bold())
+            .foregroundStyle(Color.primary)
 
-          Text("Version \(Util.appVersion())")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-
-          Form {
-            Section {
-              NavigationLink(destination: PrivacyPolicyView()) {
-                AboutActionLabel(
-                  title: "Privacy Policy",
-                  systemImage: "questionmark.text.page"
-                )
-              }
-
-              if let appStoreURL = AppLinks.appStore {
-                ShareLink(
-                  item: appStoreURL,
-                  message: Text(
-                    "Check out Clean Dial, the easiest way to format your contacts!"
-                  )
-                ) {
-                  AboutActionLabel(
-                    title: "Share Clean Dial",
-                    systemImage: "square.and.arrow.up"
-                  )
-                }
-              }
-
-              if let githubIssuesURL = AppLinks.githubIssues {
-                Link(destination: githubIssuesURL) {
-                  AboutActionLabel(
-                    title: "Report a Bug",
-                    systemImage: "exclamationmark.circle"
-                  )
-                }
-              }
-
-              if let githubURL = AppLinks.github {
-                Link(destination: githubURL) {
-                  Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                      Text("Source Code")
-                        .font(.body)
-                        .foregroundStyle(Color.primary)
-                      Text(
-                        "This app is fully open source. You can read the code on GitHub."
-                      )
-                      .font(.subheadline)
-                      .foregroundStyle(Color.secondary)
-                      .fixedSize(horizontal: false, vertical: true)
-                    }
-                  } icon: {
-                    Image(systemName: "curlybraces.square")
-                      .foregroundStyle(Color.accentColor)
-                  }
-                }
-              }
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+              versionBadge
+              privacyBadge
             }
 
-            Section(header: Text("Other Apps from the Developer")) {
-              OtherAppsView { app in
-                FirebaseAnalyticsLogger.shared.log(.tapOtherApp(name: app.appName))
-              }
+            VStack(spacing: 6) {
+              versionBadge
+              privacyBadge
             }
           }
         }
-        .padding(.top, 40)
-        .navigationTitle("About This App")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .confirmationAction) {
-            Button(action: { dismiss() }) {
-              Image(systemName: "xmark")
+      }
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 8)
+    }
+  }
+
+  private var versionBadge: some View {
+    Text("Version \(Util.appVersion())")
+      .font(.caption.weight(.medium))
+      .monospacedDigit()
+      .foregroundStyle(Color.secondary)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+  }
+
+  private var privacyBadge: some View {
+    Label("100% On-Device", systemImage: "lock.shield.fill")
+      .font(.caption.weight(.semibold))
+      .foregroundStyle(.green)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .background(Color.green.opacity(0.14), in: Capsule())
+  }
+
+  // MARK: - About Links Section
+
+  private var aboutLinksSection: some View {
+    Section("About") {
+      NavigationLink(destination: PrivacyPolicyView()) {
+        AboutActionLabel(
+          title: "Privacy Policy",
+          systemImage: "questionmark.text.page"
+        )
+      }
+
+      if let appStoreURL = AppLinks.appStore {
+        ShareLink(
+          item: appStoreURL,
+          message: Text(
+            "Check out Clean Dial, the easiest way to format your contacts!"
+          )
+        ) {
+          AboutActionLabel(
+            title: "Share Clean Dial",
+            systemImage: "square.and.arrow.up"
+          )
+        }
+      }
+
+      if let githubIssuesURL = AppLinks.githubIssues {
+        Link(destination: githubIssuesURL) {
+          AboutActionLabel(
+            title: "Report a Bug",
+            systemImage: "exclamationmark.circle"
+          )
+        }
+      }
+
+      if let githubURL = AppLinks.github {
+        Link(destination: githubURL) {
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Source Code")
+                .font(.body)
+                .foregroundStyle(Color.primary)
+              Text(
+                "This app is fully open source. You can read the code on GitHub."
+              )
+              .font(.subheadline)
+              .foregroundStyle(Color.secondary)
+              .fixedSize(horizontal: false, vertical: true)
             }
+          } icon: {
+            Image(systemName: "curlybraces.square")
+              .foregroundStyle(Color.accentColor)
           }
         }
+      }
+    }
+  }
+
+  // MARK: - Other Apps Section
+
+  private var otherAppsSection: some View {
+    Section("Other Apps from the Developer") {
+      OtherAppsView { app in
+        FirebaseAnalyticsLogger.shared.log(.tapOtherApp(name: app.appName))
       }
     }
   }

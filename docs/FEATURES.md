@@ -98,19 +98,21 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `InvalidContactsInfoView.swift`,
   `WarningHeaderView.swift`, `ContactDetailView.swift`, `Sheet.swift`.
 
-### 6. About Sheet, Privacy Policy & Other Apps
+### 6. Modernized About Sheet, Privacy Policy & Other Apps
 
-- Top-trailing `info.circle` opens `AboutView` (`Sheet.about`): `AppIconInApp`, title
-  (`Clean Dial`), version (`Util.appVersion()`), **Privacy Policy** (`NavigationLink` →
-  `PrivacyPolicyView`), **Share Clean Dial** (`ShareLink`), **Report a Bug**, **Source Code** (URLs
-  from `AppLinks`; all link titles styled with `Color.primary`, accent-tinted icons, and
-  `Color.secondary` subtitle for Source Code), and **Other Apps from the Developer** via
-  `ios-shared`'s `OtherAppsView` (auto-excluding Clean Dial, listing `Forecash`; logs
-  `.tapOtherApp(name: app.appName)`).
-- **Rationale:** Unifies metadata, open-source/privacy transparency, sharing, issue reporting, and
-  cross-promotion in one `Sheet` flow while sharing app-catalog assets across apps via `ios-shared`;
-  explicit `Color.primary` / `Color.secondary` avoids SwiftUI `Link` / `ShareLink` tinting row
-  titles and subtitles blue inside `Form`.
+- Top-trailing `info.circle` opens `AboutView` (`Sheet.about`) as a single unified scrollable
+  `Form`:
+  - Top hero card with `AppIconInApp`, `Clean Dial` title, and `ViewThatFits` badges for
+    `Util.appVersion()` and green `100% On-Device` privacy indicator.
+  - `About` links section: **Privacy Policy** (`NavigationLink` → `PrivacyPolicyView`), **Share
+    Clean Dial** (`ShareLink`), **Report a Bug**, and **Source Code** (URLs from `AppLinks`; all
+    link titles styled with `Color.primary`, accent-tinted icons, and `Color.secondary` subtitle for
+    Source Code).
+  - `Other Apps from the Developer` section via `ios-shared`'s `OtherAppsView` (auto-excluding Clean
+    Dial, listing `Forecash`; logs `.tapOtherApp(name: app.appName)`).
+- **Rationale:** Moving the hero into the scrollable `Form` eliminates cramped half-screen scrolling
+  on smaller displays and large Dynamic Type sizes; explicit `Color.primary` / `Color.secondary`
+  avoids SwiftUI `Link` / `ShareLink` tinting row titles and subtitles blue inside `Form`.
 - **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `Util.swift`, `Sheet.swift`,
   `ios-shared` (`OtherApps`), `cleandialTests/cleandialTests.swift`.
 
