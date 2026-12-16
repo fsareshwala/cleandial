@@ -64,6 +64,7 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
   var phonelessContactsToStream: [CNContact] = []
   var streamDelayNanoseconds: UInt64 = 0
   var simulatedSaveResult: SaveOperationResult?
+  var simulateMissingDetailContact = false
 
   private(set) var requestAccessCallCount = 0
   private(set) var fetchCallCount = 0
@@ -127,6 +128,18 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
         continuation.finish()
       }
     }
+  }
+
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
+    let isMissing = lock.withLock {
+      return simulateMissingDetailContact
+    }
+
+    if isMissing {
+      return nil
+    }
+
+    return fallback
   }
 
   func saveFormattedContacts(
@@ -1026,6 +1039,31 @@ struct ContactListViewModelTests {
     await viewModel.getContacts()
     #expect(viewModel.validContacts.isEmpty)
     #expect(viewModel.invalidContacts.isEmpty)
+  }
+
+  @Test func prepareContactForDetailViewHandlesHydratedAndDeletedContactsSafely() async {
+    let store = MockContactStore()
+    let analytics = MockAnalyticsLogger()
+    let invalid = makeContact(givenName: "Broken", phoneNumber: "#4829*")
+    store.contactsToStream = [invalid]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: makeIsolatedPreferences(),
+      loadOnInit: false
+    )
+
+    let hydrated = viewModel.prepareContactForDetailView(invalid)
+    #expect(hydrated?.identifier == invalid.deviceContact.identifier)
+    #expect(analytics.loggedEvents == [.viewInvalidContactDetail])
+    #expect(viewModel.operationErrorMessage == nil)
+
+    store.simulateMissingDetailContact = true
+    let missing = viewModel.prepareContactForDetailView(invalid)
+    #expect(missing == nil)
+    #expect(viewModel.operationErrorMessage != nil)
+    #expect(analytics.loggedEvents.count == 1)
   }
 }
 

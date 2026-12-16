@@ -230,6 +230,20 @@ final class ContactListViewModel {
     }
   }
 
+  func prepareContactForDetailView(_ contact: Contact) -> CNContact? {
+    if let hydrated = contactStore.fetchContactForDetailView(from: contact.deviceContact) {
+      analytics.log(.viewInvalidContactDetail)
+      return hydrated
+    }
+
+    operationErrorMessage =
+      "This contact was modified or deleted outside Clean Dial. Refreshing your contacts."
+    Task {
+      await getContacts()
+    }
+    return nil
+  }
+
   // MARK: - Formatting Selection Actions
 
   func toggleSelection(for contactID: String) {

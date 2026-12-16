@@ -1,4 +1,10 @@
+import Contacts
 import SwiftUI
+
+private struct HydratedDetailContact: Identifiable {
+  let id: String
+  let contact: CNContact
+}
 
 private enum CountryPickerTarget: Identifiable {
   case defaultCountry
@@ -25,7 +31,7 @@ struct ContactListView: View {
   @State private var viewModel = ContactListViewModel()
   @State private var activeSheet: Sheet?
   @State private var isFormattingInProgress: Bool = false
-  @State private var selectedInvalidContact: Contact?
+  @State private var selectedInvalidContact: HydratedDetailContact?
   @State private var countryPickerTarget: CountryPickerTarget?
   @State private var duplicatePreviewTarget: DuplicatePreviewTarget?
   @State private var showingMergeConfirmation: Bool = false
@@ -67,8 +73,8 @@ struct ContactListView: View {
             await viewModel.getContacts()
           }
         }
-      ) { contact in
-        ContactDetailView(contact: contact.deviceContact)
+      ) { detail in
+        ContactDetailView(contact: detail.contact)
       }
       .sheet(item: $activeSheet) { sheet in
         sheet.view
@@ -464,8 +470,12 @@ struct ContactListView: View {
       } else {
         ForEach(viewModel.invalidContacts) { contact in
           Button(action: {
-            selectedInvalidContact = contact
-            FirebaseAnalyticsLogger.shared.log(.viewInvalidContactDetail)
+            if let hydrated = viewModel.prepareContactForDetailView(contact) {
+              selectedInvalidContact = HydratedDetailContact(
+                id: contact.id,
+                contact: hydrated
+              )
+            }
           }) {
             InvalidContactRowView(contact: contact)
           }

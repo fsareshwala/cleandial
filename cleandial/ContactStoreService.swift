@@ -56,7 +56,7 @@ protocol ContactStoreProviding: Sendable {
   func requestAccess() async throws -> Bool
   func fetchContacts() -> AsyncStream<Contact>
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord>
-  func fetchContactForDetailView(from fallback: CNContact) -> CNContact
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact?
   @discardableResult
   func saveFormattedContacts(
     _ contacts: [Contact],
@@ -90,8 +90,13 @@ extension ContactStoreProviding {
     }
   }
 
-  func fetchContactForDetailView(from fallback: CNContact) -> CNContact {
-    return fallback
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
+    let requiredDescriptor = CNContactViewController.descriptorForRequiredKeys()
+    if fallback.areKeysAvailable([requiredDescriptor]) {
+      return fallback
+    }
+
+    return nil
   }
 
   @discardableResult
@@ -147,7 +152,7 @@ struct ContactStoreService: ContactStoreProviding {
     return try await CNContactStore().requestAccess(for: .contacts)
   }
 
-  func fetchContactForDetailView(from fallback: CNContact) -> CNContact {
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
     let requiredDescriptor = CNContactViewController.descriptorForRequiredKeys()
     if fallback.areKeysAvailable([requiredDescriptor]) {
       return fallback
@@ -158,11 +163,13 @@ struct ContactStoreService: ContactStoreProviding {
     if let fullContact = try? store.unifiedContacts(
       matching: predicate,
       keysToFetch: [requiredDescriptor]
-    ).first {
+    ).first,
+      fullContact.areKeysAvailable([requiredDescriptor])
+    {
       return fullContact
     }
 
-    return fallback
+    return nil
   }
 
   func fetchContacts() -> AsyncStream<Contact> {

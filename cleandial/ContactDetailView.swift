@@ -11,7 +11,25 @@ struct ContactDetailView: UIViewControllerRepresentable {
   }
 
   func makeUIViewController(context: Context) -> UINavigationController {
-    let hydratedContact = ContactStoreService.shared.fetchContactForDetailView(from: contact)
+    let requiredDescriptor = CNContactViewController.descriptorForRequiredKeys()
+    let hydratedContact: CNContact?
+    if contact.areKeysAvailable([requiredDescriptor]) {
+      hydratedContact = contact
+    } else {
+      hydratedContact = ContactStoreService.shared.fetchContactForDetailView(from: contact)
+    }
+
+    guard let hydratedContact else {
+      let fallbackVC = UIViewController()
+      fallbackVC.view.backgroundColor = .systemGroupedBackground
+      fallbackVC.navigationItem.leftBarButtonItem = UIBarButtonItem(
+        barButtonSystemItem: .done,
+        target: context.coordinator,
+        action: #selector(Coordinator.closeTapped)
+      )
+      return UINavigationController(rootViewController: fallbackVC)
+    }
+
     let vc = CNContactViewController(for: hydratedContact)
     vc.contactStore = CNContactStore()
     vc.allowsEditing = true
@@ -54,7 +72,7 @@ struct ContactDetailView: UIViewControllerRepresentable {
       }
     }
 
-    @objc private func closeTapped() {
+    @objc func closeTapped() {
       parent.dismiss()
     }
 

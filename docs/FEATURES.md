@@ -85,9 +85,10 @@ in `cleandialTests/cleandialTests.swift`.
 - `Invalid` renders unparseable rows via `InvalidContactRowView` (amber monogram avatar, name + label
   pill, monospaced raw number, `Edit` capsule) or green `EmptyStateRowView` ("No Invalid Contacts"),
   with a section footer noting unparseable numbers are never auto-formatted and can be tapped to
-  edit. Row taps open `ContactDetailView` (`UIViewControllerRepresentable` wrapping
-  `CNContactViewController` hydrated via `fetchContactForDetailView(from:)`, `allowsEditing = true`,
-  with a modal **Done** button in view mode) and reload contacts on sheet dismissal.
+  edit. Row taps hydrate `CNContactViewController.descriptorForRequiredKeys()` via
+  `fetchContactForDetailView(from:)` before presenting `ContactDetailView` (surfacing an alert and
+  reloading instead of crashing if the card was deleted or unlinked externally), and reload contacts
+  on sheet dismissal.
 - **Rationale:** Surfaces short codes, extensions, and typos safely without a separate warning modal;
   explicit `EmptyStateRowView` with distinct section `.id(...)` prevents `ContentUnavailableView`
   from dropping its icon during `List` transitions.
