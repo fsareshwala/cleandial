@@ -2018,6 +2018,50 @@ struct DuplicateContactsTests {
     #expect(crossCountry.confidence == .needsReview)
     #expect(!crossCountry.isChecked)
 
+    // 1b. Distinct resolved E.164 numbers sharing 8 national digits (bare SG "9123 4567" vs explicit
+    // "+852 9123 4567" on cards sharing an email) keep BOTH numbers on merge, and an ambiguous bare
+    // number ("9123 4567" when SG and HK are both active) stays in Needs Review rather than auto-merging.
+    let sgBareWithEmail = makeCNContact(
+      givenName: "John",
+      familyName: "Lee",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "9123 4567")],
+      emails: ["john@lee.com"]
+    )
+    let hkExplicitWithEmail = makeCNContact(
+      givenName: "John",
+      familyName: "Lee",
+      phoneNumbers: [(label: CNLabelWork, value: "+852 9123 4567")],
+      emails: ["john@lee.com"]
+    )
+    let distinctCountryEmailGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [sgBareWithEmail, hkExplicitWithEmail],
+        defaultRegionCode: "SG"
+      ).first
+    )
+    #expect(distinctCountryEmailGroup.confidence == .high)
+    #expect(distinctCountryEmailGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
+
+    let ambiguousBareCard = makeCNContact(
+      givenName: "David",
+      familyName: "Wong",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "9123 4567")]
+    )
+    let explicitSGCard = makeCNContact(
+      givenName: "David",
+      familyName: "Wong",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+65 9123 4567")]
+    )
+    let ambiguousCountryGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [ambiguousBareCard, explicitSGCard],
+        defaultRegionCode: "SG",
+        pinnedRegionCodes: ["HK"]
+      ).first
+    )
+    #expect(ambiguousCountryGroup.confidence == .needsReview)
+    #expect(!ambiguousCountryGroup.isChecked)
+
     // 2. Two 0-phone, 0-email cards with the same name require review (never auto-checked as Exact duplicate).
     let johnNY = makeCNContact(
       givenName: "John",

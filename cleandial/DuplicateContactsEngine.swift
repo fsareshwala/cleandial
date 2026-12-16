@@ -277,6 +277,7 @@ enum DuplicateDetector {
   fileprivate struct NormalizedPhoneRecord: Hashable {
     let dedupKey: String
     let e164Base: String?
+    let candidateE164s: Set<String>
     let nationalDigits: String?
     let extensionDigits: String
     let hasExplicitPlus: Bool
@@ -333,6 +334,7 @@ enum DuplicateDetector {
   private enum PhoneMatchKind {
     case none
     case extensionMismatch
+    case ambiguousNationalMatch
     case matched
   }
 
@@ -464,6 +466,7 @@ enum DuplicateDetector {
       let record = NormalizedPhoneRecord(
         dedupKey: "\(e164)#ext:\(ext)",
         e164Base: e164,
+        candidateE164s: [e164],
         nationalDigits: nationalOpt,
         extensionDigits: ext,
         hasExplicitPlus: true
@@ -486,7 +489,11 @@ enum DuplicateDetector {
       let parsed = resolution.selectedCandidate.parsedPhoneNumber
       let e164 = resolution.selectedCandidate.e164
       let ext = parsed.numberExtension ?? explicitExt
-      buckets.insert("e164:\(e164)")
+      let candidateE164Set = Set(resolution.candidates.map(\.e164))
+      for candidateE164 in candidateE164Set {
+        buckets.insert("e164:\(candidateE164)")
+      }
+
       let national = parsed.adjustedNationalNumber()
       let nationalOpt: String?
       if national.count >= 8 {
@@ -500,6 +507,7 @@ enum DuplicateDetector {
         let record = NormalizedPhoneRecord(
           dedupKey: "\(e164)#ext:\(ext)",
           e164Base: e164,
+          candidateE164s: [e164],
           nationalDigits: nationalOpt,
           extensionDigits: ext,
           hasExplicitPlus: false
@@ -510,6 +518,7 @@ enum DuplicateDetector {
       let record = NormalizedPhoneRecord(
         dedupKey: "nat:\(national)#ext:\(ext)",
         e164Base: nil,
+        candidateE164s: candidateE164Set,
         nationalDigits: nationalOpt,
         extensionDigits: ext,
         hasExplicitPlus: false
@@ -532,6 +541,7 @@ enum DuplicateDetector {
       let record = NormalizedPhoneRecord(
         dedupKey: fallbackKey,
         e164Base: nil,
+        candidateE164s: [],
         nationalDigits: nationalOpt,
         extensionDigits: explicitExt,
         hasExplicitPlus: sanitized.hasPrefix("+")
@@ -544,6 +554,7 @@ enum DuplicateDetector {
     let record = NormalizedPhoneRecord(
       dedupKey: verbatimKey,
       e164Base: nil,
+      candidateE164s: [],
       nationalDigits: nil,
       extensionDigits: explicitExt,
       hasExplicitPlus: sanitized.hasPrefix("+")
@@ -556,33 +567,55 @@ enum DuplicateDetector {
     _ listB: [NormalizedPhoneRecord]
   ) -> PhoneMatchKind {
     var sawExtensionMismatch = false
+    var sawAmbiguousNationalMatch = false
     for pA in listA {
       for pB in listB {
-        var baseMatches = false
         if let eA = pA.e164Base, let eB = pB.e164Base {
           if eA == eB {
-            baseMatches = true
+            if pA.extensionDigits == pB.extensionDigits {
+              return .matched
+            }
+
+            if pA.extensionDigits.isEmpty || pB.extensionDigits.isEmpty {
+              sawExtensionMismatch = true
+            }
           }
-        } else if !pA.hasExplicitPlus || !pB.hasExplicitPlus {
-          if let nA = pA.nationalDigits, let nB = pB.nationalDigits, nA == nB {
-            baseMatches = true
-          }
+
+          continue
         }
 
-        if !baseMatches && pA.dedupKey == pB.dedupKey {
+        if pA.e164Base == nil && pB.e164Base == nil && pA.dedupKey == pB.dedupKey {
           return .matched
         }
 
-        if baseMatches {
-          if pA.extensionDigits == pB.extensionDigits {
-            return .matched
-          }
+        if !pA.hasExplicitPlus || !pB.hasExplicitPlus {
+          if let nA = pA.nationalDigits, let nB = pB.nationalDigits, nA == nB {
+            if let eA = pA.e164Base,
+              !pB.candidateE164s.isEmpty,
+              !pB.candidateE164s.contains(eA)
+            {
+              continue
+            }
 
-          if pA.extensionDigits.isEmpty || pB.extensionDigits.isEmpty {
-            sawExtensionMismatch = true
+            if let eB = pB.e164Base,
+              !pA.candidateE164s.isEmpty,
+              !pA.candidateE164s.contains(eB)
+            {
+              continue
+            }
+
+            if pA.extensionDigits == pB.extensionDigits {
+              sawAmbiguousNationalMatch = true
+            } else if pA.extensionDigits.isEmpty || pB.extensionDigits.isEmpty {
+              sawExtensionMismatch = true
+            }
           }
         }
       }
+    }
+
+    if sawAmbiguousNationalMatch {
+      return .ambiguousNationalMatch
     }
 
     if sawExtensionMismatch {
@@ -737,7 +770,19 @@ enum DuplicateDetector {
       }
     }
 
-    // 4. Exact same full name (or org-only name) with no shared phone or email -> Needs Review!
+    // 4. Ambiguous bare national digits matching an explicit-country-code phone, or exact same full
+    // name (or org-only name) with no shared phone or email -> Needs Review!
+    if phoneMatch == .ambiguousNationalMatch {
+      return MatchedEdge(
+        lowIndex: lowIndex,
+        highIndex: highIndex,
+        confidence: .needsReview,
+        priority: 46,
+        reason: "Matching digits, ambiguous country code",
+        sharesContactPoint: true
+      )
+    }
+
     if nameCompat == .exact {
       return MatchedEdge(
         lowIndex: lowIndex,
@@ -1274,12 +1319,34 @@ enum ContactMerger {
           return idx
         }
 
-        if let eA = existing.e164Base, let eB = incoming.e164Base, eA == eB {
-          return idx
+        if let eA = existing.e164Base, let eB = incoming.e164Base {
+          if eA == eB {
+            return idx
+          }
+
+          continue
         }
 
         if !existing.hasExplicitPlus || !incoming.hasExplicitPlus {
+          if existing.candidateE164s.count > 1 || incoming.candidateE164s.count > 1 {
+            continue
+          }
+
           if let nA = existing.nationalDigits, let nB = incoming.nationalDigits, nA == nB {
+            if let eA = existing.e164Base,
+              !incoming.candidateE164s.isEmpty,
+              !incoming.candidateE164s.contains(eA)
+            {
+              continue
+            }
+
+            if let eB = incoming.e164Base,
+              !existing.candidateE164s.isEmpty,
+              !existing.candidateE164s.contains(eB)
+            {
+              continue
+            }
+
             return idx
           }
         }
@@ -1312,6 +1379,7 @@ enum ContactMerger {
           ?? DuplicateDetector.NormalizedPhoneRecord(
             dedupKey: "verbatim:\(rawVal.lowercased())",
             e164Base: nil,
+            candidateE164s: [],
             nationalDigits: nil,
             extensionDigits: "",
             hasExplicitPlus: CountryCodeResolver.hasExplicitPlusPrefix(rawVal)

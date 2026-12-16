@@ -183,9 +183,9 @@ in `cleandialTests/cleandialTests.swift`.
     or one-side-blank person names and no suffix (`Jr.`/`Sr.`) or birthday conflict, with **Select
     All** / **Deselect All**.
   - **Needs Review (unchecked):** Exact same full/org name with **no** shared phone or email
-    (including 0-phone/0-email pairs and phone-only + email-only splits), main-line vs. extension
-    pairs, organization-only + person pairs, or shared phone/email with conflicting names, suffixes,
-    or birthdays.
+    (including 0-phone/0-email pairs and phone-only + email-only splits), ambiguous missing-`+`
+    national-digit matches, main-line vs. extension pairs, organization-only + person pairs, or
+    shared phone/email with conflicting names, suffixes, or birthdays.
 - `DuplicateGroupRowView` shows overlapping monogram avatars, card-count badge, reason pill, summary,
   and a **Preview** capsule opening `DuplicateGroupDetailSheet` dynamically bound by `group.id` (logs
   `.viewDuplicatePreview`; shows merged result with `+ Added` badges above `Kept as Primary` /
