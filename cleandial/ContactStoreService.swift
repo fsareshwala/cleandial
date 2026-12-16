@@ -1,10 +1,20 @@
 import Contacts
 import ContactsUI
+import Foundation
 import PhoneNumberKit
 
 struct PhoneNumberUpdate: Sendable {
   let contact: Contact
   let replacementPhoneNumber: String
+}
+
+/// Outcome summary for batch Contacts persistence operations so callers only record analytics for
+/// succeeded writes and can alert the user if any read-only or policy-restricted records failed.
+struct SaveOperationResult: Equatable, Sendable {
+  let succeededCount: Int
+  let failedCount: Int
+
+  static let empty = SaveOperationResult(succeededCount: 0, failedCount: 0)
 }
 
 /// Streamed item from `ContactStoreProviding.fetchContactRecords()` covering both phone-bearing
@@ -24,36 +34,110 @@ struct DuplicateMergeOperation: @unchecked Sendable {
   let photoDonorIdentifier: String?
 }
 
+private final class CancellationFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var cancelled = false
+
+  func cancel() {
+    lock.withLock {
+      cancelled = true
+    }
+  }
+
+  var isCancelled: Bool {
+    return lock.withLock {
+      return cancelled
+    }
+  }
+}
+
 protocol ContactStoreProviding: Sendable {
   func authorizationStatus() -> CNAuthorizationStatus
   func requestAccess() async throws -> Bool
   func fetchContacts() -> AsyncStream<Contact>
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord>
-  func saveFormattedContacts(_ contacts: [Contact], toFormat format: PhoneNumberFormat) async
-  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async
-  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact
+  @discardableResult
+  func saveFormattedContacts(
+    _ contacts: [Contact],
+    toFormat format: PhoneNumberFormat
+  ) async -> SaveOperationResult
+  @discardableResult
+  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult
+  @discardableResult
+  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult
 }
 
 extension ContactStoreProviding {
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
     let contactStream = fetchContacts()
     return AsyncStream { continuation in
-      Task {
+      let worker = Task {
         for await contact in contactStream {
+          if Task.isCancelled {
+            break
+          }
+
           continuation.yield(.phoneEntry(contact))
         }
 
         continuation.finish()
       }
+
+      continuation.onTermination = { _ in
+        worker.cancel()
+      }
     }
   }
 
-  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async {
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact {
+    return fallback
+  }
+
+  @discardableResult
+  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult {
+    return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
   }
 }
 
 struct ContactStoreService: ContactStoreProviding {
   static let shared = ContactStoreService()
+
+  // Note: Never include CNContactNoteKey without com.apple.developer.contacts.notes entitlement,
+  // and omit CNContactViewController.descriptorForRequiredKeys() during bulk enumeration because
+  // it pulls full-resolution image and poster payloads for every contact in the address book.
+  private static func bulkEnumerationKeys() -> [any CNKeyDescriptor] {
+    return [
+      CNContactTypeKey as any CNKeyDescriptor,
+      CNContactNamePrefixKey as any CNKeyDescriptor,
+      CNContactGivenNameKey as any CNKeyDescriptor,
+      CNContactMiddleNameKey as any CNKeyDescriptor,
+      CNContactFamilyNameKey as any CNKeyDescriptor,
+      CNContactPreviousFamilyNameKey as any CNKeyDescriptor,
+      CNContactNameSuffixKey as any CNKeyDescriptor,
+      CNContactNicknameKey as any CNKeyDescriptor,
+      CNContactPhoneticGivenNameKey as any CNKeyDescriptor,
+      CNContactPhoneticMiddleNameKey as any CNKeyDescriptor,
+      CNContactPhoneticFamilyNameKey as any CNKeyDescriptor,
+      CNContactPhoneticOrganizationNameKey as any CNKeyDescriptor,
+      CNContactOrganizationNameKey as any CNKeyDescriptor,
+      CNContactDepartmentNameKey as any CNKeyDescriptor,
+      CNContactJobTitleKey as any CNKeyDescriptor,
+      CNContactPhoneNumbersKey as any CNKeyDescriptor,
+      CNContactEmailAddressesKey as any CNKeyDescriptor,
+      CNContactPostalAddressesKey as any CNKeyDescriptor,
+      CNContactUrlAddressesKey as any CNKeyDescriptor,
+      CNContactRelationsKey as any CNKeyDescriptor,
+      CNContactSocialProfilesKey as any CNKeyDescriptor,
+      CNContactInstantMessageAddressesKey as any CNKeyDescriptor,
+      CNContactBirthdayKey as any CNKeyDescriptor,
+      CNContactNonGregorianBirthdayKey as any CNKeyDescriptor,
+      CNContactDatesKey as any CNKeyDescriptor,
+      CNContactImageDataAvailableKey as any CNKeyDescriptor,
+      CNContactThumbnailImageDataKey as any CNKeyDescriptor,
+      CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+    ]
+  }
 
   func authorizationStatus() -> CNAuthorizationStatus {
     CNContactStore.authorizationStatus(for: .contacts)
@@ -63,11 +147,33 @@ struct ContactStoreService: ContactStoreProviding {
     return try await CNContactStore().requestAccess(for: .contacts)
   }
 
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact {
+    let requiredDescriptor = CNContactViewController.descriptorForRequiredKeys()
+    if fallback.areKeysAvailable([requiredDescriptor]) {
+      return fallback
+    }
+
+    let store = CNContactStore()
+    let predicate = CNContact.predicateForContacts(withIdentifiers: [fallback.identifier])
+    if let fullContact = try? store.unifiedContacts(
+      matching: predicate,
+      keysToFetch: [requiredDescriptor]
+    ).first {
+      return fullContact
+    }
+
+    return fallback
+  }
+
   func fetchContacts() -> AsyncStream<Contact> {
     let recordStream = fetchContactRecords()
     return AsyncStream { continuation in
-      Task.detached(priority: .userInitiated) {
+      let worker = Task.detached(priority: .userInitiated) {
         for await record in recordStream {
+          if Task.isCancelled {
+            break
+          }
+
           if case .phoneEntry(let contact) = record {
             continuation.yield(contact)
           }
@@ -75,54 +181,37 @@ struct ContactStoreService: ContactStoreProviding {
 
         continuation.finish()
       }
+
+      continuation.onTermination = { _ in
+        worker.cancel()
+      }
     }
   }
 
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
     AsyncStream { continuation in
-      Task.detached(priority: .userInitiated) {
+      let flag = CancellationFlag()
+      let worker = Task.detached(priority: .userInitiated) {
         let store = CNContactStore()
-        // Note: Never include CNContactNoteKey without com.apple.developer.contacts.notes
-        // entitlement, and defer full-resolution CNContactImageDataKey until merge execution.
-        let keys: [any CNKeyDescriptor] = await [
-          CNContactTypeKey as any CNKeyDescriptor,
-          CNContactNamePrefixKey as any CNKeyDescriptor,
-          CNContactGivenNameKey as any CNKeyDescriptor,
-          CNContactMiddleNameKey as any CNKeyDescriptor,
-          CNContactFamilyNameKey as any CNKeyDescriptor,
-          CNContactPreviousFamilyNameKey as any CNKeyDescriptor,
-          CNContactNameSuffixKey as any CNKeyDescriptor,
-          CNContactNicknameKey as any CNKeyDescriptor,
-          CNContactPhoneticGivenNameKey as any CNKeyDescriptor,
-          CNContactPhoneticMiddleNameKey as any CNKeyDescriptor,
-          CNContactPhoneticFamilyNameKey as any CNKeyDescriptor,
-          CNContactPhoneticOrganizationNameKey as any CNKeyDescriptor,
-          CNContactOrganizationNameKey as any CNKeyDescriptor,
-          CNContactDepartmentNameKey as any CNKeyDescriptor,
-          CNContactJobTitleKey as any CNKeyDescriptor,
-          CNContactPhoneNumbersKey as any CNKeyDescriptor,
-          CNContactEmailAddressesKey as any CNKeyDescriptor,
-          CNContactPostalAddressesKey as any CNKeyDescriptor,
-          CNContactUrlAddressesKey as any CNKeyDescriptor,
-          CNContactRelationsKey as any CNKeyDescriptor,
-          CNContactSocialProfilesKey as any CNKeyDescriptor,
-          CNContactInstantMessageAddressesKey as any CNKeyDescriptor,
-          CNContactBirthdayKey as any CNKeyDescriptor,
-          CNContactNonGregorianBirthdayKey as any CNKeyDescriptor,
-          CNContactDatesKey as any CNKeyDescriptor,
-          CNContactImageDataAvailableKey as any CNKeyDescriptor,
-          CNContactThumbnailImageDataKey as any CNKeyDescriptor,
-          CNContactViewController.descriptorForRequiredKeys(),
-          CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
-        ]
+        let keys = Self.bulkEnumerationKeys()
         let request = CNContactFetchRequest(keysToFetch: keys)
 
         do {
-          try store.enumerateContacts(with: request) { contact, _ in
+          try store.enumerateContacts(with: request) { contact, stop in
+            if flag.isCancelled || Task.isCancelled {
+              stop.pointee = true
+              return
+            }
+
             if contact.phoneNumbers.isEmpty {
               continuation.yield(.phonelessContact(contact))
             } else {
               for phoneNumber in contact.phoneNumbers {
+                if flag.isCancelled || Task.isCancelled {
+                  stop.pointee = true
+                  return
+                }
+
                 let newContact = Contact(
                   deviceContact: contact,
                   devicePhoneNumber: phoneNumber
@@ -131,33 +220,47 @@ struct ContactStoreService: ContactStoreProviding {
               }
             }
           }
+
           continuation.finish()
         } catch {
-          print("Error enumerating contacts: \(error)")
+          let nsError = error as NSError
+          print("Error enumerating contacts (\(nsError.domain) code \(nsError.code))")
           continuation.finish()
         }
+      }
+
+      continuation.onTermination = { _ in
+        flag.cancel()
+        worker.cancel()
       }
     }
   }
 
-  func saveFormattedContacts(_ contacts: [Contact], toFormat format: PhoneNumberFormat) async {
+  @discardableResult
+  func saveFormattedContacts(
+    _ contacts: [Contact],
+    toFormat format: PhoneNumberFormat
+  ) async -> SaveOperationResult {
     let updates = contacts.map { contact in
       PhoneNumberUpdate(
         contact: contact,
         replacementPhoneNumber: contact.formatPhoneNumber(format)
       )
     }
-    await savePhoneNumberUpdates(updates)
+    return await savePhoneNumberUpdates(updates)
   }
 
-  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async {
+  @discardableResult
+  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
     guard !updates.isEmpty else {
-      return
+      return .empty
     }
 
-    await Task.detached {
+    return await Task.detached {
       let store = CNContactStore()
-      let updatedContacts = Self.makeUpdatedContacts(from: updates)
+      let updatedContacts = Self.makeUpdatedContactsWithCounts(from: updates)
+      var succeeded = 0
+      var failed = 0
 
       for entry in updatedContacts {
         let saveRequest = CNSaveRequest()
@@ -165,65 +268,153 @@ struct ContactStoreService: ContactStoreProviding {
 
         do {
           try store.execute(saveRequest)
+          succeeded += entry.appliedUpdateCount
         } catch {
-          print("Error saving contact \(entry.name): \(error)")
+          failed += entry.appliedUpdateCount
+          let nsError = error as NSError
+          print("Error saving contact update (\(nsError.domain) code \(nsError.code))")
         }
       }
+
+      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
     }.value
   }
 
-  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async {
+  @discardableResult
+  func mergeDuplicateGroups(
+    _ operations: [DuplicateMergeOperation]
+  ) async -> SaveOperationResult {
     guard !operations.isEmpty else {
-      return
+      return .empty
     }
 
-    await Task.detached {
+    return await Task.detached {
       let store = CNContactStore()
       let groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
+      var succeeded = 0
+      var failed = 0
 
       for operation in operations {
         guard !operation.absorbedContactsToDelete.isEmpty else {
           continue
         }
 
-        // Lazily copy full-resolution imageData if an absorbed duplicate had a photo and survivor did not.
-        if let donorID = operation.photoDonorIdentifier,
-          operation.survivorMutableContact.imageData == nil
-        {
-          let photoPredicate = CNContact.predicateForContacts(withIdentifiers: [donorID])
-          let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
-          if let donor = try? store.unifiedContacts(
-            matching: photoPredicate,
-            keysToFetch: photoKeys
-          ).first,
-            let donorImage = donor.imageData
-          {
-            operation.survivorMutableContact.imageData = donorImage
-          }
-        }
+        let survivorToSave = Self.prepareSurvivorForSave(operation: operation, in: store)
 
         // Execute survivor update and absorbed duplicate deletions atomically in one CNSaveRequest.
         let saveRequest = CNSaveRequest()
-        saveRequest.update(operation.survivorMutableContact)
+        saveRequest.update(survivorToSave)
         for duplicate in operation.absorbedContactsToDelete {
           saveRequest.delete(duplicate)
         }
 
         do {
           try store.execute(saveRequest)
+          succeeded += 1
         } catch {
-          print("Error merging duplicate group for \(operation.survivorIdentifier): \(error)")
+          failed += 1
+          let nsError = error as NSError
+          print("Error merging duplicate group (\(nsError.domain) code \(nsError.code))")
           continue
         }
 
         // Best-effort preservation of same-container CNGroup (Contacts List) memberships.
         Self.preserveGroupMemberships(
           for: operation,
+          survivorToAdd: survivorToSave,
           groupsByContactID: groupsByContactID,
           in: store
         )
       }
+
+      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
     }.value
+  }
+
+  private static func prepareSurvivorForSave(
+    operation: DuplicateMergeOperation,
+    in store: CNContactStore
+  ) -> CNMutableContact {
+    guard let donorID = operation.photoDonorIdentifier else {
+      return operation.survivorMutableContact
+    }
+
+    // If imageData key is already loaded in memory (e.g., synthesized CNMutableContact), assign directly.
+    if operation.survivorMutableContact.isKeyAvailable(CNContactImageDataKey) {
+      if operation.survivorMutableContact.imageData != nil {
+        return operation.survivorMutableContact
+      }
+    }
+
+    let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
+    let donorPredicate = CNContact.predicateForContacts(withIdentifiers: [donorID])
+    guard
+      let donor = try? store.unifiedContacts(
+        matching: donorPredicate,
+        keysToFetch: photoKeys
+      ).first,
+      let donorImage = donor.imageData
+    else {
+      return operation.survivorMutableContact
+    }
+
+    if operation.survivorMutableContact.isKeyAvailable(CNContactImageDataKey) {
+      operation.survivorMutableContact.imageData = donorImage
+      return operation.survivorMutableContact
+    }
+
+    // Re-fetch survivor with CNContactImageDataKey so setting imageData never throws CNPropertyNotFetchedException.
+    let survivorKeys = bulkEnumerationKeys() + photoKeys
+    let survivorPredicate = CNContact.predicateForContacts(
+      withIdentifiers: [operation.survivorIdentifier]
+    )
+    guard
+      let refetchedSurvivor = try? store.unifiedContacts(
+        matching: survivorPredicate,
+        keysToFetch: survivorKeys
+      ).first,
+      let targetMutable = refetchedSurvivor.mutableCopy() as? CNMutableContact
+    else {
+      return operation.survivorMutableContact
+    }
+
+    copyBulkMergedFields(from: operation.survivorMutableContact, to: targetMutable)
+    if targetMutable.imageData == nil {
+      targetMutable.imageData = donorImage
+    }
+
+    return targetMutable
+  }
+
+  private static func copyBulkMergedFields(
+    from source: CNMutableContact,
+    to target: CNMutableContact
+  ) {
+    target.contactType = source.contactType
+    target.namePrefix = source.namePrefix
+    target.givenName = source.givenName
+    target.middleName = source.middleName
+    target.familyName = source.familyName
+    target.previousFamilyName = source.previousFamilyName
+    target.nameSuffix = source.nameSuffix
+    target.nickname = source.nickname
+    target.phoneticGivenName = source.phoneticGivenName
+    target.phoneticMiddleName = source.phoneticMiddleName
+    target.phoneticFamilyName = source.phoneticFamilyName
+    target.phoneticOrganizationName = source.phoneticOrganizationName
+    target.organizationName = source.organizationName
+    target.departmentName = source.departmentName
+    target.jobTitle = source.jobTitle
+    target.birthday = source.birthday
+    target.nonGregorianBirthday = source.nonGregorianBirthday
+    target.phoneNumbers = source.phoneNumbers
+    target.emailAddresses = source.emailAddresses
+    target.postalAddresses = source.postalAddresses
+    target.urlAddresses = source.urlAddresses
+    target.contactRelations = source.contactRelations
+    target.socialProfiles = source.socialProfiles
+    target.instantMessageAddresses = source.instantMessageAddresses
+    target.dates = source.dates
   }
 
   // MARK: - Pure Mutation Helpers
@@ -246,6 +437,14 @@ struct ContactStoreService: ContactStoreProviding {
   static func makeUpdatedContacts(
     from updates: [PhoneNumberUpdate]
   ) -> [(name: String, mutableContact: CNMutableContact)] {
+    return makeUpdatedContactsWithCounts(from: updates).map { entry in
+      (name: entry.name, mutableContact: entry.mutableContact)
+    }
+  }
+
+  private static func makeUpdatedContactsWithCounts(
+    from updates: [PhoneNumberUpdate]
+  ) -> [(name: String, mutableContact: CNMutableContact, appliedUpdateCount: Int)] {
     var contactOrder: [String] = []
     var groupedUpdates: [String: [PhoneNumberUpdate]] = [:]
 
@@ -259,7 +458,8 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
-    var updatedContacts: [(name: String, mutableContact: CNMutableContact)] = []
+    var updatedContacts:
+      [(name: String, mutableContact: CNMutableContact, appliedUpdateCount: Int)] = []
     for identifier in contactOrder {
       guard let group = groupedUpdates[identifier], let first = group.first else {
         continue
@@ -272,16 +472,21 @@ struct ContactStoreService: ContactStoreProviding {
         )
       }
 
-      guard
-        let mutableContact = makeUpdatedContact(
-          from: first.contact.deviceContact,
-          replacing: replacements
-        )
-      else {
+      let (mutableContact, appliedCount) = makeUpdatedContactWithCount(
+        from: first.contact.deviceContact,
+        replacing: replacements
+      )
+      guard let mutableContact else {
         continue
       }
 
-      updatedContacts.append((name: first.contact.name, mutableContact: mutableContact))
+      updatedContacts.append(
+        (
+          name: first.contact.name,
+          mutableContact: mutableContact,
+          appliedUpdateCount: appliedCount
+        )
+      )
     }
 
     return updatedContacts
@@ -302,15 +507,22 @@ struct ContactStoreService: ContactStoreProviding {
     from deviceContact: CNContact,
     replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)]
   ) -> CNMutableContact? {
+    return makeUpdatedContactWithCount(from: deviceContact, replacing: replacements).mutableContact
+  }
+
+  private static func makeUpdatedContactWithCount(
+    from deviceContact: CNContact,
+    replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)]
+  ) -> (mutableContact: CNMutableContact?, appliedCount: Int) {
     guard !replacements.isEmpty else {
-      return nil
+      return (nil, 0)
     }
 
     guard let mutableContact = deviceContact.mutableCopy() as? CNMutableContact else {
-      return nil
+      return (nil, 0)
     }
 
-    var didUpdateAnyPhoneNumber = false
+    var appliedCount = 0
     for replacement in replacements {
       guard
         let index = phoneNumberIndex(
@@ -324,13 +536,13 @@ struct ContactStoreService: ContactStoreProviding {
       mutableContact.phoneNumbers[index] = replacement.original.settingValue(
         CNPhoneNumber(stringValue: replacement.formatted)
       )
-      didUpdateAnyPhoneNumber = true
+      appliedCount += 1
     }
 
-    if didUpdateAnyPhoneNumber {
-      return mutableContact
+    if appliedCount > 0 {
+      return (mutableContact, appliedCount)
     } else {
-      return nil
+      return (nil, 0)
     }
   }
 
@@ -378,6 +590,7 @@ struct ContactStoreService: ContactStoreProviding {
 
   private static func preserveGroupMemberships(
     for operation: DuplicateMergeOperation,
+    survivorToAdd: CNMutableContact,
     groupsByContactID: [String: [CNGroup]],
     in store: CNContactStore
   ) {
@@ -398,7 +611,7 @@ struct ContactStoreService: ContactStoreProviding {
 
     for group in candidateGroups {
       let groupSave = CNSaveRequest()
-      groupSave.addMember(operation.survivorMutableContact, to: group)
+      groupSave.addMember(survivorToAdd, to: group)
       try? store.execute(groupSave)
     }
   }

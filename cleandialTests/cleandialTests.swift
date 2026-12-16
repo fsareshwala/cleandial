@@ -63,6 +63,7 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
   var contactsToStream: [Contact] = []
   var phonelessContactsToStream: [CNContact] = []
   var streamDelayNanoseconds: UInt64 = 0
+  var simulatedSaveResult: SaveOperationResult?
 
   private(set) var requestAccessCallCount = 0
   private(set) var fetchCallCount = 0
@@ -128,27 +129,65 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
     }
   }
 
-  func saveFormattedContacts(_ contacts: [Contact], toFormat format: PhoneNumberFormat) async {
-    lock.withLock {
+  func saveFormattedContacts(
+    _ contacts: [Contact],
+    toFormat format: PhoneNumberFormat
+  ) async -> SaveOperationResult {
+    return lock.withLock {
       savedBatches.append((contacts: contacts, format: format))
+      if let simulatedSaveResult {
+        return simulatedSaveResult
+      }
+
+      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
     }
   }
 
-  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async {
-    lock.withLock {
+  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+    return lock.withLock {
       savedPhoneUpdates.append(updates)
+      if let simulatedSaveResult {
+        return simulatedSaveResult
+      }
+
+      return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
     }
   }
 
-  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async {
-    lock.withLock {
+  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult {
+    return lock.withLock {
       mergedOperationBatches.append(operations)
+      if let simulatedSaveResult {
+        return simulatedSaveResult
+      }
+
+      return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+    }
+  }
+}
+
+private final class IsolatedDefaultsTracker: @unchecked Sendable {
+  static let shared = IsolatedDefaultsTracker()
+  private let lock = NSLock()
+  private var suiteNames: [String] = []
+
+  func register(_ suiteName: String) {
+    lock.withLock {
+      suiteNames.append(suiteName)
+    }
+  }
+
+  deinit {
+    for name in suiteNames {
+      UserDefaults.standard.removePersistentDomain(forName: name)
     }
   }
 }
 
 private func makeIsolatedPreferences(defaultRegion: String? = "US") -> CountryCodePreferences {
   let suiteName = "cleandial.tests.\(UUID().uuidString)"
+  UserDefaults.standard.removePersistentDomain(forName: suiteName)
+  IsolatedDefaultsTracker.shared.register(suiteName)
   let defaults = UserDefaults(suiteName: suiteName)!
   let prefs = CountryCodePreferences(userDefaults: defaults)
   if let defaultRegion {
