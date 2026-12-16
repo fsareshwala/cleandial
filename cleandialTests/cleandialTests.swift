@@ -1265,3 +1265,285 @@ struct CountryCodeInferenceTests {
     )
   }
 }
+
+// MARK: - Duplicate Contacts Detection & Merging Tests
+
+@Suite("Duplicate Contacts Tests")
+struct DuplicateContactsTests {
+  @Test func exactCanonicalPhoneAndEmailMatchesAreReadyToMerge() {
+    let exactA = makeCNContact(
+      givenName: "Elena",
+      familyName: "Rostova",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0123")],
+      emails: ["elena@rostova.org"]
+    )
+    let exactB = makeCNContact(
+      givenName: "Elena",
+      familyName: "Rostova",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+14155550123")],
+      emails: ["ELENA@rostova.org"]
+    )
+
+    let exactGroups = DuplicateDetector.detectGroups(
+      from: [exactA, exactB],
+      defaultRegionCode: "US"
+    )
+    let exactGroup = try! #require(exactGroups.first)
+    #expect(exactGroups.count == 1)
+    #expect(exactGroup.confidence == .high)
+    #expect(exactGroup.isReadyToMerge)
+    #expect(exactGroup.isChecked)
+
+    let phoneA = makeCNContact(
+      givenName: "Aria",
+      familyName: "Lin",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0190")]
+    )
+    let phoneB = makeCNContact(
+      givenName: "Aria",
+      familyName: "",
+      phoneNumbers: [(label: nil, value: "(415) 555-0190")],
+      emails: ["aria@studio.design"]
+    )
+
+    let phoneGroups = DuplicateDetector.detectGroups(
+      from: [phoneA, phoneB],
+      defaultRegionCode: "US"
+    )
+    let phoneGroup = try! #require(phoneGroups.first)
+    #expect(phoneGroups.count == 1)
+    #expect(phoneGroup.confidence == .high)
+    #expect(phoneGroup.isChecked)
+    #expect(phoneGroup.reason == "Same phone number")
+
+    let emailA = makeCNContact(
+      givenName: "Liam",
+      familyName: "Chen",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0181")],
+      emails: ["Liam.Chen@Company.com"]
+    )
+    let emailB = makeCNContact(
+      givenName: "L.",
+      familyName: "Chen",
+      emails: ["liam.chen@company.com"]
+    )
+
+    let emailGroups = DuplicateDetector.detectGroups(
+      from: [emailA, emailB],
+      defaultRegionCode: "US"
+    )
+    let emailGroup = try! #require(emailGroups.first)
+    #expect(emailGroups.count == 1)
+    #expect(emailGroup.confidence == .high)
+    #expect(emailGroup.isChecked)
+    #expect(emailGroup.reason == "Same email address")
+  }
+
+  @Test func multiNumberSingleContactIsDeduplicatedByIdentifier() {
+    let multiNumberCard = makeCNContact(
+      givenName: "Noah",
+      familyName: "Kim",
+      phoneNumbers: [
+        (label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101"),
+        (label: CNLabelWork, value: "+1 415-555-0102"),
+        (label: CNLabelHome, value: "+1 415-555-0103"),
+      ]
+    )
+
+    let groups = DuplicateDetector.detectGroups(
+      from: [multiNumberCard, multiNumberCard, multiNumberCard],
+      defaultRegionCode: "US"
+    )
+    #expect(groups.isEmpty)
+  }
+
+  @Test func zeroPhoneEmailCardAndPhoneCardWithSameNameRequireReviewAndCombineFields() {
+    let phoneCard = makeCNContact(
+      givenName: "Maya",
+      familyName: "Patel",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0144")]
+    )
+    let emailOnlyCard = makeCNContact(
+      givenName: "Maya",
+      familyName: "Patel",
+      organizationName: "Vertex Labs",
+      emails: ["maya@vertexlabs.io"]
+    )
+
+    let groups = DuplicateDetector.detectGroups(
+      from: [phoneCard, emailOnlyCard],
+      defaultRegionCode: "US"
+    )
+    let group = try! #require(groups.first)
+    #expect(groups.count == 1)
+    #expect(group.confidence == .needsReview)
+    #expect(group.needsReview)
+    #expect(!group.isChecked)
+    #expect(group.reason == "Same name — verify same person")
+    #expect(group.mergedPreview.phones.count == 1)
+    #expect(group.mergedPreview.emails.count == 1)
+    #expect(group.mergeOperation.survivorMutableContact.organizationName == "Vertex Labs")
+  }
+
+  @Test func spouseSharedLandlineAndCommonNameCollisionStayUncheckedInNeedsReview() {
+    let spouseA = makeCNContact(
+      givenName: "Alice",
+      familyName: "Smith",
+      phoneNumbers: [(label: CNLabelHome, value: "(415) 555-0100")]
+    )
+    let spouseB = makeCNContact(
+      givenName: "Bob",
+      familyName: "Smith",
+      phoneNumbers: [(label: CNLabelHome, value: "+1 415-555-0100")]
+    )
+
+    let landlineGroups = DuplicateDetector.detectGroups(
+      from: [spouseA, spouseB],
+      defaultRegionCode: "US"
+    )
+    let landlineGroup = try! #require(landlineGroups.first)
+    #expect(landlineGroups.count == 1)
+    #expect(landlineGroup.confidence == .needsReview)
+    #expect(!landlineGroup.isChecked)
+    #expect(landlineGroup.reason == "Shared phone, different names")
+
+    let rahulA = makeCNContact(
+      givenName: "Rahul",
+      familyName: "Sharma",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+91 98200 11223")]
+    )
+    let rahulB = makeCNContact(
+      givenName: "Rahul",
+      familyName: "Sharma",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+91 98101 23456")]
+    )
+
+    let commonNameGroups = DuplicateDetector.detectGroups(
+      from: [rahulA, rahulB],
+      defaultRegionCode: "IN"
+    )
+    let commonNameGroup = try! #require(commonNameGroups.first)
+    #expect(commonNameGroups.count == 1)
+    #expect(commonNameGroup.confidence == .needsReview)
+    #expect(!commonNameGroup.isChecked)
+    #expect(commonNameGroup.reason == "Same name — verify same person")
+  }
+
+  @Test func transitiveThreeCardClusterFormsSingleUnifiedDuplicateGroup() {
+    let cardA = makeCNContact(
+      givenName: "Daniel",
+      familyName: "Park",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+14155550177")]
+    )
+    let cardB = makeCNContact(
+      givenName: "Daniel",
+      familyName: "Park",
+      phoneNumbers: [(label: nil, value: "(415) 555-0177")],
+      emails: ["dan@park.dev"]
+    )
+    let mutableC = CNMutableContact()
+    mutableC.givenName = "D."
+    mutableC.familyName = "Park"
+    mutableC.jobTitle = "Staff Engineer"
+    mutableC.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "DAN@park.dev" as NSString)
+    ]
+    let cardC = mutableC.copy() as! CNContact
+
+    let groups = DuplicateDetector.detectGroups(
+      from: [cardA, cardB, cardC],
+      defaultRegionCode: "US"
+    )
+    let group = try! #require(groups.first)
+    #expect(groups.count == 1)
+    #expect(group.cardCount == 3)
+    #expect(group.confidence == .high)
+    #expect(group.isChecked)
+    #expect(group.mergeOperation.absorbedIdentifiers.count == 2)
+    #expect(group.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
+    #expect(group.mergeOperation.survivorMutableContact.emailAddresses.count == 1)
+    #expect(group.mergeOperation.survivorMutableContact.jobTitle == "Staff Engineer")
+  }
+
+  @Test func contactMergerCombinesPhonesEmailsPostalSubfieldsScalarsAndPhotosLosslessly() {
+    let primary = CNMutableContact()
+    primary.givenName = "Aria"
+    primary.familyName = "Lin"
+    primary.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "(415) 555-0190")
+      )
+    ]
+    primary.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "aria@home.io" as NSString)
+    ]
+    let partialAddress = CNMutablePostalAddress()
+    partialAddress.street = "123 Market St"
+    partialAddress.city = "San Francisco"
+    partialAddress.state = "CA"
+    primary.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: partialAddress.copy() as! CNPostalAddress)
+    ]
+    let card1 = primary.copy() as! CNContact
+
+    let secondary = CNMutableContact()
+    secondary.givenName = "Aria"
+    secondary.organizationName = "Acme Studio"
+    secondary.jobTitle = "Design Lead"
+    secondary.birthday = DateComponents(month: 7, day: 14)
+    secondary.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+    secondary.phoneNumbers = [
+      CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: "+1 415-555-0190")),
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0199")),
+    ]
+    secondary.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "ARIA@home.io" as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "aria@acmestudio.com" as NSString),
+    ]
+    let fullerAddress = CNMutablePostalAddress()
+    fullerAddress.street = "123 Market St"
+    fullerAddress.city = "San Francisco"
+    fullerAddress.state = "CA"
+    fullerAddress.postalCode = "94105"
+    fullerAddress.isoCountryCode = "US"
+    secondary.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: fullerAddress.copy() as! CNPostalAddress)
+    ]
+    let card2 = secondary.copy() as! CNContact
+
+    let groups = DuplicateDetector.detectGroups(
+      from: [card1, card2],
+      defaultRegionCode: "US"
+    )
+    let group = try! #require(groups.first)
+    let merged = group.mergeOperation.survivorMutableContact
+
+    #expect(merged.givenName == "Aria")
+    #expect(merged.familyName == "Lin")
+    #expect(merged.organizationName == "Acme Studio")
+    #expect(merged.jobTitle == "Design Lead")
+    #expect(merged.birthday?.month == 7)
+    #expect(merged.birthday?.day == 14)
+    #expect(merged.imageData == Data([0x89, 0x50, 0x4E, 0x47]))
+    #expect(group.mergedPreview.hasPhoto)
+
+    // (415) 555-0190 and +1 415-555-0190 collapse into one explicit '+' phone with mobile label preserved!
+    #expect(merged.phoneNumbers.count == 2)
+    let phoneValues = merged.phoneNumbers.map { $0.value.stringValue }
+    #expect(phoneValues.contains("+1 415-555-0190"))
+    #expect(phoneValues.contains("+1 415-555-0199"))
+    let mobileEntry = merged.phoneNumbers.first {
+      $0.value.stringValue == "+1 415-555-0190"
+    }
+    #expect(mobileEntry?.label == CNLabelPhoneNumberMobile)
+
+    // Duplicate email collapsed case-insensitively; distinct work email combined.
+    #expect(merged.emailAddresses.count == 2)
+
+    // Matching street + city home address enriches postalCode and isoCountryCode in-place without duplicating!
+    #expect(merged.postalAddresses.count == 1)
+    #expect(merged.postalAddresses[0].value.postalCode == "94105")
+    #expect(merged.postalAddresses[0].value.isoCountryCode == "US")
+  }
+}
