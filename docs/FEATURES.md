@@ -1,8 +1,9 @@
 # Clean Dial — Feature Ledger & Provenance
 
-Tracks every implemented feature in **Clean Dial** (`com.fsareshwala.contactformatter`), defaults,
-rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unprefixed paths in
-**Files** are relative to `cleandial/` (except repo-root `GoogleService-Info.plist`).
+Implemented features, defaults, rationale, and file map for **Clean Dial**
+(`com.fsareshwala.contactformatter`; keep synchronized per `AGENTS.md §4`). Unprefixed paths in
+**Files** are relative to `cleandial/` (except repo-root `GoogleService-Info.plist`); unit tests live
+in `cleandialTests/cleandialTests.swift`.
 
 ---
 
@@ -12,212 +13,192 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 - `MainView` routes on `CNContactStore.authorizationStatus(for: .contacts)`:
   - `.authorized` / `.limited` → `ContactListView`.
-  - `.notDetermined` → `LandingView` (`LogoHeaderView`, three `FeatureView` callouts for formatting,
-    switching formats, and on-device privacy, plus a **Continue** button requesting access
-    asynchronously and refreshing `authorizationStatus`).
+  - `.notDetermined` → `LandingView` (`LogoHeaderView`, three `FeatureView` callouts on formatting,
+    format switching, and on-device privacy, plus **Continue** requesting access asynchronously and
+    refreshing `authorizationStatus`).
   - `.denied` / `@unknown default` → `DeniedView` (`ActionView` with **Open Settings** via
     `UIApplication.openSettingsURLString`).
   - `.restricted` → `RestrictedView` (`MessageView` explaining parental/device restrictions).
-- **Rationale:** Clarifies why Contacts access is needed and guarantees on-device privacy before the
-  system prompt; **Continue** follows iOS onboarding conventions.
+- **Rationale:** Explains Contacts access and on-device privacy before triggering the system prompt.
 - **Files:** `MainView.swift`, `LandingView.swift`, `ActionView.swift`, `MessageView.swift`,
   `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`.
 
 ### 2. Contacts Health Hub, Inline Smart Tiles & Format Selection
 
-- Scrollable top header in `ContactListView` shows `HealthSummaryCard` (animated circular
-  `AddressBookHealth` ring capped at 99% while issues remain, initial-scan spinner, monospaced
-  summary) above a 2×2 `SmartTileGrid` driven by `CleanupCategory` (`Format Numbers` [**Default**],
-  `Country Codes`, `Duplicates`, and `Invalid`).
-- Tapping a tile swaps the lower section and bottom CTA in-place (`.selection` haptics, zero push
-  navigation). Under `Format Numbers`, segmented `FormatTypePicker` selects `PhoneNumberFormat`
-  (`International` [**Default**], `National`, `e.164`), updating previews immediately and logging
-  `.formatTypeSelected`. Numbers with an explicit `+` country code are formatted in `Format Numbers`;
-  numbers missing `+` are handled exclusively in `Country Codes` (`§9`).
-- **Rationale:** Surfaces glanceable progress and scales to a multi-tool suite without tab-bar
-  crowding or navigation depth; replacing the 3-row radio list with a segmented picker reclaims
-  vertical space, and isolating country-code-less numbers in `Country Codes` prevents `Format
-  Numbers` from silently stamping the device region onto foreign contacts.
+- Top `ContactListView` header renders `HealthSummaryCard` (circular `AddressBookHealth` ring capped
+  at 99% while issues remain, initial-scan spinner, monospaced summary) above a 2×2 `SmartTileGrid`
+  driven by `CleanupCategory` (`Format Numbers` [**Default**], `Country Codes`, `Duplicates`,
+  `Invalid`).
+- Tile taps swap the active section and floating `safeAreaInset` CTA in-place (`.selection` haptics,
+  zero push navigation). Under `Format Numbers`, segmented `FormatTypePicker` selects
+  `PhoneNumberFormat` (`International` [**Default**] and `e.164`, preserving phone extensions via
+  `International`) and logs `.formatTypeSelected`. Explicit-`+` numbers route to `Format Numbers`;
+  numbers missing `+` route exclusively to `Country Codes` (`§9`).
+- **Rationale:** Scales to four tools without tab-bar crowding or drill-down screens; omitting
+  country-code-stripping `National` format keeps numbers dialable when roaming and aligned with
+  `Country Codes`, while excluding bare numbers prevents silently stamping the device region onto
+  foreign contacts.
 - **Files:** `DashboardHeaderView.swift`, `CleanupCategory.swift`, `AddressBookHealth.swift`,
-  `FormatTypeView.swift`, `Contact.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
-  `cleandialTests/cleandialTests.swift`.
+  `FormatTypeView.swift`, `Contact.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.
 
 ### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
 - `ContactStoreService.fetchContactRecords()` streams `.phoneEntry(Contact)` per phone number and
-  `.phonelessContact(CNContact)` for 0-phone cards (`fetchContacts()` projects `.phoneEntry`,
-  preserving `AGENTS.md §3`), fetching name, work, phonetic, email, postal, URL, social, IM,
-  relation, birthday, date, and thumbnail descriptors alongside required keys (never
-  `CNContactNoteKey`, deferring full-res `CNContactImageDataKey` until merge execution), parsing via
-  `PhoneNumberUtility.parse(_:ignoreType: true)` (stripping invisible directional Unicode marks), and
-  precomputing `hasExplicitCountryCode`, name, label, monogram `initials` / `avatarColorIndex`, and
-  all 3 formatted strings off the main thread (`AGENTS.md §3`).
-- `ContactListViewModel.getContacts()` ingests in guarded 50-item batches (`AGENTS.md §3`), builds an
-  on-device `AddressBookCountryProfile`, resolves non-`+` numbers into `countryCodeItems` or
-  `invalidContacts`, detects `duplicateGroups` across all unique `CNContact` cards (`§10`) off-thread,
-  sorts lists alphabetically by `CNContactFormatter` full name (fallback `"Unknown name"`), and
-  auto-reloads on launch (`init`), `.active` `scenePhase`, `.refreshable`, and post-save.
-- **Rationale:** Foreground and pull-to-refresh syncing immediately reflects edits made in Contacts
-  or in-app; streaming 0-phone cards enables phone-only + email-only duplicate detection without
-  altering per-number rows, while background country-code/duplicate analysis and guards keep large
-  address books fast and crash-free (`AGENTS.md §3`).
+  `.phonelessContact(CNContact)` for 0-phone cards (`fetchContacts()` projects `.phoneEntry`),
+  fetching name, work, phonetic, email, postal, URL, social, IM, relation, birthday, date, and
+  thumbnail descriptors alongside mandatory keys (`AGENTS.md §3`) and parsing via
+  `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional/fullwidth
+  scalars and extensions and rejecting DTMF/vanity text (`AGENTS.md §3`).
+- `ContactListViewModel.getContacts()` ingests in cancellation-safe, coalesced 50-item batches
+  (`AGENTS.md §3`), builds `AddressBookCountryProfile`, resolves non-`+` numbers into
+  `countryCodeItems` or `invalidContacts`, detects `duplicateGroups` across unique `CNContact` cards
+  (`§10`) off-thread, preserves user selections/overrides across refreshes via deterministic
+  `Contact.id`, clears cached state on permission revocation, sorts via
+  `localizedCaseInsensitiveCompare` (fallback `"Unknown name"`), and reloads on `init` / `MainView`
+  `.active` `scenePhase`, `.refreshable`, detail-sheet dismissal, and post-save.
+- **Rationale:** Auto-refreshing reflects external Contacts edits immediately; streaming 0-phone
+  cards enables phone-only + email-only duplicate matching without altering per-number views.
 - **Files:** `ContactStoreService.swift`, `ContactListViewModel.swift`, `Contact.swift`,
-  `CountryCodeInference.swift`, `DuplicateContactsEngine.swift`, `ContactListView.swift`,
-  `cleandialTests/cleandialTests.swift`.
+  `CountryCodeInference.swift`, `DuplicateContactsEngine.swift`, `ContactListView.swift`.
 
 ### 4. Monogram Preview Rows, Bulk Selection & Floating Format CTA
 
-- `Format Numbers` lists only `contactsNeedingFormatting` (explicit-`+` contacts via
-  `formattedPhoneNumberIfNeeded(for:)`) using `ContactView`: colored `ContactAvatarView`, name +
-  optional capsule phone label on line 1, `ViewThatFits` monospaced-digit proposed + strikethrough
-  original number on line 2, and trailing `SelectionIndicatorView` (**default: checked**; full-row
-  tap toggles selection).
-- Header offers **Select All** / **Deselect All**; empty state renders `EmptyStateRowView` with a
-  green `checkmark.circle.fill` icon ("All Numbers Formatted").
-- When `.formatNumbers` has pending numbers, a `safeAreaInset` CTA pill (`.glassProminent` on iOS
-  26+, `.borderedProminent` capsule on iOS 17–25) shows `"Format N Numbers"` (disabled when 0
-  selected). Tapping logs `.formatContacts`, disables UI with a `"Formatting..."` `ProgressView`
-  overlay, batches checked numbers per `CNContact.identifier` via
-  `ContactStoreService.makeUpdatedContacts(from:toFormat:)` (using `CNLabeledValue.settingValue(_:)`
-  so multi-number contacts never overwrite sibling edits and labels/identifiers stay intact), logs
-  `.formatTypeSaved`, and reloads.
-- **Rationale:** Pre-filtered flat monogram rows scan faster with zero per-row blur/shadow cost;
-  full-row taps and bulk selection reduce friction; the contextual pill stays thumb-reachable while
-  preventing no-op writes; grouping edits per `CNContact` prevents stale-snapshot overwrites when a
-  single contact has multiple phone numbers.
+- `Format Numbers` (`.formatNumbers`) lists `contactsNeedingFormatting` (via
+  `formattedPhoneNumberIfNeeded(for:)`) in `ContactView`: `ContactAvatarView`, name + capsule phone
+  label, `ViewThatFits` monospaced-digit proposed + strikethrough original number, and
+  `SelectionIndicatorView` (**default: checked**; full-row tap toggles). Header provides **Select
+  All** / **Deselect All**; empty state shows green `checkmark.circle.fill` `EmptyStateRowView`
+  ("All Numbers Formatted").
+- Bottom CTA (`.glassProminent` on iOS 26+, `.borderedProminent` capsule on iOS 17–25) shows
+  `"Format N Numbers"` (disabled at 0 or while saving). Tapping logs `.formatContacts`, blocks input
+  with a full-screen scrim + `"Formatting..."` `ProgressView` overlay, batches edits per
+  `CNContact.identifier` via `ContactStoreService.makeUpdatedContacts(from:toFormat:)` using
+  `CNLabeledValue.settingValue(_:)`, logs `.formatTypeSaved` when `SaveOperationResult.succeededCount
+  > 0` (presenting an error alert if any read-only records fail), and reloads.
+- **Rationale:** Flat pre-filtered rows avoid per-row blur/shadow overhead; batching per `CNContact`
+  prevents sibling phone edits on multi-number contacts from overwriting each other.
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `SelectionIndicatorView.swift`,
-  `Contact.swift`, `ContactListViewModel.swift`, `ContactStoreService.swift`,
-  `cleandialTests/cleandialTests.swift`.
+  `Contact.swift`, `ContactListViewModel.swift`, `ContactStoreService.swift`.
 
 ### 5. Invalid Contacts Tile & In-App Editing
 
-- Selecting `Invalid` displays unparseable rows via `InvalidContactRowView` (amber monogram avatar,
-  name + label pill, monospaced raw number, `Edit` capsule) or `EmptyStateRowView` with a green
-  `checkmark.circle.fill` icon ("No Invalid Contacts"), with an inline section footer explaining
-  that unparseable numbers are never formatted automatically and can be tapped to update.
-- Row taps open `ContactDetailView` (`UIViewControllerRepresentable` wrapping
-  `CNContactViewController`, `allowsEditing = true`).
-- **Rationale:** Keeps unparseable short codes, extensions, and typos accessible as a first-class
-  cleanup tile without corrupting them or crowding the main formatter list; placing the warning in
-  the section footer avoids a separate modal detent sheet while keeping the explanation visible in
-  context; using `EmptyStateRowView` with a distinct section `.id(...)` avoids
-  `ContentUnavailableView` dropping its icon during `List` section transitions.
+- `Invalid` renders unparseable rows via `InvalidContactRowView` (amber monogram avatar, name + label
+  pill, monospaced raw number, `Edit` capsule) or green `EmptyStateRowView` ("No Invalid Contacts"),
+  with a section footer noting unparseable numbers are never auto-formatted and can be tapped to
+  edit. Row taps open `ContactDetailView` (`UIViewControllerRepresentable` wrapping
+  `CNContactViewController` hydrated via `fetchContactForDetailView(from:)`, `allowsEditing = true`,
+  with a modal **Done** button in view mode) and reload contacts on sheet dismissal.
+- **Rationale:** Surfaces short codes, extensions, and typos safely without a separate warning modal;
+  explicit `EmptyStateRowView` with distinct section `.id(...)` prevents `ContentUnavailableView`
+  from dropping its icon during `List` transitions.
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `ContactDetailView.swift`.
 
 ### 6. Modernized About Sheet, Privacy Policy & Other Apps
 
-- Top-trailing `info.circle` opens `AboutView` (`Sheet.about`) as one scrollable `Form`: hero card
-  (`AppIconInApp`, `Clean Dial`, `ViewThatFits` `Util.appVersion()` + green `100% On-Device`
-  badges); `About` links (**Privacy Policy** → `PrivacyPolicyView`, **Share Clean Dial**
-  `ShareLink`, **Report a Bug**, **Source Code** via `AppLinks`, styled with `Color.primary` titles,
-  accent icons, and `Color.secondary` subtitle); and `Other Apps from the Developer` via
-  `ios-shared`'s `OtherAppsView` (auto-excluding Clean Dial, listing `Forecash`; logs
-  `.tapOtherApp(name: app.appName)`).
-- **Rationale:** Unified `Form` scrolling prevents cramped layouts on small screens and large
-  Dynamic Type; explicit `Color.primary` / `Color.secondary` stops `Link` / `ShareLink` from tinting
-  row text blue.
-- **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `Util.swift`, `Sheet.swift`,
-  `ios-shared` (`OtherApps`), `cleandialTests/cleandialTests.swift`.
+- Top-trailing `info.circle` opens `AboutView` (`Sheet.about`) as a single `Form`: hero card
+  (`AppIconInApp`, `Clean Dial`, `ViewThatFits` `Util.appVersion()` + green `100% On-Device` badges);
+  `About` links (**Privacy Policy** → `PrivacyPolicyView`, **Share Clean Dial** `ShareLink`, **Report
+  a Bug**, **Source Code** via `AppLinks`, using `Color.primary` titles, accent icons, and
+  `Color.secondary` subtitle); and `Other Apps from the Developer` via `ios-shared` `OtherAppsView`
+  (excluding Clean Dial, listing `Forecash`; logs `.tapOtherApp(name: app.appName)`).
+- **Rationale:** Single `Form` scrolls cleanly at large Dynamic Type sizes; explicit
+  `Color.primary` / `Color.secondary` overrides default blue `Link` / `ShareLink` text tinting.
+- **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `Util.swift`, `Sheet.swift`, `ios-shared`
+  (`OtherApps`).
 
 ### 7. Anonymous Usage Analytics & Crash Reporting
 
 - `AppDelegate` configures `FirebaseCore`, `FirebaseAnalyticsWithoutAdIdSupport`, and
   `FirebaseCrashlytics` with `DEBUG` collection and ad-network registration disabled (`AGENTS.md §3`).
-- Emits 15 typed `AnalyticsEvent` cases via `FirebaseAnalyticsLogger` (canonical names/parameters in
-  `AnalyticsService.swift`), covering formatting (`format_contacts`, `AnalyticsEventSelectItem` /
-  `select_item` for saved format), format selection, country-code addition/default/override,
-  duplicate merging (`merge_duplicates`) and previewing (`view_duplicate_preview`),
-  invalid-contact detail, refresh, About/Privacy/Other Apps taps, authorization, and settings.
-- **Rationale:** Tracks feature usage and crashes without contact data or ad IDs; `DEBUG` opt-out
-  keeps dev traffic out of metrics, and typed events prevent schema drift and support unit tests.
+- `FirebaseAnalyticsLogger` emits 15 typed `AnalyticsEvent` cases (`AnalyticsService.swift`):
+  formatting (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`), format selection,
+  country-code addition/default/override, duplicate merge (`merge_duplicates`) and preview
+  (`view_duplicate_preview`), invalid-contact detail, refresh, About/Privacy/Other Apps taps,
+  authorization, and settings.
+- **Rationale:** Measures feature adoption and crashes with zero contact PII or ad IDs; typed events
+  prevent schema drift.
 - **Files:** `cleandialApp.swift`, `AnalyticsService.swift`, `Info.plist`,
-  `GoogleService-Info.plist`, `cleandialTests/cleandialTests.swift`.
+  `GoogleService-Info.plist`.
 
 ### 8. Automated Release Versioning & App Store Connect Submission
 
-- Manual `workflow_dispatch` on default branch (`AGENTS.md §2`): inputs `patch` / `minor` /
-  `major` / `resubmit`, plus optional `whats_new`, `custom_version`, `dry_run`.
+- Manual `workflow_dispatch` on default branch (`AGENTS.md §2`) accepts `patch` / `minor` / `major` /
+  `resubmit` plus optional `whats_new`, `custom_version`, and `dry_run`.
 - Validates ASC secrets (`AGENTS.md §2`), bumps `MARKETING_VERSION` for `cleandial` in
-  `cleandial.xcodeproj/project.xcproj`, commits if changed, tags `ios/vX.Y.Z`, creates GitHub
-  Release + ASC version/What's New, polls Xcode Cloud build until `VALID`, attaches, and submits.
-- `resubmit` verifies an editable/rejected matching ASC version, recreates the GitHub Release and
-  remote annotated tag to retrigger Xcode Cloud, resolves rejected submission items, and resubmits.
-- **Rationale:** Shares one pipeline across Clean Dial, Montage, and ForeCash with immutable
-  shipped-version tags, no closed-train rejections (`ITMS-90186` / `ITMS-90062`), and native Xcode
-  Cloud build numbering.
+  `cleandial.xcodeproj/project.xcproj`, commits if changed, tags `ios/vX.Y.Z`, creates GitHub Release
+  + ASC version/What's New, polls Xcode Cloud until `VALID`, attaches build, and submits. `resubmit`
+  verifies an editable/rejected ASC version, recreates the GitHub Release and remote tag to retrigger
+  Xcode Cloud, clears rejected items, and resubmits.
+- **Rationale:** Shares one immutable-tag pipeline across Clean Dial, Montage, and ForeCash, avoiding
+  closed-train errors (`ITMS-90186` / `ITMS-90062`) with native Xcode Cloud build numbers.
 - **Files:** `.github/workflows/release.yml`, `fsareshwala/ios-shared`
   (`.github/actions/ios-release/action.yml`, `.github/actions/ios-release/asc_release.py`),
   `cleandial.xcodeproj/project.xcproj`, `cleandial.xcodeproj/xcshareddata/xcodecloud/manifest.json`.
 
 ### 9. Global Country Code Detection, Heuristics & Inline Review
 
-- Selecting `Country Codes` shows a region config card (**Default Country** searchable picker
-  persisted via `CountryCodePreferences` and **Active Countries** pool sheet showing auto-detected +
-  user-pinned countries from `CountryCatalog` across all ~240 ISO territories, with swipe-left
-  removal on pinned entries) above resolved contacts (`EmptyStateRowView` "All Country Codes
-  Present" when empty).
-- `CountryCodeResolver` builds a personal candidate pool (default country + address-book `+CC` and
-  postal regions + user-pinned countries + per-contact hints), handles `00`/`011` IDD prefixes and
-  embedded calling codes missing `+`, rejects local numbers missing area codes and DTMF dial strings,
-  validates candidates strictly (`ignoreType: false`), deduplicates by resulting E.164, and scores
-  across sibling `+CC` phones, postal addresses, Unicode scripts, non-generic email ccTLDs,
-  `libphonenumber` national digit-grouping templates, number-type/label alignment, and address-book
-  prefix/org/surname affinity.
-- **Confidence tiers:**
-  - **Needs Review (unchecked by default):** Overlapping multi-country matches with `< 25`-point
-    score margin (e.g., bare `9727072587` valid in both US and India with no contact metadata) render
-    in `NeedsReviewCountryCodeRowView` with inline 1-tap candidate pills (`🇺🇸 +1`, `🇮🇳 +91`,
-    `Other…`).
-  - **Ready to Add (checked by default):** Unique or high-margin matches render in
-    `ReadyCountryCodeRowView` with **Select All** / **Deselect All**, human-readable reason tags, and
-    a tappable country pill (`🇮🇳 +91 ▾`) for manual override (`CountryPickerSheet`).
-- Floating teal CTA (`"Add Country Code to N Numbers"`) saves checked updates via
-  `ContactStoreService.savePhoneNumberUpdates(_:)` using `.e164` when selected (and no extension is
-  present) or `.international` otherwise (never stripping the newly added `+CC`), and logs
-  `.addCountryCodes`.
-- **Rationale:** Testing only the user's on-device candidate pool avoids 240-country false
-  collisions while working globally (`US`, `IN`, `SG`, `AU`, `BR`, `CN`, `KR`, `RO`, etc.); keeping
-  genuinely ambiguous overlaps unchecked with 1-tap candidate pills prevents silent country-code
-  corruption.
+- `Country Codes` renders a region config card (**Default Country** picker persisted in
+  `CountryCodePreferences` and **Active Countries** sheet listing auto-detected + user-pinned
+  `CountryCatalog` regions across ~240 ISO territories with swipe-left unpinning) above resolved rows
+  (or "All Country Codes Present" `EmptyStateRowView`).
+- `CountryCodeResolver` forms a personal candidate pool (default + address-book `+CC`/postal +
+  user-pinned + contact-hint regions), preserves extensions (`ext.`, `x`, `;ext=`), handles `00` and
+  grouped/ungrouped `011` IDD prefixes plus bare embedded calling codes, rejects local numbers
+  missing area codes before foreign-pool matching and rejects DTMF/non-decimal symbols, validates
+  territory ownership strictly (`ignoreType: false`, `matchedRegion == region`), deduplicates by
+  E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts, non-generic email ccTLDs
+  (including `.uk` → `GB`), `libphonenumber` national grouping templates, type/label alignment, and
+  prefix/org/surname affinity:
+  - **Needs Review (unchecked):** Multi-country overlaps with `< 25`-point margin (e.g., bare
+    `9727072587` valid in `US` and `IN` without metadata) use `NeedsReviewCountryCodeRowView` with
+    1-tap candidate pills (`🇺🇸 +1`, `🇮🇳 +91`, `Other…`; cannot be checked without picking a
+    country).
+  - **Ready to Add (checked):** Unique or `>= 25`-margin matches use `ReadyCountryCodeRowView` with
+    **Select All** / **Deselect All**, reason tags, and tappable override pill (`🇮🇳 +91 ▾` →
+    `CountryPickerSheet`, validating target `callingCode`).
+- Teal CTA (`"Add Country Code to N Numbers"`) saves via
+  `ContactStoreService.savePhoneNumberUpdates(_:)` in `.e164` (when selected and extension-free) or
+  `.international` (never stripping `+CC`), logging `.addCountryCodes`.
+- **Rationale:** Scoping candidates to the user's country pool prevents 240-country false collisions
+  globally (`US`, `IN`, `SG`, `AU`, `BR`, `CN`, `KR`, `RO`, etc.) while keeping true ambiguities
+  unchecked until confirmed.
 - **Files:** `CountryCatalog.swift`, `CountryCodeInference.swift`, `CountryCodesSectionView.swift`,
   `CountryPickerSheet.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
-  `ContactStoreService.swift`, `cleandialTests/cleandialTests.swift`.
+  `ContactStoreService.swift`.
 
 ### 10. Duplicate Contact Detection, Preview & Non-Destructive Merging
 
-- Selecting `Duplicates` displays detected multi-card clusters (`EmptyStateRowView` "No Duplicate
-  Contacts" when empty) built by `DuplicateDetector` using `O(n)` inverted-index hash buckets
-  (canonical E.164 / resolved country-code phone keys, case-folded emails, diacritic-folded full
-  names, and org-only names) and Union-Find connected components across all unique `CNContact`
-  records (deduplicated by `identifier`, including 0-phone cards, while respecting iOS unified
-  contacts via `CNContactFetchRequest.unifyResults = true`).
-- **Confidence tiers:**
-  - **Ready to Merge (checked by default):** Exact duplicate cards, or cards sharing a canonical
-    phone number or email address with identical, compatible (single-name subset, 1-letter initial,
-    or missing middle name), or one-side-blank names, with **Select All** / **Deselect All**.
-  - **Needs Review (unchecked by default):** Exact same full name (or org-only name) with **no**
-    shared phone or email (surfacing phone-only + email-only cards for the same person without
-    auto-merging common-name collisions), or shared phone/email with **distinct conflicting given
-    names** (preventing spouses or family members sharing a landline from being auto-merged).
-- `DuplicateGroupRowView` renders an overlapping monogram avatar stack, card-count badge, reason
-  pill, combined summary, and a **Preview** capsule opening `DuplicateGroupDetailSheet` (logs
-  `.viewDuplicatePreview`), which shows the synthesized merged contact with `+ Added` badges above
-  each source card (`Kept as Primary` vs `Merged & Removed`) and a single-group merge CTA.
-- Floating purple CTA (`"Merge N Duplicate Groups"`) presents a `.confirmationDialog` before calling
-  `ContactStoreService.mergeDuplicateGroups(_:)` (logs `.mergeDuplicates(groupCount:)`):
-  `ContactMerger` updates the richest primary survivor `CNContact` in-place (preserving unentitled
-  notes and survivor `CNLabeledValue` identifiers, collapsing duplicate phones while upgrading to
-  explicit `+`, combining distinct emails/URLs/social profiles/IMs/relations/dates, enriching
-  matching street+city postal addresses with missing subfields, filling empty scalar/work/phonetic
-  fields and birthdays, and lazy-fetching full-resolution `CNContactImageDataKey` only when an
-  absorbed card donates a photo), deletes absorbed cards atomically in one `CNSaveRequest` per group,
-  and preserves same-container `CNGroup` memberships best-effort.
-- **Rationale:** Hash-bucketed Union-Find clustering keeps large address books fast while handling
-  3+ card transitive duplicates cleanly; confidence tiers protect shared family landlines and common
-  names from accidental merges; updating the primary survivor in-place inside a per-group
-  `CNSaveRequest` guarantees lossless, atomic merges without requesting Apple's restricted notes
-  entitlement.
+- `Duplicates` lists multi-card clusters (or "No Duplicate Contacts" `EmptyStateRowView`) detected by
+  `DuplicateDetector` via `O(n)` hash buckets and two-phase Union-Find components across unique
+  `CNContact.identifier`s (including 0-phone cards; respects iOS-linked cards via
+  `CNContactFetchRequest.unifyResults = true`, never matching explicit distinct `+CC`s via national
+  digits or letting name-only edges pollute `.high` clusters):
+  - **Ready to Merge (checked):** Non-empty phone/email exact duplicates, or shared canonical
+    phone+extension/email with identical, compatible (subset, 1-letter initial, missing middle name),
+    or one-side-blank person names and no suffix (`Jr.`/`Sr.`) or birthday conflict, with **Select
+    All** / **Deselect All**.
+  - **Needs Review (unchecked):** Exact same full/org name with **no** shared phone or email
+    (including 0-phone/0-email pairs and phone-only + email-only splits), main-line vs. extension
+    pairs, organization-only + person pairs, or shared phone/email with conflicting names, suffixes,
+    or birthdays.
+- `DuplicateGroupRowView` shows overlapping monogram avatars, card-count badge, reason pill, summary,
+  and a **Preview** capsule opening `DuplicateGroupDetailSheet` dynamically bound by `group.id` (logs
+  `.viewDuplicatePreview`; shows merged result with `+ Added` badges above `Kept as Primary` /
+  `Merged & Removed` source cards and single-group merge CTA).
+- Purple CTA (`"Merge N Duplicate Groups"`) presents `.confirmationDialog` then runs
+  `ContactStoreService.mergeDuplicateGroups(_:)` (logs `.mergeDuplicates(groupCount:)` for succeeded
+  groups): `ContactMerger` updates the richest survivor `CNContact` in-place (preserving unentitled
+  notes and survivor `CNLabeledValue` IDs via `settingLabel`/`settingValue`, keeping distinct phone
+  extensions and vanity/SIP strings while collapsing duplicate phones to explicit `+`, upgrading
+  1-letter initial names and yearless birthdays, normalizing `.organization` → `.person` when person
+  names are present, combining distinct emails/URLs/social/IM/relations/dates, enriching compatible
+  postal addresses without colliding cross-state/country entries, and lazy-fetching donor + survivor
+  `CNContactImageDataKey` per `AGENTS.md §3`), deletes absorbed cards in one `CNSaveRequest` per
+  group, and preserves same-container `CNGroup` memberships best-effort.
+- **Rationale:** Hash-bucketed Union-Find handles 3+ card transitive clusters in linear average time;
+  review tiers protect shared family landlines and common names; in-place survivor `CNSaveRequest`s
+  keep merges atomic and lossless without Apple's restricted notes entitlement.
 - **Files:** `DuplicateContactsEngine.swift`, `DuplicatesSectionView.swift`,
   `ContactStoreService.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
   `CleanupCategory.swift`, `AddressBookHealth.swift`, `DashboardHeaderView.swift`,
-  `AnalyticsService.swift`, `cleandialTests/cleandialTests.swift`.
+  `AnalyticsService.swift`.
