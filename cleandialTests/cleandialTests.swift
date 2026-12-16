@@ -501,6 +501,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
@@ -512,7 +513,9 @@ struct ContactListViewModelTests {
     #expect(store.fetchCallCount == 1)
   }
 
-  @Test func getContactsFetchesWhenLimited() async {
+  @Test
+  @available(iOS 18.0, *)
+  func getContactsFetchesWhenLimited() async {
     let store = MockContactStore()
     store.status = .limited
     store.contactsToStream = [makeContact(givenName: "Alice", phoneNumber: "+14155550100")]
@@ -520,6 +523,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
@@ -538,6 +542,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
@@ -557,6 +562,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
@@ -577,6 +583,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
@@ -596,6 +603,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
@@ -625,6 +633,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       batchSize: 5,
       loadOnInit: false
     )
@@ -650,6 +659,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
@@ -664,6 +674,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: MockContactStore(),
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
     viewModel.validContacts = [makeContact(phoneNumber: "+1 415-555-0100")]
@@ -701,6 +712,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: analytics,
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
     viewModel.selectedFormatType = .international
@@ -726,6 +738,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: analytics,
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
     viewModel.selectedFormatType = .international
@@ -745,6 +758,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: analytics,
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
     viewModel.selectedFormatType = .international
@@ -774,6 +788,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: store,
       analytics: analytics,
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
     viewModel.selectedFormatType = format
@@ -789,6 +804,7 @@ struct ContactListViewModelTests {
     let viewModel = ContactListViewModel(
       contactStore: MockContactStore(),
       analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
     let first = makeContact(givenName: "Alice", phoneNumber: "+14155550100")
