@@ -1135,6 +1135,11 @@ struct CountryCodeInferenceTests {
     #expect(CountryCatalog.resolveRegionCode(fromCountryName: "USA") == "US")
     #expect(CountryCatalog.resolveRegionCode(fromCountryName: "South Korea") == "KR")
     #expect(CountryCatalog.resolveRegionCode(fromCountryName: "România") == "RO")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "Turkey") == "TR")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "Czech Republic") == "CZ")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "Macau") == "MO")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "Myanmar") == "MM")
+    #expect(CountryCatalog.resolveRegionCode(fromCountryName: "Trinidad and Tobago") == "TT")
   }
 
   @Test func preferencesPersistDefaultAndPinnedRegionsInIsolatedDefaults() {
@@ -1376,16 +1381,67 @@ struct CountryCodeInferenceTests {
     )
     #expect(embedded91.selectedCandidate.e164 == "+919727072587")
 
-    // 7-digit US local number missing area code & DTMF conference string are safely rejected (nil -> Invalid)
+    // 7-digit US local number missing area code & DTMF conference string are safely rejected (nil -> Invalid),
+    // EVEN when Germany (+49, which allows 7-digit national landlines) is in the active pool!
     #expect(
       CountryCodeResolver.resolve(
         for: makeContact(phoneNumber: "522-8243"),
-        defaultRegionCode: "US"
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["DE"]
       ) == nil
     )
     #expect(
       CountryCodeResolver.resolve(
         for: makeContact(phoneNumber: "(800) 555-0199,1234#"),
+        defaultRegionCode: "US"
+      ) == nil
+    )
+
+    // UK Sheffield "0114 312 3456" is not misread as NANP "011" -> Austria +43; and manual override
+    // on "00 91 97270 72587" to GB never produces a chimeric GB +91 candidate.
+    let sheffield = CountryCodeResolver.resolve(
+      for: makeContact(phoneNumber: "0114 312 3456"),
+      defaultRegionCode: "US"
+    )
+    #expect(sheffield?.selectedCandidate.regionCode != "AT")
+
+    let overrideGB = try! #require(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: makeContact(phoneNumber: "00 91 97270 72587"),
+        regionCode: "GB"
+      )
+    )
+    #expect(overrideGB.regionCode == "GB")
+    #expect(overrideGB.callingCode == 44)
+
+    // Extensions (including x123, ;ext=123, and 00 IDD with ext) and .co.uk emails are preserved/detected.
+    let iddExt = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "00 44 20 7946 0958 ext. 123"),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(iddExt.selectedCandidate.parsedPhoneNumber.numberExtension == "123")
+
+    let rfcExt = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "925-699-7548;ext=42"),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(rfcExt.selectedCandidate.parsedPhoneNumber.numberExtension == "42")
+
+    let ukEmailCard = makeCNContact(
+      givenName: "Oliver",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "07700900123")],
+      emails: ["oliver@agency.co.uk"]
+    )
+    #expect(AddressBookCountryProfile.extractEmailRegions(from: ukEmailCard) == ["GB"])
+
+    // Non-decimal enclosed digits ("②") are rejected rather than injected into phone digits.
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "49 30 123456 ②"),
         defaultRegionCode: "US"
       ) == nil
     )

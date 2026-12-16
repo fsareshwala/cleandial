@@ -197,7 +197,10 @@ struct AddressBookCountryProfile: Sendable {
       }
 
       let tld = String(domain[domain.index(after: dotIndex)...]).uppercased()
-      if tld.count == 2 && !genericCCs.contains(tld) && CountryCatalog.option(for: tld) != nil {
+      if tld == "UK" {
+        regions.insert("GB")
+      } else if tld.count == 2 && !genericCCs.contains(tld) && CountryCatalog.option(for: tld) != nil
+      {
         regions.insert(tld)
       }
     }
@@ -434,27 +437,59 @@ enum CountryCodeResolver {
   /// Minimum score lead required over a competing active-pool E.164 interpretation to auto-check.
   private static let highConfidenceMargin = 25
 
-  /// Invisible Unicode bidi/directional formatting scalars often inserted by iOS Contacts/WhatsApp.
+  /// Invisible Unicode bidi/directional and zero-width scalars often inserted by iOS Contacts/WhatsApp.
   private static let directionalFormatScalars: Set<UInt32> = [
-    0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+    0x200B, 0x200C, 0x200D, 0x200E, 0x200F,
+    0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
     0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF,
   ]
 
   static func sanitizeRawPhoneString(_ raw: String) -> String {
     var output = ""
     for scalar in raw.unicodeScalars {
-      if directionalFormatScalars.contains(scalar.value) {
+      let v = scalar.value
+      if directionalFormatScalars.contains(v) {
         continue
       }
 
-      if scalar.value == 0xFF0B {
+      if v == 0xFF0B {
         output.append("+")
+      } else if v >= 0xFF10 && v <= 0xFF19,
+        let asciiDigit = UnicodeScalar(48 + (v - 0xFF10))
+      {
+        output.unicodeScalars.append(asciiDigit)
+      } else if v == 0x00A0 || v == 0x202F {
+        output.append(" ")
       } else {
         output.unicodeScalars.append(scalar)
       }
     }
 
     return output.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// Rewrites compact or RFC 3966 extensions (e.g., `";ext=123"`, `"x123"`, `"ext: 123"`) into
+  /// `" ext. <digits>"` so `PhoneNumberKit` reliably populates `numberExtension`.
+  static func normalizeExtensionForParsing(_ sanitized: String) -> String {
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    if let ext = split.extensionDigits, !ext.isEmpty {
+      return "\(split.body) ext. \(ext)"
+    }
+
+    return sanitized
+  }
+
+  static func hasUnsupportedPhoneCharacters(in rawOrSanitized: String) -> Bool {
+    let sanitized = sanitizeRawPhoneString(rawOrSanitized)
+    if containsUnsupportedDialControlCharacters(sanitized) {
+      return true
+    }
+
+    if containsDisallowedLetters(sanitized) {
+      return true
+    }
+
+    return false
   }
 
   static func hasExplicitPlusPrefix(_ raw: String) -> Bool {
@@ -478,20 +513,27 @@ enum CountryCodeResolver {
       return nil
     }
 
-    // Never auto-rewrite DTMF conference pause/wait strings ("," or ";") or service shortcodes ("*", "#").
-    if containsUnsupportedDialControlCharacters(sanitized) {
+    // Never auto-rewrite DTMF conference pause/wait strings ("," or ";"), service shortcodes ("*", "#"),
+    // arbitrary alphabetic annotations, or non-decimal symbols ("①", "²").
+    if hasUnsupportedPhoneCharacters(in: sanitized) {
       return nil
     }
 
-    let rawDigits = extractASCIIPhoneDigits(from: sanitized)
+    let splitInput = splitPhoneBodyAndExtension(from: sanitized)
+    let extensionSuffix: String
+    if let ext = splitInput.extensionDigits, !ext.isEmpty {
+      extensionSuffix = " ext. \(ext)"
+    } else {
+      extensionSuffix = ""
+    }
+
+    let parseReadyInput = splitInput.body + extensionSuffix
+    let rawDigits = extractASCIIPhoneDigits(from: splitInput.body)
     guard rawDigits.count >= 5 && rawDigits.count <= 16 else {
       return nil
     }
 
-    // Reject strings containing arbitrary alphabetic words outside a trailing extension ("ext", "x").
-    if containsDisallowedLetters(sanitized) {
-      return nil
-    }
+    let rawGroups = extractDigitGroupLengths(from: splitInput.body)
 
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let contactID = contact.deviceContact.identifier
@@ -519,7 +561,7 @@ enum CountryCodeResolver {
 
     // Step 0A: Explicit ITU "00" international exit prefix (e.g., "00 91 97270 72587").
     if rawDigits.hasPrefix("00") && rawDigits.count >= 9 {
-      let plusNormalized = "+" + String(rawDigits.dropFirst(2))
+      let plusNormalized = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
       if let candidate = makeDirectPlusCandidate(
         plusString: plusNormalized,
         reason: "International 00 prefix",
@@ -533,10 +575,23 @@ enum CountryCodeResolver {
       }
     }
 
+    // Guard against <= 7-digit local numbers missing an area code (e.g., US "522-8243") BEFORE
+    // testing active-pool foreign countries that allow 7-digit national landlines (e.g., DE +49).
+    let isLocalMissingAreaCode = isLocalOnlyLengthMissingAreaCode(
+      digitCount: rawDigits.count,
+      hasLeadingZero: rawDigits.hasPrefix("0"),
+      defaultRegionCode: normalizedDefault,
+      contactHints: contactHints,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    if isLocalMissingAreaCode && rawDigits.count <= 7 {
+      return nil
+    }
+
     // Step 1: Strict validation (`ignoreType: false`) across the Personal Candidate Pool.
-    let poolCandidates = evaluateRegions(
+    var poolCandidates = evaluateRegions(
       candidateRegions,
-      sanitizedRaw: sanitized,
+      sanitizedRaw: parseReadyInput,
       rawDigits: rawDigits,
       contact: contact,
       defaultRegionCode: normalizedDefault,
@@ -549,55 +604,22 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility
     )
 
+    if isLocalMissingAreaCode {
+      // For 8-digit local-only countries (AU/BR), only allow strict mobile pool matches under Needs Review.
+      poolCandidates = poolCandidates.filter { $0.parsedPhoneNumber.type == .mobile }
+      if poolCandidates.isEmpty {
+        return nil
+      }
+
+      return buildResolution(from: poolCandidates, forceNeedsReview: true)
+    }
+
     if !poolCandidates.isEmpty {
       return buildResolution(from: poolCandidates, forceNeedsReview: false)
     }
 
-    // Step 1B: NANP "011" international exit prefix when no national interpretation matched.
-    if rawDigits.hasPrefix("011") && rawDigits.count >= 10
-      && (normalizedDefault == "US" || normalizedDefault == "CA")
-    {
-      let plusNormalized = "+" + String(rawDigits.dropFirst(3))
-      if let candidate = makeDirectPlusCandidate(
-        plusString: plusNormalized,
-        reason: "International 011 prefix",
-        phoneNumberUtility: phoneNumberUtility
-      ) {
-        return CountryCodeResolution(
-          selectedCandidate: candidate,
-          candidates: [candidate],
-          confidence: .high
-        )
-      }
-    }
-
-    // Step 1C: Embedded calling code without '+' for an out-of-pool country (e.g., "919727072587").
-    if !rawDigits.hasPrefix("0") && rawDigits.count >= 10 {
-      if let embeddedCandidate = detectOutOfPoolEmbeddedCountryCode(
-        rawDigits: rawDigits,
-        phoneNumberUtility: phoneNumberUtility
-      ) {
-        return CountryCodeResolution(
-          selectedCandidate: embeddedCandidate,
-          candidates: [embeddedCandidate],
-          confidence: .needsReview
-        )
-      }
-    }
-
-    // Step 2: Guard against local numbers missing an area code (e.g., 7-digit US "522-8243").
-    if isLocalOnlyLengthMissingAreaCode(
-      digitCount: rawDigits.count,
-      hasLeadingZero: rawDigits.hasPrefix("0"),
-      defaultRegionCode: normalizedDefault,
-      contactHints: contactHints,
-      phoneNumberUtility: phoneNumberUtility
-    ) {
-      return nil
-    }
-
-    // Step 3: Strict out-of-pool mobile fallback ONLY for numbers with strong structural cues
-    // (leading '0' trunk + >= 9 digits, or >= 10 digits) — always marked Needs Review.
+    // Compute Step 3 out-of-pool mobile candidates so Steps 1B and 1C never suppress competing
+    // valid domestic mobile numbers (e.g., Egypt "011 ..." or China "130 ...").
     let allowsGlobalFallback: Bool
     if rawDigits.hasPrefix("0") && rawDigits.count >= 9 {
       allowsGlobalFallback = true
@@ -607,25 +629,69 @@ enum CountryCodeResolver {
       allowsGlobalFallback = false
     }
 
-    guard allowsGlobalFallback else {
+    var outOfPoolCandidates: [CountryCodeCandidate] = []
+    if allowsGlobalFallback {
+      let fallbackRegions = CountryCatalog.allOptions.map(\.regionCode).filter {
+        !candidateRegions.contains($0)
+      }
+      outOfPoolCandidates = evaluateOutOfPoolMobileRegions(
+        fallbackRegions,
+        sanitizedRaw: parseReadyInput,
+        rawDigits: rawDigits,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    }
+
+    // Step 1B: NANP "011" international exit prefix (only when "011" is ungrouped or its own 3-digit
+    // leading group, never when part of a 4-digit UK area code like "0114 312 3456").
+    let allows011PrefixGroup = (rawGroups.count == 1 || rawGroups.first == 3)
+    if rawDigits.hasPrefix("011") && rawDigits.count >= 10 && allows011PrefixGroup
+      && (normalizedDefault == "US" || normalizedDefault == "CA")
+    {
+      let plusNormalized = "+" + String(rawDigits.dropFirst(3)) + extensionSuffix
+      if let iddCandidate = makeDirectPlusCandidate(
+        plusString: plusNormalized,
+        reason: "International 011 prefix",
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        let ccDigitCount = String(iddCandidate.callingCode).count
+        let hasExplicitIDDGrouping =
+          rawGroups.count >= 3 && rawGroups[0] == 3 && rawGroups[1] == ccDigitCount
+        if outOfPoolCandidates.isEmpty || hasExplicitIDDGrouping {
+          return CountryCodeResolution(
+            selectedCandidate: iddCandidate,
+            candidates: [iddCandidate],
+            confidence: .high
+          )
+        }
+
+        let combined = deduplicateCandidatesPreservingOrder(
+          [iddCandidate] + Array(outOfPoolCandidates.prefix(3))
+        )
+        return buildResolution(from: combined, forceNeedsReview: true)
+      }
+    }
+
+    // Step 1C: Embedded calling code without '+' for an out-of-pool country (e.g., "919727072587"),
+    // merged with out-of-pool mobile matches so competing interpretations remain selectable.
+    var combinedFallbackCandidates: [CountryCodeCandidate] = []
+    if !rawDigits.hasPrefix("0") && rawDigits.count >= 10 {
+      if let embeddedCandidate = detectOutOfPoolEmbeddedCountryCode(
+        rawDigits: rawDigits,
+        extensionSuffix: extensionSuffix,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        combinedFallbackCandidates.append(embeddedCandidate)
+      }
+    }
+
+    combinedFallbackCandidates.append(contentsOf: outOfPoolCandidates)
+    let deduplicatedFallback = deduplicateCandidatesPreservingOrder(combinedFallbackCandidates)
+    if deduplicatedFallback.isEmpty {
       return nil
     }
 
-    let fallbackRegions = CountryCatalog.allOptions.map(\.regionCode).filter {
-      !candidateRegions.contains($0)
-    }
-    let outOfPoolCandidates = evaluateOutOfPoolMobileRegions(
-      fallbackRegions,
-      sanitizedRaw: sanitized,
-      rawDigits: rawDigits,
-      phoneNumberUtility: phoneNumberUtility
-    )
-
-    if outOfPoolCandidates.isEmpty {
-      return nil
-    }
-
-    return buildResolution(from: Array(outOfPoolCandidates.prefix(4)), forceNeedsReview: true)
+    return buildResolution(from: Array(deduplicatedFallback.prefix(4)), forceNeedsReview: true)
   }
 
   /// Creates a manual override candidate when the user picks a specific country in the UI.
@@ -640,14 +706,25 @@ enum CountryCodeResolver {
     }
 
     let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    let extensionSuffix: String
+    if let ext = split.extensionDigits, !ext.isEmpty {
+      extensionSuffix = " ext. \(ext)"
+    } else {
+      extensionSuffix = ""
+    }
+
+    let parseInput = split.body + extensionSuffix
     if let strictParsed = try? phoneNumberUtility.parse(
-      sanitized,
+      parseInput,
       withRegion: upper,
       ignoreType: false
-    ) {
+    ),
+      strictParsed.countryCode == option.callingCode
+    {
       return CountryCodeCandidate(
         regionCode: upper,
-        callingCode: strictParsed.countryCode,
+        callingCode: option.callingCode,
         parsedPhoneNumber: strictParsed,
         e164: phoneNumberUtility.format(strictParsed, toType: .e164),
         internationalPreview: phoneNumberUtility.format(strictParsed, toType: .international),
@@ -657,13 +734,15 @@ enum CountryCodeResolver {
     }
 
     if let lenientParsed = try? phoneNumberUtility.parse(
-      sanitized,
+      parseInput,
       withRegion: upper,
       ignoreType: true
-    ) {
+    ),
+      lenientParsed.countryCode == option.callingCode
+    {
       return CountryCodeCandidate(
         regionCode: upper,
-        callingCode: lenientParsed.countryCode,
+        callingCode: option.callingCode,
         parsedPhoneNumber: lenientParsed,
         e164: phoneNumberUtility.format(lenientParsed, toType: .e164),
         internationalPreview: phoneNumberUtility.format(lenientParsed, toType: .international),
@@ -672,25 +751,70 @@ enum CountryCodeResolver {
       )
     }
 
-    let rawDigits = extractASCIIPhoneDigits(from: sanitized)
-    let strippedDigits: String
-    if rawDigits.hasPrefix("0") && rawDigits.count > 1 {
-      strippedDigits = String(rawDigits.dropFirst())
-    } else {
-      strippedDigits = rawDigits
+    let rawDigits = extractASCIIPhoneDigits(from: split.body)
+    var candidateDigitVariants: [String] = []
+    if rawDigits.hasPrefix("00") && rawDigits.count > 4 {
+      let without00 = String(rawDigits.dropFirst(2))
+      if let existingIntl = try? phoneNumberUtility.parse(
+        "+" + without00,
+        withRegion: upper,
+        ignoreType: true
+      ) {
+        let subscriber = existingIntl.adjustedNationalNumber()
+        if !subscriber.isEmpty {
+          candidateDigitVariants.append(subscriber)
+        }
+      }
+
+      candidateDigitVariants.append(without00)
+    } else if rawDigits.hasPrefix("011") && rawDigits.count > 5 {
+      let without011 = String(rawDigits.dropFirst(3))
+      if let existingIntl = try? phoneNumberUtility.parse(
+        "+" + without011,
+        withRegion: upper,
+        ignoreType: true
+      ) {
+        let subscriber = existingIntl.adjustedNationalNumber()
+        if !subscriber.isEmpty {
+          candidateDigitVariants.append(subscriber)
+        }
+      }
+
+      candidateDigitVariants.append(without011)
+    } else if rawDigits.hasPrefix("0") && rawDigits.count > 1 {
+      if option.callingCode == 39 {
+        // Italian landline E.164 numbers retain their leading '0'.
+        candidateDigitVariants.append(rawDigits)
+      }
+
+      candidateDigitVariants.append(String(rawDigits.dropFirst()))
     }
 
-    let explicitPlus = "+\(option.callingCode)\(strippedDigits)"
-    if let fallbackParsed = try? phoneNumberUtility.parse(explicitPlus, ignoreType: true) {
-      return CountryCodeCandidate(
-        regionCode: upper,
-        callingCode: option.callingCode,
-        parsedPhoneNumber: fallbackParsed,
-        e164: phoneNumberUtility.format(fallbackParsed, toType: .e164),
-        internationalPreview: phoneNumberUtility.format(fallbackParsed, toType: .international),
-        score: 100,
-        reason: "Selected \(option.localizedName)"
-      )
+    candidateDigitVariants.append(rawDigits)
+
+    for variant in candidateDigitVariants {
+      guard !variant.isEmpty else {
+        continue
+      }
+
+      let explicitPlus = "+\(option.callingCode)\(variant)\(extensionSuffix)"
+      if let fallbackParsed = try? phoneNumberUtility.parse(
+        explicitPlus,
+        withRegion: upper,
+        ignoreType: true
+      ),
+        fallbackParsed.countryCode == option.callingCode
+      {
+        return CountryCodeCandidate(
+          regionCode: upper,
+          callingCode: option.callingCode,
+          parsedPhoneNumber: fallbackParsed,
+          e164: phoneNumberUtility.format(fallbackParsed, toType: .e164),
+          internationalPreview: phoneNumberUtility.format(fallbackParsed, toType: .international),
+          score: 100,
+          reason: "Selected \(option.localizedName)"
+        )
+      }
     }
 
     return nil
@@ -735,8 +859,17 @@ enum CountryCodeResolver {
         continue
       }
 
-      // Ensure PhoneNumberKit kept this region's calling code rather than extracting an accidental CC.
+      // Ensure PhoneNumberKit kept this exact territory rather than crossing into an out-of-pool
+      // shared-calling-code territory (e.g. NANP +1-664 MS / +1-939 PR or +7 KZ).
       guard parsed.countryCode == option.callingCode else {
+        continue
+      }
+
+      let matchedRegion = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      guard matchedRegion == region else {
         continue
       }
 
@@ -944,12 +1077,34 @@ enum CountryCodeResolver {
 
   // MARK: - Out-of-Pool & Special-Case Helpers
 
+  private static func deduplicateCandidatesPreservingOrder(
+    _ candidates: [CountryCodeCandidate]
+  ) -> [CountryCodeCandidate] {
+    var seenE164: Set<String> = []
+    var result: [CountryCodeCandidate] = []
+    for candidate in candidates {
+      if !seenE164.contains(candidate.e164) {
+        seenE164.insert(candidate.e164)
+        result.append(candidate)
+      }
+    }
+
+    return result
+  }
+
   private static func makeDirectPlusCandidate(
     plusString: String,
     reason: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> CountryCodeCandidate? {
-    guard let parsed = try? phoneNumberUtility.parse(plusString, ignoreType: false) else {
+    let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+    guard
+      let parsed = try? phoneNumberUtility.parse(
+        plusString,
+        withRegion: safeRegion,
+        ignoreType: false
+      )
+    else {
       return nil
     }
 
@@ -975,10 +1130,18 @@ enum CountryCodeResolver {
 
   private static func detectOutOfPoolEmbeddedCountryCode(
     rawDigits: String,
+    extensionSuffix: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> CountryCodeCandidate? {
-    let plusString = "+" + rawDigits
-    guard let parsed = try? phoneNumberUtility.parse(plusString, ignoreType: false) else {
+    let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+    let plusString = "+" + rawDigits + extensionSuffix
+    guard
+      let parsed = try? phoneNumberUtility.parse(
+        plusString,
+        withRegion: safeRegion,
+        ignoreType: false
+      )
+    else {
       return nil
     }
 
@@ -1063,6 +1226,14 @@ enum CountryCodeResolver {
       }
 
       guard parsed.countryCode == option.callingCode else {
+        continue
+      }
+
+      let matchedRegion = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      guard matchedRegion == region else {
         continue
       }
 
@@ -1226,16 +1397,55 @@ enum CountryCodeResolver {
     return false
   }
 
+  private static let trailingExtensionRegex: NSRegularExpression? = try? NSRegularExpression(
+    pattern:
+      #"(?i)(?:;ext=\s*|\s+(?:extension|ext\.?|x\.?)\s*:?\s*|[0-9\)]\s*(?:ext\.?|x)\s*:?\s*)([0-9]{1,10})\)?\s*$"#
+  )
+
+  /// Splits a sanitized phone string into its base dialable body and optional numeric extension.
+  static func splitPhoneBodyAndExtension(
+    from text: String
+  ) -> (body: String, extensionDigits: String?) {
+    guard let regex = trailingExtensionRegex else {
+      return (text, nil)
+    }
+
+    let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+    guard let match = regex.firstMatch(in: text, options: [], range: nsRange),
+      let fullRange = Range(match.range(at: 0), in: text),
+      let extRange = Range(match.range(at: 1), in: text)
+    else {
+      return (text, nil)
+    }
+
+    let matchPrefix = text[fullRange].first
+    let cutIndex: String.Index
+    if let matchPrefix, matchPrefix.isNumber || matchPrefix == ")" {
+      cutIndex = text.index(after: fullRange.lowerBound)
+    } else {
+      cutIndex = fullRange.lowerBound
+    }
+
+    let body = String(text[..<cutIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+    let extDigits = String(text[extRange])
+    if body.isEmpty {
+      return (text, nil)
+    }
+
+    return (body, extDigits)
+  }
+
   private static func extractDigitGroupLengths(from text: String) -> [Int] {
-    let strippedExtn = stripTrailingExtensionText(from: text)
+    let strippedExtn = splitPhoneBodyAndExtension(from: text).body
     var groups: [Int] = []
     var currentCount = 0
 
     for scalar in strippedExtn.unicodeScalars {
       if scalar.value >= 48 && scalar.value <= 57 {
         currentCount += 1
-      } else if let digit = scalar.properties.numericValue,
-        digit >= 0 && digit <= 9 && floor(digit) == digit
+      } else if scalar.properties.numericType == .decimal,
+        let digit = scalar.properties.numericValue,
+        digit >= 0 && digit <= 9
       {
         currentCount += 1
       } else {
@@ -1254,13 +1464,14 @@ enum CountryCodeResolver {
   }
 
   private static func extractASCIIPhoneDigits(from text: String) -> String {
-    let strippedExtn = stripTrailingExtensionText(from: text)
+    let strippedExtn = splitPhoneBodyAndExtension(from: text).body
     var digits = ""
     for scalar in strippedExtn.unicodeScalars {
       if scalar.value >= 48 && scalar.value <= 57 {
         digits.unicodeScalars.append(scalar)
-      } else if let num = scalar.properties.numericValue,
-        num >= 0 && num <= 9 && floor(num) == num
+      } else if scalar.properties.numericType == .decimal,
+        let num = scalar.properties.numericValue,
+        num >= 0 && num <= 9
       {
         digits.append(String(Int(num)))
       }
@@ -1269,19 +1480,9 @@ enum CountryCodeResolver {
     return digits
   }
 
-  private static func stripTrailingExtensionText(from text: String) -> String {
-    let lower = text.lowercased()
-    for marker in [" ext.", " ext ", " extension ", " x", ";ext="] {
-      if let range = lower.range(of: marker) {
-        return String(text[..<range.lowerBound])
-      }
-    }
-
-    return text
-  }
-
   private static func containsUnsupportedDialControlCharacters(_ text: String) -> Bool {
-    for ch in text {
+    let withoutExtn = splitPhoneBodyAndExtension(from: text).body
+    for ch in withoutExtn {
       if ch == "," || ch == ";" || ch == "*" || ch == "#" {
         return true
       }
@@ -1291,9 +1492,13 @@ enum CountryCodeResolver {
   }
 
   private static func containsDisallowedLetters(_ text: String) -> Bool {
-    let withoutExtn = stripTrailingExtensionText(from: text)
+    let withoutExtn = splitPhoneBodyAndExtension(from: text).body
     for scalar in withoutExtn.unicodeScalars {
       if CharacterSet.letters.contains(scalar) {
+        return true
+      }
+
+      if scalar.properties.numericValue != nil && scalar.properties.numericType != .decimal {
         return true
       }
     }

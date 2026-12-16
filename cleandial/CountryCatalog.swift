@@ -158,22 +158,44 @@ enum CountryCatalog {
 
   private static func buildCountryNameLookup() -> [String: String] {
     var lookup: [String: String] = [
-      "usa": "US",
-      "unitedstatesofamerica": "US",
-      "uk": "GB",
-      "greatbritain": "GB",
-      "england": "GB",
-      "scotland": "GB",
-      "wales": "GB",
-      "uae": "AE",
-      "rok": "KR",
-      "republicofkorea": "KR",
-      "southkorea": "KR",
-      "prc": "CN",
-      "peoplesrepublicofchina": "CN",
+      "antiguaandbarbuda": "AG",
+      "bosniaandherzegovina": "BA",
       "brasil": "BR",
+      "burma": "MM",
+      "cotedivoire": "CI",
+      "czechrepublic": "CZ",
+      "democraticrepublicofthecongo": "CD",
       "deutschland": "DE",
+      "drc": "CD",
+      "england": "GB",
+      "eswatini": "SZ",
+      "greatbritain": "GB",
+      "holland": "NL",
+      "ivorycoast": "CI",
+      "macau": "MO",
+      "macedonia": "MK",
+      "myanmar": "MM",
+      "northmacedonia": "MK",
+      "peoplesrepublicofchina": "CN",
+      "prc": "CN",
+      "republicofkorea": "KR",
+      "rok": "KR",
       "romania": "RO",
+      "saintkittsandnevis": "KN",
+      "saintvincentandthegrenadines": "VC",
+      "saotomeandprincipe": "ST",
+      "scotland": "GB",
+      "southkorea": "KR",
+      "swaziland": "SZ",
+      "trinidadandtobago": "TT",
+      "turkey": "TR",
+      "turkiye": "TR",
+      "uae": "AE",
+      "uk": "GB",
+      "unitedstatesofamerica": "US",
+      "usa": "US",
+      "vatican": "VA",
+      "wales": "GB",
     ]
 
     let locales = [Locale.current, Locale(identifier: "en_US_POSIX")]
@@ -181,6 +203,8 @@ enum CountryCatalog {
       for locale in locales {
         if let name = locale.localizedString(forRegionCode: option.regionCode) {
           lookup[normalizeCountryNameKey(name)] = option.regionCode
+          let ampersandExpanded = name.replacingOccurrences(of: "&", with: "and")
+          lookup[normalizeCountryNameKey(ampersandExpanded)] = option.regionCode
         }
       }
     }
