@@ -61,12 +61,14 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
   var status: CNAuthorizationStatus = .authorized
   var requestAccessResult: Result<Bool, Error> = .success(true)
   var contactsToStream: [Contact] = []
+  var phonelessContactsToStream: [CNContact] = []
   var streamDelayNanoseconds: UInt64 = 0
 
   private(set) var requestAccessCallCount = 0
   private(set) var fetchCallCount = 0
   private(set) var savedBatches: [(contacts: [Contact], format: PhoneNumberFormat)] = []
   private(set) var savedPhoneUpdates: [[PhoneNumberUpdate]] = []
+  private(set) var mergedOperationBatches: [[DuplicateMergeOperation]] = []
 
   func authorizationStatus() -> CNAuthorizationStatus {
     lock.withLock { status }
@@ -101,6 +103,31 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
     }
   }
 
+  func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
+    let (contacts, phoneless, delay) = lock.withLock {
+      fetchCallCount += 1
+      return (contactsToStream, phonelessContactsToStream, streamDelayNanoseconds)
+    }
+
+    return AsyncStream { continuation in
+      Task {
+        if delay > 0 {
+          try? await Task.sleep(nanoseconds: delay)
+        }
+
+        for contact in contacts {
+          continuation.yield(.phoneEntry(contact))
+        }
+
+        for phonelessContact in phoneless {
+          continuation.yield(.phonelessContact(phonelessContact))
+        }
+
+        continuation.finish()
+      }
+    }
+  }
+
   func saveFormattedContacts(_ contacts: [Contact], toFormat format: PhoneNumberFormat) async {
     lock.withLock {
       savedBatches.append((contacts: contacts, format: format))
@@ -110,6 +137,12 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async {
     lock.withLock {
       savedPhoneUpdates.append(updates)
+    }
+  }
+
+  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async {
+    lock.withLock {
+      mergedOperationBatches.append(operations)
     }
   }
 }
