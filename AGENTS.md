@@ -2,86 +2,72 @@
 
 ## 1. Product Vision & User Intent
 
-**Clean Dial** (`cleandial`) is a focused, privacy-first, open-source iOS utility (inspired
-by Android's Twitch 2) that lets users batch-format phone numbers in their iOS Contacts address book
-into a consistent standard format—**International**, **National**, or **e.164**—entirely on-device.
-Users preview every before/after change, can uncheck individual numbers they want to skip, and can
-tap unparseable ("invalid") contacts to fix them directly in the native iOS Contacts editor.
+**Clean Dial** (`cleandial`) is a privacy-first, open-source iOS utility (inspired by Android's
+Twitch 2) for batch-formatting iOS Contacts phone numbers into **International**, **National**, or
+**e.164** entirely on-device, with before/after previews, per-number skip checkboxes, and in-app
+repair for unparseable ("invalid") contacts.
 
 ## 2. Project Identifiers, Targets & Dependencies
 
-- **App Display Name:** Clean Dial
-- **Xcode Project & Scheme:** `cleandial` (`cleandial.xcodeproj`)
-- **App Target & Bundle ID:** `cleandial` (`com.fsareshwala.contactformatter`)
-  - **Minimum Deployment Target:** iOS 17.6 (iPhone & iPad)
-  - **File Organization:** Uses Xcode's `PBXFileSystemSynchronizedRootGroup`; files placed in
-    `cleandial/` are automatically included in the app target.
-- **Unit Test Target & Bundle ID:** `cleandialTests`
-  (`com.fsareshwala.contactformatterTests`) — uses the **Swift Testing** framework
-  (`import Testing`).
-- **UI Test Target & Bundle ID:** `cleandialUITests`
-  (`com.fsareshwala.contactformatterUITests`) — uses **XCTest / XCUIAutomation**.
-- **Swift Package Dependencies:**
-  - `PhoneNumberKit` (`PhoneNumberUtility`, `PhoneNumberFormat`, `PhoneNumber`) for local phone
-    number parsing and formatting.
-  - `Firebase` (`FirebaseCore`, `FirebaseAnalytics`, `FirebaseCrashlytics`) for anonymous usage
-    analytics and crash reporting.
-- **CI/CD:** `.github/workflows/release.yml` + `.github/scripts/asc_release.py` provide a manual
-  `workflow_dispatch` release button that bumps `MARKETING_VERSION` for the `cleandial` target,
-  commits, tags `ios/vX.Y.Z`, publishes a GitHub Release, creates the matching App Store Connect
-  version, waits for the Xcode Cloud build to finish processing, attaches it, and submits for App
-  Review (requires `ASC_ISSUER_ID`, `ASC_KEY_ID`, and `ASC_PRIVATE_KEY` GitHub Secrets).
+- **App & Project:** Clean Dial; Xcode project/scheme `cleandial` (`cleandial.xcodeproj/project.xcproj`,
+  folder-synced `cleandial/`, `cleandialTests/`, `cleandialUITests/`).
+- **App Target:** `cleandial` (`com.fsareshwala.contactformatter`, iOS 17.6+, iPhone & iPad).
+- **Test Targets:** `cleandialTests` (`com.fsareshwala.contactformatterTests`, Swift Testing via
+  `import Testing`) and `cleandialUITests` (`com.fsareshwala.contactformatterUITests`,
+  XCTest/XCUIAutomation). Always run tests on an iOS Simulator (no device signing team configured).
+- **Swift Packages:** `PhoneNumberKit` (`PhoneNumberKit-Static`: `PhoneNumberUtility`,
+  `PhoneNumberFormat`, `PhoneNumber`), `firebase-ios-sdk` (`FirebaseAnalyticsWithoutAdIdSupport`,
+  `FirebaseCrashlytics`; imports `FirebaseCore`, `FirebaseAnalytics`), and `ios-shared`
+  (`OtherApps`: `OtherAppsView`, `DeveloperAppsCatalog`).
+- **CI/CD:** `.github/workflows/release.yml` delegates to
+  `fsareshwala/ios-shared/.github/actions/ios-release@master` (needs `ASC_ISSUER_ID`, `ASC_KEY_ID`,
+  `ASC_PRIVATE_KEY` GitHub Secrets; flow in `docs/FEATURES.md §8`).
 
 ## 3. Core Architectural Invariants
 
-- **Strict Privacy & On-Device Processing:** All contact reading, parsing, formatting, and writing
-  happens exclusively on-device via `Contacts.framework`. Never upload, persist externally, or
-  attach personal contact data (names, phone numbers, labels) to analytics events or crash logs.
-  Firebase Analytics collection is explicitly disabled under `#if DEBUG` in
-  `cleandialApp.swift`.
-- **Contacts Framework Required Key Descriptors:** `ContactStoreService.fetchContacts()` MUST always
-  include:
-  - `CNContactTypeKey`
-  - `CNContactPhoneNumbersKey`
-  - `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`
-  - `CNContactViewController.descriptorForRequiredKeys()`
-  Manually enumerating individual name keys previously caused runtime
-  `CNPropertyNotFetchedException` crashes when formatting certain contact types or presenting
-  `ContactDetailView`.
-- **Streaming Contact Enumeration & Re-entrancy Guard:** `ContactStoreService.fetchContacts()`
-  streams contacts via `AsyncStream<Contact>` on a detached `.userInitiated` task, and
-  `ContactListViewModel` ingests them in batches of 50 while guarded by `isFetchingContacts`.
-  Never replace this with a single monolithic fetch or remove the re-entrancy guard—large address
-  books previously timed out / failed to populate, and overlapping `init`, `scenePhase`, and
-  pull-to-refresh triggers previously produced duplicate rows.
-- **Shared `PhoneNumberUtility` & Value-Type `Contact`:** `Contact` is a `struct` representing a
-  single `(CNContact, CNLabeledValue<CNPhoneNumber>)` pair so contacts with multiple numbers can be
-  independently checked and formatted. Always reuse `Contact.sharedPhoneNumberUtility` (whose
-  internal `RegexManager` is thread-safe); never allocate a new `PhoneNumberUtility()` per contact.
-- **Testable Service Boundaries:**
-  - Keep `CNContactStore` access behind `ContactStoreProviding` (`ContactStoreService`) and pure
-    mutation helpers (`ContactStoreService.makeUpdatedContact(from:replacing:with:)`).
-  - Keep all Firebase Analytics events strongly typed in `AnalyticsEvent` and logged through
-    `AnalyticsLogging` (`FirebaseAnalyticsLogger.shared`). Do not scatter raw `Analytics.logEvent`
-    string literals across views.
-- **Testing & Verification:**
-  - Add/update Swift Testing unit tests in `cleandialTests/cleandialTests.swift` using
-    mock `ContactStoreProviding` and `AnalyticsLogging` implementations.
-  - Run tests on an iOS Simulator destination (test targets do not configure device signing teams).
+- **Strict On-Device Privacy:** Read, parse, format, and save contacts exclusively on-device via
+  `Contacts.framework`. Never upload, persist externally, or attach contact data (names, numbers,
+  labels) to analytics or crash logs. Keep analytics disabled under `#if DEBUG` in
+  `cleandial/cleandialApp.swift` and `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED = false`
+  in `cleandial/Info.plist`.
+- **Required `Contacts` Key Descriptors:** `ContactStoreService.fetchContacts()` MUST always fetch
+  `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
+  `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, and
+  `CNContactViewController.descriptorForRequiredKeys()`—manual name-key lists previously caused
+  `CNPropertyNotFetchedException` crashes when formatting contacts or opening `ContactDetailView`.
+- **Streaming Enumeration & Re-entrancy Guard:** `ContactStoreService.fetchContacts()` streams via
+  `AsyncStream<Contact>` on a detached `.userInitiated` task; `ContactListViewModel` ingests in
+  batches of 50 guarded by `isFetchingContacts`. Never replace with a monolithic fetch (stalled on
+  large address books) or drop the guard (overlapping `init`, `scenePhase`, and `.refreshable` calls
+  duplicated rows).
+- **Shared `PhoneNumberUtility` & Value-Type `Contact`:** `Contact` is a `struct` per
+  `(CNContact, CNLabeledValue<CNPhoneNumber>)` pair so multi-number contacts can be checked
+  independently. Always reuse `Contact.sharedPhoneNumberUtility` (thread-safe `RegexManager`); never
+  instantiate `PhoneNumberUtility()` per contact.
+- **Testable Service Boundaries:** Keep `CNContactStore` behind `ContactStoreProviding`
+  (`ContactStoreService`, pure `ContactStoreService.makeUpdatedContact(from:replacing:with:)`) and
+  analytics behind typed `AnalyticsEvent` + `AnalyticsLogging` (`FirebaseAnalyticsLogger.shared`, no
+  raw `Analytics.logEvent` in views). Add/update Swift Testing tests in
+  `cleandialTests/cleandialTests.swift` using mocks for both protocols.
 
-## 4. Coding Style Guide (MANDATORY)
+## 4. Feature Provenance & Living Documentation Rule (MANDATORY)
 
-All Swift code (production and tests) MUST follow [`docs/CODING_STYLE.md`](docs/CODING_STYLE.md).
-Read it before writing or editing any Swift code.
+Feature behavior, rationale, and file maps live in `docs/FEATURES.md`.
 
-## 5. Feature Provenance & Living Documentation Rule (MANDATORY)
+- **Before changing behavior or adding features:** Read `docs/FEATURES.md` for existing constraints
+  and defaults.
+- **After modifying any user-facing feature:** Update `docs/FEATURES.md` in the same task/commit
+  with what changed, provenance/rationale, and files touched.
 
-Detailed feature behavior, user rationale, and implementation history live in `docs/FEATURES.md`.
+## 5. Coding Style Guide (MANDATORY)
 
-- **Before implementing a new feature or changing existing behavior:** Read `docs/FEATURES.md` to
-  understand existing constraints and why current defaults exist.
-- **After implementing or modifying any user-facing feature:** You MUST update `docs/FEATURES.md` in
-  the same task/commit. Add or update the feature entry with:
-  1. **What changed** (UI, contact formatting/storage behavior, analytics events).
-  2. **Provenance & Rationale** (why the user requested it and any edge-case decisions made).
-  3. **Files touched**.
+Read and follow `docs/CODING_STYLE.md` for all Swift edits (production and tests)—especially:
+
+- **Explicit `return` on `Bool`:** Never omit `return` for boolean functions, methods, or computed
+  properties.
+- **No `!` on boolean returns:** Use multi-line `if` / `else` returning `true` / `false`.
+- **No single-line `if` or `guard`:** Put bodies and closing `}` on separate lines.
+- **Blank line after control blocks:** Leave one blank line after closing `}` of `if`, `guard`,
+  `for`, `while`, `repeat`/`while`, `switch`, `do`/`catch`, `defer`, and `#if`/`#endif` unless
+  followed by `}`, `else`, `catch`, or `case`.
+- **No ternary operator (`? :`):** Prefer explicit `if` / `else`.
