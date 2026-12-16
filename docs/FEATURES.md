@@ -47,8 +47,9 @@ in `cleandialTests/cleandialTests.swift`.
   `.phonelessContact(CNContact)` for 0-phone cards (`fetchContacts()` projects `.phoneEntry`),
   fetching name, work, phonetic, email, postal, URL, social, IM, relation, birthday, date, and
   thumbnail descriptors alongside mandatory keys (`AGENTS.md §3`) and parsing via
-  `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional/fullwidth
-  scalars and extensions and rejecting DTMF/vanity text (`AGENTS.md §3`).
+  `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional scalars,
+  Unicode `.decimal` digits, and 1–7 digit extensions (including `(ext. 123)`) and rejecting
+  malformed `+0...` prefixes and DTMF/vanity text (`AGENTS.md §3`).
 - `ContactListViewModel.getContacts()` ingests in cancellation-safe, coalesced 50-item batches
   (`AGENTS.md §3`), builds `AddressBookCountryProfile`, resolves non-`+` numbers into
   `countryCodeItems` or `invalidContacts`, detects `duplicateGroups` across unique `CNContact` cards

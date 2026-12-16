@@ -104,13 +104,30 @@ struct Contact: Identifiable, @unchecked Sendable {
       parsed = PhoneNumber.notPhoneNumber()
     } else {
       let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+      let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedPhoneNumber)
       let parseInput = CountryCodeResolver.normalizeExtensionForParsing(sanitizedPhoneNumber)
       do {
-        parsed = try phoneNumberUtility.parse(
+        let candidate = try phoneNumberUtility.parse(
           parseInput,
           withRegion: safeRegion,
           ignoreType: true
         )
+        if sanitizedPhoneNumber.hasPrefix("+") {
+          if CountryCodeResolver.isValidExplicitPlusParse(
+            candidate,
+            forSanitized: sanitizedPhoneNumber
+          ) {
+            parsed = candidate
+          } else {
+            parsed = PhoneNumber.notPhoneNumber()
+          }
+        } else if let expectedExt = split.extensionDigits, !expectedExt.isEmpty,
+          candidate.numberExtension != expectedExt
+        {
+          parsed = PhoneNumber.notPhoneNumber()
+        } else {
+          parsed = candidate
+        }
       } catch {
         parsed = PhoneNumber.notPhoneNumber()
       }

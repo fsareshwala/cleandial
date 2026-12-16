@@ -447,7 +447,7 @@ enum DuplicateDetector {
         withRegion: safeRegion,
         ignoreType: true
       ),
-      parsed != PhoneNumber.notPhoneNumber()
+      CountryCodeResolver.isValidExplicitPlusParse(parsed, forSanitized: sanitized)
     {
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
       let ext = parsed.numberExtension ?? explicitExt
@@ -2086,6 +2086,13 @@ private func extractDigitsOnly(from text: String) -> String {
   for scalar in text.unicodeScalars {
     if scalar.value >= 48 && scalar.value <= 57 {
       digits.unicodeScalars.append(scalar)
+    } else if scalar.properties.numericType == .decimal,
+      let num = scalar.properties.numericValue
+    {
+      let intDigit = Int(num.rounded())
+      if intDigit >= 0 && intDigit <= 9, let asciiDigit = UnicodeScalar(48 + intDigit) {
+        digits.unicodeScalars.append(asciiDigit)
+      }
     }
   }
 

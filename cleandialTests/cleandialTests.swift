@@ -296,6 +296,31 @@ struct ContactTests {
 
     let cleanExt = makeContact(phoneNumber: "+1 800-555-0199 ext. 1234")
     #expect(!cleanExt.needsFormatting(toFormat: .e164))
+
+    let parenthesizedExt = makeContact(phoneNumber: "+1 415-555-0100 (ext. 123)")
+    #expect(parenthesizedExt.hasValidPhoneNumber)
+    #expect(parenthesizedExt.parsedPhoneNumber.numberExtension == "123")
+    #expect(parenthesizedExt.formatPhoneNumber(.international) == "+1 415-555-0100 ext. 123")
+
+    // Overlong 8+ digit extensions are rejected rather than fused into the subscriber number.
+    let overlongGermanExt = makeContact(phoneNumber: "+49 30 1234 ext. 12345678")
+    #expect(!overlongGermanExt.hasValidPhoneNumber)
+  }
+
+  @Test func unicodeDecimalDigitsNormalizeAndMalformedPlusZeroPrefixesAreRejected() {
+    let devanagariPlus = makeContact(phoneNumber: "+९१ ९८१०१ २३४५६")
+    #expect(devanagariPlus.hasValidPhoneNumber)
+    #expect(devanagariPlus.formatPhoneNumber(.e164) == "+919810123456")
+
+    let arabicIndicPlus = makeContact(phoneNumber: "+١ ٤١٥-٥٥٥-٠١٠٠")
+    #expect(arabicIndicPlus.hasValidPhoneNumber)
+    #expect(arabicIndicPlus.formatPhoneNumber(.e164) == "+14155550100")
+
+    for malformed in ["+07700 900123", "+0412 345 678", "+00 44 20 7946 0958"] {
+      let contact = makeContact(phoneNumber: malformed)
+      #expect(contact.hasExplicitCountryCode)
+      #expect(!contact.hasValidPhoneNumber)
+    }
   }
 
   @Test func contactIdentifierIsDeterministicForSameDeviceContactAndPhone() {
@@ -1567,6 +1592,33 @@ struct CountryCodeInferenceTests {
       CountryCodeResolver.resolve(
         for: makeContact(phoneNumber: "49 30 123456 ②"),
         defaultRegionCode: "US"
+      ) == nil
+    )
+
+    // Unicode decimal scripts (e.g. Devanagari) normalize cleanly in Step 1 rather than falling into Step 1C,
+    // parenthesized extensions are preserved, and 8+ digit extensions are rejected without fusing.
+    let devanagariLocal = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "६५९१२३४५६७"),
+        defaultRegionCode: "IN"
+      )
+    )
+    #expect(devanagariLocal.confidence == .high)
+    #expect(devanagariLocal.selectedCandidate.regionCode == "IN")
+    #expect(devanagariLocal.selectedCandidate.e164 == "+916591234567")
+
+    let parensExtLocal = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "(415) 555-0100 (x42)"),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(parensExtLocal.selectedCandidate.parsedPhoneNumber.numberExtension == "42")
+
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "030 12345;ext=12345678"),
+        defaultRegionCode: "DE"
       ) == nil
     )
   }

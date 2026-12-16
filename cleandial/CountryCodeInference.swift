@@ -454,10 +454,17 @@ enum CountryCodeResolver {
 
       if v == 0xFF0B {
         output.append("+")
-      } else if v >= 0xFF10 && v <= 0xFF19,
-        let asciiDigit = UnicodeScalar(48 + (v - 0xFF10))
+      } else if v >= 48 && v <= 57 {
+        output.unicodeScalars.append(scalar)
+      } else if scalar.properties.numericType == .decimal,
+        let digitValue = scalar.properties.numericValue
       {
-        output.unicodeScalars.append(asciiDigit)
+        let intDigit = Int(digitValue.rounded())
+        if intDigit >= 0 && intDigit <= 9, let asciiDigit = UnicodeScalar(48 + intDigit) {
+          output.unicodeScalars.append(asciiDigit)
+        } else {
+          output.unicodeScalars.append(scalar)
+        }
       } else if v == 0x00A0 || v == 0x202F {
         output.append(" ")
       } else {
@@ -495,6 +502,37 @@ enum CountryCodeResolver {
   static func hasExplicitPlusPrefix(_ raw: String) -> Bool {
     let sanitized = sanitizeRawPhoneString(raw)
     if sanitized.hasPrefix("+") {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  /// Verifies that an explicit-`+` phone number genuinely begins with a non-zero ITU E.164 calling
+  /// code matching `parsed.countryCode` (rejecting malformed `+0...` inputs that `PhoneNumberKit`
+  /// would otherwise reinterpret using the fallback region) and preserves any parsed extension.
+  static func isValidExplicitPlusParse(
+    _ parsed: PhoneNumber,
+    forSanitized sanitized: String
+  ) -> Bool {
+    guard parsed != PhoneNumber.notPhoneNumber() && parsed.countryCode > 0 else {
+      return false
+    }
+
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    if let expectedExtension = split.extensionDigits, !expectedExtension.isEmpty {
+      if parsed.numberExtension != expectedExtension {
+        return false
+      }
+    }
+
+    let bodyDigits = extractASCIIPhoneDigits(from: split.body)
+    guard let firstDigit = bodyDigits.first, firstDigit != "0" else {
+      return false
+    }
+
+    let ccDigits = String(parsed.countryCode)
+    if bodyDigits.hasPrefix(ccDigits) {
       return true
     } else {
       return false
@@ -706,6 +744,10 @@ enum CountryCodeResolver {
     }
 
     let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
+    guard !sanitized.isEmpty && !hasUnsupportedPhoneCharacters(in: sanitized) else {
+      return nil
+    }
+
     let split = splitPhoneBodyAndExtension(from: sanitized)
     let extensionSuffix: String
     if let ext = split.extensionDigits, !ext.isEmpty {
@@ -1399,10 +1441,11 @@ enum CountryCodeResolver {
 
   private static let trailingExtensionRegex: NSRegularExpression? = try? NSRegularExpression(
     pattern:
-      #"(?i)(?:;ext=\s*|\s+(?:extension|ext\.?|x\.?)\s*:?\s*|[0-9\)]\s*(?:ext\.?|x)\s*:?\s*)([0-9]{1,10})\)?\s*$"#
+      #"(?i)(?:\s*\(\s*(?:extension|extn|ext\.?|x\.?)\s*:?\s*([0-9]{1,7})\s*\)\s*$|(?:;ext=\s*|\s+(?:extension|extn|ext\.?|x\.?)\s*:?\s*|(?<=[0-9\)])\s*(?:extn|ext\.?|x)\s*:?\s*)([0-9]{1,7})\s*$)"#
   )
 
-  /// Splits a sanitized phone string into its base dialable body and optional numeric extension.
+  /// Splits a sanitized phone string into its base dialable body and optional numeric extension
+  /// (capped at 7 digits to match `libphonenumber` / `PhoneNumberKit` extension parsing).
   static func splitPhoneBodyAndExtension(
     from text: String
   ) -> (body: String, extensionDigits: String?) {
@@ -1412,21 +1455,27 @@ enum CountryCodeResolver {
 
     let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
     guard let match = regex.firstMatch(in: text, options: [], range: nsRange),
-      let fullRange = Range(match.range(at: 0), in: text),
-      let extRange = Range(match.range(at: 1), in: text)
+      let fullRange = Range(match.range(at: 0), in: text)
     else {
       return (text, nil)
     }
 
-    let matchPrefix = text[fullRange].first
-    let cutIndex: String.Index
-    if let matchPrefix, matchPrefix.isNumber || matchPrefix == ")" {
-      cutIndex = text.index(after: fullRange.lowerBound)
+    let extRange: Range<String.Index>?
+    if match.range(at: 1).location != NSNotFound {
+      extRange = Range(match.range(at: 1), in: text)
+    } else if match.range(at: 2).location != NSNotFound {
+      extRange = Range(match.range(at: 2), in: text)
     } else {
-      cutIndex = fullRange.lowerBound
+      extRange = nil
     }
 
-    let body = String(text[..<cutIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let extRange else {
+      return (text, nil)
+    }
+
+    let body = String(text[..<fullRange.lowerBound]).trimmingCharacters(
+      in: .whitespacesAndNewlines
+    )
     let extDigits = String(text[extRange])
     if body.isEmpty {
       return (text, nil)
