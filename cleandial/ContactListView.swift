@@ -134,22 +134,17 @@ struct ContactListView: View {
         }
       }
     }
+    .id("format-numbers-picker")
 
     Section {
       if pendingContacts.isEmpty {
-        ContentUnavailableView {
-          Label {
-            Text("All Numbers Formatted")
-          } icon: {
-            Image(systemName: "checkmark.circle.fill")
-              .foregroundStyle(.green)
-          }
-        } description: {
-          Text(
-            "All valid contact phone numbers already match \(viewModel.selectedFormatType.displayName) format."
-          )
-        }
-        .padding(.vertical, 12)
+        EmptyStateRowView(
+          title: "All Numbers Formatted",
+          description:
+            "All valid contact phone numbers already match \(viewModel.selectedFormatType.displayName) format.",
+          systemImage: "checkmark.circle.fill",
+          iconColor: .green
+        )
       } else {
         ForEach(pendingContacts) { contact in
           if let formatted = contact.formattedPhoneNumberIfNeeded(
@@ -171,23 +166,19 @@ struct ContactListView: View {
         }
       }
     }
+    .id("format-numbers-content")
   }
 
   @ViewBuilder
   private var invalidContactsSection: some View {
     Section {
       if viewModel.invalidContacts.isEmpty {
-        ContentUnavailableView {
-          Label {
-            Text("No Invalid Contacts")
-          } icon: {
-            Image(systemName: "checkmark.circle.fill")
-              .foregroundStyle(.green)
-          }
-        } description: {
-          Text("Every phone number in your address book was parsed successfully.")
-        }
-        .padding(.vertical, 12)
+        EmptyStateRowView(
+          title: "No Invalid Contacts",
+          description: "Every phone number in your address book was parsed successfully.",
+          systemImage: "checkmark.circle.fill",
+          iconColor: .green
+        )
       } else {
         invalidContactsBannerRow
       }
@@ -205,6 +196,7 @@ struct ContactListView: View {
         .accessibilityLabel("About invalid contacts")
       }
     }
+    .id("invalid-contacts-header")
 
     if !viewModel.invalidContacts.isEmpty {
       Section {
@@ -218,6 +210,7 @@ struct ContactListView: View {
           .buttonStyle(.plain)
         }
       }
+      .id("invalid-contacts-list")
     }
   }
 
@@ -332,6 +325,38 @@ struct ContactListView: View {
       await viewModel.saveContacts()
       isFormattingInProgress = false
     }
+  }
+}
+
+private struct EmptyStateRowView: View {
+  let title: String
+  let description: String
+  let systemImage: String
+  let iconColor: Color
+
+  var body: some View {
+    VStack(spacing: 12) {
+      Image(systemName: systemImage)
+        .font(.system(size: 46))
+        .foregroundStyle(iconColor)
+        .accessibilityHidden(true)
+
+      VStack(spacing: 6) {
+        Text(title)
+          .font(.title3.bold())
+          .foregroundStyle(.primary)
+          .multilineTextAlignment(.center)
+
+        Text(description)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 28)
+    .padding(.horizontal, 8)
   }
 }
 

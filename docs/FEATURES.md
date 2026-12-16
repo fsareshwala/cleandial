@@ -62,8 +62,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
   `ContactView`: colored `ContactAvatarView`, name + optional capsule phone label on line 1,
   `ViewThatFits` monospaced-digit proposed + strikethrough original number on line 2, and trailing
   `SelectionIndicatorView` (**default: checked**; full-row tap toggles selection).
-- Header offers **Select All** / **Deselect All**; empty state shows green `ContentUnavailableView`
-  ("All Numbers Formatted").
+- Header offers **Select All** / **Deselect All**; empty state renders `EmptyStateRowView` with a
+  green `checkmark.circle.fill` icon ("All Numbers Formatted").
 - When `.formatNumbers` has pending numbers, a `safeAreaInset` CTA pill (`.glassProminent` on iOS
   26+, `.borderedProminent` capsule on iOS 17–25) shows `"Format N Numbers"` (disabled when 0
   selected). Tapping logs `.formatContacts`, disables UI with a `"Formatting..."` `ProgressView`
@@ -80,12 +80,14 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 
 - Selecting `Invalid` displays an amber notice banner and unparseable rows via
   `InvalidContactRowView` (amber monogram avatar, name + label pill, monospaced raw number, `Edit`
-  capsule) or a green empty state ("No Invalid Contacts").
+  capsule) or `EmptyStateRowView` with a green `checkmark.circle.fill` icon ("No Invalid Contacts").
 - Section `info.circle` opens `InvalidContactsInfoView` (`.medium`-detent
   `Sheet.invalidContactsInfo`, yellow `WarningHeaderView`); row taps open `ContactDetailView`
   (`UIViewControllerRepresentable` wrapping `CNContactViewController`, `allowsEditing = true`).
 - **Rationale:** Keeps unparseable short codes, extensions, and typos accessible as a first-class
-  cleanup tile without corrupting them or crowding the main formatter list.
+  cleanup tile without corrupting them or crowding the main formatter list; using a shared explicit
+  `EmptyStateRowView` with distinct section `.id(...)` avoids `ContentUnavailableView` dropping its
+  icon during `List` section transitions.
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `InvalidContactsInfoView.swift`,
   `WarningHeaderView.swift`, `ContactDetailView.swift`, `Sheet.swift`.
 
