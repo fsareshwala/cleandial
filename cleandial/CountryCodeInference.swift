@@ -884,7 +884,8 @@ enum CountryCodeResolver {
     let orgKey = AddressBookCountryProfile.normalizedOrganizationKey(from: contact.deviceContact)
     let familyKey = AddressBookCountryProfile.normalizedFamilyNameKey(from: contact.deviceContact)
 
-    var bestByE164: [String: CountryCodeCandidate] = [:]
+    var parsedEntries: [(region: String, option: CountryOption, parsed: PhoneNumber)] = []
+    var hasDirectNationalMatch = false
 
     for region in regions {
       guard let option = CountryCatalog.option(for: region) else {
@@ -914,6 +915,26 @@ enum CountryCodeResolver {
       guard matchedRegion == region else {
         continue
       }
+
+      let ccDigits = String(option.callingCode)
+      let nationalDigits = parsed.adjustedNationalNumber()
+      let strippedEmbeddedCC =
+        !rawDigits.hasPrefix("0")
+        && rawDigits.hasPrefix(ccDigits)
+        && rawDigits.count == ccDigits.count + nationalDigits.count
+      if !strippedEmbeddedCC {
+        hasDirectNationalMatch = true
+      }
+
+      parsedEntries.append((region: region, option: option, parsed: parsed))
+    }
+
+    var bestByE164: [String: CountryCodeCandidate] = [:]
+
+    for entry in parsedEntries {
+      let region = entry.region
+      let option = entry.option
+      let parsed = entry.parsed
 
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
       let internationalPreview = phoneNumberUtility.format(parsed, toType: .international)
@@ -958,13 +979,29 @@ enum CountryCodeResolver {
         }
       }
 
-      // Embedded calling-code digits without '+' (e.g. "919727072587" for IN +91)
+      // Embedded calling-code digits without '+' (e.g. "919727072587" for IN +91). Never award
+      // when explicit grouping splits the calling code inside a wider leading group (e.g. "(659)")
+      // or when an ungrouped number also matches another active country's full national length.
       let ccDigits = String(option.callingCode)
       let nationalDigits = parsed.adjustedNationalNumber()
-      if !rawDigits.hasPrefix("0")
+      let isEmbeddedCC =
+        !rawDigits.hasPrefix("0")
         && rawDigits.hasPrefix(ccDigits)
         && rawDigits.count == ccDigits.count + nationalDigits.count
-      {
+      let allowsEmbeddedCCSignal: Bool
+      if hasFormattingSeparators {
+        if rawGroups.first == ccDigits.count {
+          allowsEmbeddedCCSignal = true
+        } else {
+          allowsEmbeddedCCSignal = false
+        }
+      } else if hasDirectNationalMatch {
+        allowsEmbeddedCCSignal = false
+      } else {
+        allowsEmbeddedCCSignal = true
+      }
+
+      if isEmbeddedCC && allowsEmbeddedCCSignal {
         recordSignal(weight: 28, reason: "Includes +\(ccDigits) country code")
       }
 

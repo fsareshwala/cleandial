@@ -146,13 +146,13 @@ in `cleandialTests/cleandialTests.swift`.
   `CountryCatalog` regions across ~240 ISO territories with swipe-left unpinning) above resolved rows
   (or "All Country Codes Present" `EmptyStateRowView`).
 - `CountryCodeResolver` forms a personal candidate pool (default + address-book `+CC`/postal +
-  user-pinned + contact-hint regions), preserves extensions (`ext.`, `x`, `;ext=`), handles `00` and
-  grouped/ungrouped `011` IDD prefixes plus bare embedded calling codes, rejects local numbers
-  missing area codes before foreign-pool matching and rejects DTMF/non-decimal symbols, validates
-  territory ownership strictly (`ignoreType: false`, `matchedRegion == region`), deduplicates by
-  E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts, non-generic email ccTLDs
-  (including `.uk` → `GB`), `libphonenumber` national grouping templates, type/label alignment, and
-  prefix/org/surname affinity:
+  user-pinned + contact-hint regions), preserves extensions (`ext.`, `x`, `;ext=`, `(ext. ...)`),
+  handles `00` and grouped/ungrouped `011` IDD prefixes plus non-colliding embedded calling codes,
+  rejects local numbers missing area codes before foreign-pool matching and rejects DTMF/non-decimal
+  symbols, validates territory ownership strictly, deduplicates by E.164, and scores sibling `+CC`
+  phones, postal addresses, Unicode scripts, non-generic email ccTLDs (including `.uk` → `GB`),
+  `libphonenumber` national grouping templates, type/label alignment, and prefix/org/surname
+  affinity:
   - **Needs Review (unchecked):** Multi-country overlaps with `< 25`-point margin (e.g., bare
     `9727072587` valid in `US` and `IN` without metadata) use `NeedsReviewCountryCodeRowView` with
     1-tap candidate pills (`🇺🇸 +1`, `🇮🇳 +91`, `Other…`; cannot be checked without picking a

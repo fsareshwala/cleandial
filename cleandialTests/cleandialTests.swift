@@ -1530,6 +1530,40 @@ struct CountryCodeInferenceTests {
     )
     #expect(embedded91.selectedCandidate.e164 == "+919727072587")
 
+    // Domestic numbers colliding with an active country's calling code stay protected:
+    // 1) US-formatted "(659) 234-3456" resolves .high to US +1 even when SG (+65) is pinned;
+    // 2) Bare "6592343456" (US vs SG) and bare 11-digit "13102345678" (US +1 vs CN +86) stay Needs Review.
+    let usParens659 = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "(659) 234-3456"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["SG"]
+      )
+    )
+    #expect(usParens659.confidence == .high)
+    #expect(usParens659.selectedCandidate.regionCode == "US")
+    #expect(usParens659.selectedCandidate.e164 == "+16592343456")
+
+    let bare659 = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "6592343456"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["SG"]
+      )
+    )
+    #expect(bare659.confidence == .needsReview)
+    #expect(bare659.selectedCandidate.regionCode == "US")
+
+    let bareChinese11 = try! #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "13102345678"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["CN"]
+      )
+    )
+    #expect(bareChinese11.confidence == .needsReview)
+    #expect(Set(bareChinese11.candidates.map(\.regionCode)) == ["US", "CN"])
+
     // 7-digit US local number missing area code & DTMF conference string are safely rejected (nil -> Invalid),
     // EVEN when Germany (+49, which allows 7-digit national landlines) is in the active pool!
     #expect(
