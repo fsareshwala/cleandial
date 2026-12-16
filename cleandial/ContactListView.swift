@@ -34,6 +34,7 @@ struct ContactListView: View {
   @State private var selectedInvalidContact: HydratedDetailContact?
   @State private var countryPickerTarget: CountryPickerTarget?
   @State private var duplicatePreviewTarget: DuplicatePreviewTarget?
+  @State private var pendingSingleMergeGroupID: String?
   @State private var showingMergeConfirmation: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
@@ -70,7 +71,7 @@ struct ContactListView: View {
         item: $selectedInvalidContact,
         onDismiss: {
           Task {
-            await viewModel.getContacts()
+            await viewModel.reloadContactsAfterChange()
           }
         }
       ) { detail in
@@ -82,12 +83,20 @@ struct ContactListView: View {
       .sheet(item: $countryPickerTarget) { target in
         countryPickerSheetContent(for: target)
       }
-      .sheet(item: $duplicatePreviewTarget) { target in
+      .sheet(
+        item: $duplicatePreviewTarget,
+        onDismiss: {
+          if let groupID = pendingSingleMergeGroupID {
+            pendingSingleMergeGroupID = nil
+            mergeSingleGroup(id: groupID)
+          }
+        }
+      ) { target in
         if let group = viewModel.duplicateGroups.first(where: { $0.id == target.id }) {
           DuplicateGroupDetailSheet(
             group: group,
             onMergeGroup: {
-              mergeSingleGroup(id: group.id)
+              pendingSingleMergeGroupID = group.id
             }
           )
         }

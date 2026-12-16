@@ -51,13 +51,15 @@ in `cleandialTests/cleandialTests.swift`.
   Unicode `.decimal` digits, and 1–7 digit extensions (including `(ext. 123)`) and rejecting
   malformed `+0...` prefixes and DTMF/vanity text (`AGENTS.md §3`).
 - `ContactListViewModel.getContacts()` ingests in cancellation-safe, coalesced 50-item batches
-  (`AGENTS.md §3`), builds `AddressBookCountryProfile`, resolves non-`+` numbers into
-  `countryCodeItems` or `invalidContacts`, detects `duplicateGroups` across unique `CNContact` cards
-  (`§10`) off-thread, preserves user selections/overrides across refreshes via deterministic
-  `Contact.id` validated against the raw phone string (retaining failed items' selections on partial
-  saves and clearing all cached state on permission revocation), sorts via
-  `localizedCaseInsensitiveCompare` (fallback `"Unknown name"`), and reloads on `init` / `MainView`
-  `.active` `scenePhase`, `.refreshable`, detail-sheet dismissal, and post-save.
+  (`AGENTS.md §3`), queues follow-up passes when edits or saves complete during an active scan,
+  builds `AddressBookCountryProfile`, resolves non-`+` numbers into `countryCodeItems` or
+  `invalidContacts` (re-evaluating if active regions changed mid-scan and re-applying live user
+  toggles before publishing), detects `duplicateGroups` across unique `CNContact` cards (`§10`)
+  off-thread, preserves user selections/overrides across refreshes via deterministic `Contact.id`
+  validated against the raw phone string (retaining failed items' selections on partial saves and
+  clearing all cached state on permission revocation), sorts via `localizedCaseInsensitiveCompare`
+  (fallback `"Unknown name"`), and reloads on `init` / `MainView` `.active` `scenePhase`,
+  `.refreshable`, detail-sheet dismissal, and post-save.
 - **Rationale:** Auto-refreshing reflects external Contacts edits immediately; streaming 0-phone
   cards enables phone-only + email-only duplicate matching without altering per-number views.
 - **Files:** `ContactStoreService.swift`, `ContactListViewModel.swift`, `Contact.swift`,

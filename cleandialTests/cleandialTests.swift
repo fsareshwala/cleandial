@@ -1168,6 +1168,51 @@ struct ContactListViewModelTests {
     #expect(!priyaReloaded.isUserOverridden)
     #expect(priyaReloaded.selectedCandidate.e164 == "+919810123456")
   }
+
+  @Test func midFetchRegionChangeAndQueuedPostEditReloadPublishLatestState() async {
+    let store = MockContactStore()
+    store.status = .authorized
+    store.streamDelayNanoseconds = 60_000_000
+    store.contactsToStream = [
+      makeContact(givenName: "LocalTenDigit", phoneNumber: "9810123456")
+    ]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(defaultRegion: "US"),
+      loadOnInit: false
+    )
+
+    let initialTask = Task {
+      await viewModel.getContacts()
+    }
+    try? await Task.sleep(nanoseconds: 15_000_000)
+
+    // Change Default Country to IN while initial scan is still streaming (caches are still empty).
+    viewModel.setDefaultCountryRegionCode("IN")
+    await initialTask.value
+
+    #expect(viewModel.defaultCountryRegionCode == "IN")
+    #expect(viewModel.countryCodeItems.first?.selectedCandidate.regionCode == "IN")
+    #expect(viewModel.countryCodeItems.first?.confidence == .high)
+
+    // Queue a post-edit reload while a passive fetch is in flight; confirm a second pass executes
+    // and picks up the newly added contact!
+    store.streamDelayNanoseconds = 60_000_000
+    let passiveFetch = Task {
+      await viewModel.getContacts()
+    }
+    try? await Task.sleep(nanoseconds: 15_000_000)
+    store.contactsToStream = [
+      makeContact(givenName: "LocalTenDigit", phoneNumber: "9810123456"),
+      makeContact(givenName: "RepairedContact", phoneNumber: "+1 415-555-0199"),
+    ]
+    await viewModel.reloadContactsAfterChange()
+    await passiveFetch.value
+
+    #expect(viewModel.validContacts.map(\.name) == ["RepairedContact"])
+  }
 }
 
 // MARK: - AnalyticsEvent Tests

@@ -3,6 +3,28 @@ import Foundation
 import Observation
 import PhoneNumberKit
 
+private final class FetchWaiterCancellationToken: @unchecked Sendable {
+  private let lock = NSLock()
+  private var cancelled = false
+
+  func markCancelledOnce() -> Bool {
+    return lock.withLock {
+      if cancelled {
+        return false
+      }
+
+      cancelled = true
+      return true
+    }
+  }
+
+  var isCancelled: Bool {
+    return lock.withLock {
+      return cancelled
+    }
+  }
+}
+
 @MainActor
 @Observable
 final class ContactListViewModel {
@@ -24,6 +46,7 @@ final class ContactListViewModel {
   private let preferences: CountryCodePreferences
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
+  private var uncancelledFetchWaiters = 0
   private var activeFetchTask: Task<Void, Never>?
   private var reevaluationTask: Task<Void, Never>?
   private let batchSize: Int
@@ -467,7 +490,7 @@ final class ContactListViewModel {
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "duplicate group")
-    await reloadAfterMutation()
+    await reloadContactsAfterChange()
   }
 
   func mergeSingleDuplicateGroup(id groupID: String) async {
@@ -485,7 +508,7 @@ final class ContactListViewModel {
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "duplicate group")
-    await reloadAfterMutation()
+    await reloadContactsAfterChange()
   }
 
   // MARK: - Contact Loading & Saving
@@ -516,7 +539,7 @@ final class ContactListViewModel {
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "phone number")
-    await reloadAfterMutation()
+    await reloadContactsAfterChange()
   }
 
   func saveCountryCodes() async {
@@ -546,7 +569,7 @@ final class ContactListViewModel {
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "phone number")
-    await reloadAfterMutation()
+    await reloadContactsAfterChange()
   }
 
   private func recordSaveErrorIfNeeded(result: SaveOperationResult, itemLabel: String) {
@@ -565,45 +588,74 @@ final class ContactListViewModel {
       "\(result.failedCount) \(itemLabel)\(pluralSuffix) could not be saved (for example, contacts stored in a read-only account)."
   }
 
-  private func reloadAfterMutation() async {
-    if let existingTask = activeFetchTask {
+  func reloadContactsAfterChange() async {
+    if activeFetchTask != nil {
       pendingReloadAfterFetch = true
-      await existingTask.value
-      return
     }
 
-    await getContacts()
+    await startOrJoinFetchLoop()
   }
 
   func getContacts() async {
-    if isFetchingContacts {
+    if activeFetchTask != nil {
+      await startOrJoinFetchLoop()
       return
     }
 
-    reevaluationTask?.cancel()
-    isFetchingContacts = true
-    isLoading = true
+    await startOrJoinFetchLoop()
+  }
 
-    let fetchWork = Task { @MainActor in
-      repeat {
-        pendingReloadAfterFetch = false
-        await executeSingleFetchPass()
-      } while pendingReloadAfterFetch && !Task.isCancelled
+  private func startOrJoinFetchLoop() async {
+    let fetchWork: Task<Void, Never>
+    if let existingTask = activeFetchTask {
+      fetchWork = existingTask
+    } else {
+      reevaluationTask?.cancel()
+      isFetchingContacts = true
+      isLoading = true
+
+      let createdTask = Task { @MainActor in
+        repeat {
+          pendingReloadAfterFetch = false
+          await executeSingleFetchPass()
+        } while pendingReloadAfterFetch && !Task.isCancelled
+
+        activeFetchTask = nil
+        isFetchingContacts = false
+        isLoading = false
+      }
+      activeFetchTask = createdTask
+      fetchWork = createdTask
     }
-    activeFetchTask = fetchWork
 
-    let cancellationForwarder = Task { @MainActor in
-      await withTaskCancellationHandler {
-        await fetchWork.value
-      } onCancel: {
-        fetchWork.cancel()
+    let waiterToken = FetchWaiterCancellationToken()
+    uncancelledFetchWaiters += 1
+
+    await withTaskCancellationHandler {
+      await fetchWork.value
+    } onCancel: {
+      if waiterToken.markCancelledOnce() {
+        Task { @MainActor [weak self] in
+          guard let self else {
+            fetchWork.cancel()
+            return
+          }
+
+          self.handleWaiterCancelled(for: fetchWork)
+        }
       }
     }
-    await cancellationForwarder.value
 
-    activeFetchTask = nil
-    isFetchingContacts = false
-    isLoading = false
+    if !waiterToken.isCancelled {
+      uncancelledFetchWaiters = max(0, uncancelledFetchWaiters - 1)
+    }
+  }
+
+  private func handleWaiterCancelled(for fetchWork: Task<Void, Never>) {
+    uncancelledFetchWaiters = max(0, uncancelledFetchWaiters - 1)
+    if uncancelledFetchWaiters == 0 && activeFetchTask == fetchWork {
+      fetchWork.cancel()
+    }
   }
 
   private func executeSingleFetchPass() async {
@@ -671,6 +723,10 @@ final class ContactListViewModel {
     var recordBatch: [StreamedContactRecord] = []
     for await record in contactStore.fetchContactRecords() {
       if Task.isCancelled {
+        if streamProgressively {
+          validContacts = []
+        }
+
         return
       }
 
@@ -691,6 +747,10 @@ final class ContactListViewModel {
     }
 
     guard !Task.isCancelled else {
+      if streamProgressively {
+        validContacts = []
+      }
+
       return
     }
 
@@ -709,67 +769,91 @@ final class ContactListViewModel {
 
     stagedValidContacts.sort(by: Self.localeNameOrder)
 
-    let defaultRegion = defaultCountryRegionCode
-    let pinnedRegions = pinnedCountryRegionCodes
-    let savedOverrides = manualCountryOverridesByID
-    let savedCountryChecks = userCountryChecksByID
-    let savedDuplicateChecks = userDuplicateChecksByID
+    var resolvedProfile: AddressBookCountryProfile = .empty
+    var resolvedItems: [CountryCodeItem] = []
+    var unresolvedInvalids: [Contact] = []
+    var detectedDuplicates: [DuplicateGroup] = []
 
-    let resolutionTask = Task.detached(priority: .userInitiated) {
-      () -> (
-        AddressBookCountryProfile,
-        [CountryCodeItem],
-        [Contact],
-        [DuplicateGroup]
-      )? in
-      if Task.isCancelled {
-        return nil
+    while true {
+      let defaultRegion = defaultCountryRegionCode
+      let pinnedRegions = pinnedCountryRegionCodes
+      let savedOverrides = manualCountryOverridesByID
+      let savedCountryChecks = userCountryChecksByID
+      let savedDuplicateChecks = userDuplicateChecksByID
+
+      let resolutionTask = Task.detached(priority: .userInitiated) {
+        () -> (
+          AddressBookCountryProfile,
+          [CountryCodeItem],
+          [Contact],
+          [DuplicateGroup]
+        )? in
+        if Task.isCancelled {
+          return nil
+        }
+
+        let builtProfile = AddressBookCountryProfile.build(from: allStreamedPhoneContacts)
+        let (items, invalids) = Self.resolveCountryCodeItems(
+          from: pendingNonExplicit,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          profile: builtProfile,
+          manualOverridesByID: savedOverrides,
+          userChecksByID: savedCountryChecks
+        )
+
+        if Task.isCancelled {
+          return nil
+        }
+
+        var groups = DuplicateDetector.detectGroups(
+          from: uniqueDeviceContacts,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: builtProfile
+        )
+        Self.applySavedDuplicateChecks(savedDuplicateChecks, to: &groups)
+
+        if Task.isCancelled {
+          return nil
+        }
+
+        return (builtProfile, items, invalids, groups)
       }
 
-      let builtProfile = AddressBookCountryProfile.build(from: allStreamedPhoneContacts)
-      let (items, invalids) = Self.resolveCountryCodeItems(
-        from: pendingNonExplicit,
-        defaultRegionCode: defaultRegion,
-        pinnedRegionCodes: pinnedRegions,
-        profile: builtProfile,
-        manualOverridesByID: savedOverrides,
-        userChecksByID: savedCountryChecks
-      )
-
-      if Task.isCancelled {
-        return nil
+      let outcome = await withTaskCancellationHandler {
+        await resolutionTask.value
+      } onCancel: {
+        resolutionTask.cancel()
       }
 
-      var groups = DuplicateDetector.detectGroups(
-        from: uniqueDeviceContacts,
-        defaultRegionCode: defaultRegion,
-        pinnedRegionCodes: pinnedRegions,
-        countryProfile: builtProfile
-      )
-      Self.applySavedDuplicateChecks(savedDuplicateChecks, to: &groups)
+      guard !Task.isCancelled, let (profile, items, invalids, duplicates) = outcome else {
+        if streamProgressively {
+          validContacts = []
+        }
 
-      if Task.isCancelled {
-        return nil
+        return
       }
 
-      return (builtProfile, items, invalids, groups)
+      if defaultCountryRegionCode != defaultRegion || pinnedCountryRegionCodes != pinnedRegions {
+        continue
+      }
+
+      resolvedProfile = profile
+      resolvedItems = items
+      unresolvedInvalids = invalids
+      detectedDuplicates = duplicates
+      break
     }
 
-    let outcome = await withTaskCancellationHandler {
-      await resolutionTask.value
-    } onCancel: {
-      resolutionTask.cancel()
-    }
-
-    guard !Task.isCancelled, let (profile, resolvedItems, unresolvedInvalids, detectedDuplicates) = outcome
-    else {
-      return
-    }
+    applyLiveFormatChecks(to: &stagedValidContacts)
+    applyLiveCountryOverridesAndChecks(to: &resolvedItems)
+    Self.applySavedDuplicateChecks(userDuplicateChecksByID, to: &detectedDuplicates)
 
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
     validContacts = stagedValidContacts
-    countryProfile = profile
+    countryProfile = resolvedProfile
     countryCodeItems = resolvedItems.sorted { lhs, rhs in
       Self.localeNameOrder(lhs.contact, rhs.contact)
     }
@@ -863,6 +947,9 @@ final class ContactListViewModel {
 
   private func scheduleCachedCountryCodesAndDuplicatesReevaluation() {
     reevaluationTask?.cancel()
+    if isFetchingContacts {
+      return
+    }
 
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
@@ -923,11 +1010,14 @@ final class ContactListViewModel {
         worker.cancel()
       }
 
-      guard !Task.isCancelled, let (newItems, unresolvedInvalids, refreshedGroups) = outcome else {
+      guard !Task.isCancelled, let (rawNewItems, unresolvedInvalids, rawRefreshedGroups) = outcome
+      else {
         return
       }
 
       if !cachedNonExplicit.isEmpty {
+        var newItems = rawNewItems
+        applyLiveCountryOverridesAndChecks(to: &newItems)
         countryCodeItems = newItems.sorted { lhs, rhs in
           Self.localeNameOrder(lhs.contact, rhs.contact)
         }
@@ -936,8 +1026,36 @@ final class ContactListViewModel {
         invalidContacts = combinedInvalid
       }
 
-      if let refreshedGroups {
+      if var refreshedGroups = rawRefreshedGroups {
+        Self.applySavedDuplicateChecks(userDuplicateChecksByID, to: &refreshedGroups)
         duplicateGroups = refreshedGroups
+      }
+    }
+  }
+
+  private func applyLiveFormatChecks(to contacts: inout [Contact]) {
+    for index in contacts.indices {
+      if let saved = userFormatChecksByID[contacts[index].id],
+        saved.rawPhoneNumber == contacts[index].phoneNumber
+      {
+        contacts[index].isChecked = saved.isChecked
+      }
+    }
+  }
+
+  private func applyLiveCountryOverridesAndChecks(to items: inout [CountryCodeItem]) {
+    for index in items.indices {
+      let itemID = items[index].id
+      let rawPhone = items[index].contact.phoneNumber
+      if let manual = manualCountryOverridesByID[itemID], manual.rawPhoneNumber == rawPhone {
+        items[index].selectedCandidate = manual.candidate
+        items[index].isChecked = manual.isChecked
+        items[index].isUserOverridden = true
+      } else if !items[index].needsReview,
+        let saved = userCountryChecksByID[itemID],
+        saved.rawPhoneNumber == rawPhone
+      {
+        items[index].isChecked = saved.isChecked
       }
     }
   }
