@@ -3,9 +3,9 @@
 ## 1. Product Vision & User Intent
 
 **Clean Dial** (`cleandial`) is a privacy-first, open-source iOS utility (inspired by Android's
-Twitch 2) for batch-formatting iOS Contacts phone numbers into **International**, **National**, or
-**e.164** entirely on-device, with before/after previews, per-number skip checkboxes, and in-app
-repair for unparseable ("invalid") contacts.
+Twitch 2) for batch-formatting iOS Contacts into **International**, **National**, or **e.164**
+entirely on-device via an extensible Contacts Health Hub with before/after previews, selective
+checkboxes, and in-app repair for unparseable ("invalid") numbers.
 
 ## 2. Project Identifiers, Targets & Dependencies
 
@@ -33,17 +33,19 @@ repair for unparseable ("invalid") contacts.
 - **Required `Contacts` Key Descriptors:** `ContactStoreService.fetchContacts()` MUST always fetch
   `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, and
-  `CNContactViewController.descriptorForRequiredKeys()`—manual name-key lists previously caused
-  `CNPropertyNotFetchedException` crashes when formatting contacts or opening `ContactDetailView`.
+  `CNContactViewController.descriptorForRequiredKeys()`—manual lists caused
+  `CNPropertyNotFetchedException` crashes when formatting or opening `ContactDetailView`.
 - **Streaming Enumeration & Re-entrancy Guard:** `ContactStoreService.fetchContacts()` streams via
   `AsyncStream<Contact>` on a detached `.userInitiated` task; `ContactListViewModel` ingests in
   batches of 50 guarded by `isFetchingContacts`. Never replace with a monolithic fetch (stalled on
   large address books) or drop the guard (overlapping `init`, `scenePhase`, and `.refreshable` calls
   duplicated rows).
-- **Shared `PhoneNumberUtility` & Value-Type `Contact`:** `Contact` is a `struct` per
-  `(CNContact, CNLabeledValue<CNPhoneNumber>)` pair so multi-number contacts can be checked
-  independently. Always reuse `Contact.sharedPhoneNumberUtility` (thread-safe `RegexManager`); never
-  instantiate `PhoneNumberUtility()` per contact.
+- **Shared `PhoneNumberUtility` & Precomputed Value-Type `Contact`:** `Contact` is a `struct` per
+  `(CNContact, CNLabeledValue<CNPhoneNumber>)` pair so multi-number contacts toggle independently.
+  Always reuse `Contact.sharedPhoneNumberUtility` (thread-safe `RegexManager`; never allocate
+  `PhoneNumberUtility()` per contact) and precompute display name, label, monogram metadata, and all
+  3 formatted strings once in `Contact.init` off the main thread for fast scrolling and format
+  switching.
 - **Testable Service Boundaries:** Keep `CNContactStore` behind `ContactStoreProviding`
   (`ContactStoreService`, pure `ContactStoreService.makeUpdatedContact(from:replacing:with:)`) and
   analytics behind typed `AnalyticsEvent` + `AnalyticsLogging` (`FirebaseAnalyticsLogger.shared`, no
