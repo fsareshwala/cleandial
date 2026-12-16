@@ -196,14 +196,15 @@ in `cleandialTests/cleandialTests.swift`.
 - Purple CTA (`"Merge N Duplicate Groups"`) presents `.confirmationDialog` then runs
   `ContactStoreService.mergeDuplicateGroups(_:)` (logs `.mergeDuplicates(groupCount:)` for succeeded
   groups): `ContactMerger` updates the richest survivor `CNContact` in-place (preserving unentitled
-  notes and survivor `CNLabeledValue` IDs via `settingLabel`/`settingValue`, keeping distinct phone
-  extensions and vanity/SIP strings while collapsing duplicate phones to explicit `+`, structuring
-  single-field full names without duplicating tokens, upgrading 1-letter initial names and yearless
-  birthdays, normalizing `.organization` → `.person` when person names are present, combining
-  distinct emails/URLs/social/IM/relations/dates, enriching compatible postal addresses without
-  colliding cross-state/country entries, and lazy-fetching donor + survivor `CNContactImageDataKey`
-  per `AGENTS.md §3`), deletes absorbed cards in one `CNSaveRequest` per group, and preserves
-  same-container `CNGroup` memberships best-effort.
+  survivor notes while disclosing in UI copy that iOS restricts transferring notes from removed
+  cards, preserving survivor `CNLabeledValue` IDs via `settingLabel`/`settingValue`, keeping
+  distinct phone extensions and vanity/SIP strings while collapsing duplicate phones to explicit `+`,
+  structuring single-field full names without duplicating tokens, upgrading 1-letter initial names
+  and yearless birthdays, normalizing `.organization` → `.person` when person names are present,
+  combining distinct emails/URLs/social/IM/relations/dates, enriching compatible postal addresses
+  without colliding cross-state/country entries, and lazy-fetching donor + survivor
+  `CNContactImageDataKey` per `AGENTS.md §3`), deletes absorbed cards in one `CNSaveRequest` per
+  group, and preserves same-container `CNGroup` memberships best-effort.
 - **Rationale:** Hash-bucketed Union-Find handles 3+ card transitive clusters in linear average time;
   review tiers protect shared family landlines and common names; in-place survivor `CNSaveRequest`s
   keep merges atomic and lossless without Apple's restricted notes entitlement.

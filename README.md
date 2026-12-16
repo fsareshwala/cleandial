@@ -1,6 +1,6 @@
 # Clean Dial
 
-[![iOS](https://img.shields.io/badge/iOS-17.0+-blue.svg)](https://developer.apple.com/ios/)
+[![iOS](https://img.shields.io/badge/iOS-17.6+-blue.svg)](https://developer.apple.com/ios/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **Format every phone number in your iOS Contacts into a clean, consistent standard—in seconds.**
@@ -26,13 +26,15 @@ address book quickly becomes a mix of inconsistent styles (`5555648583`, `(555) 
 
 ## The Solution
 
-Clean Dial scans your Contacts on-device and formats your phone numbers in three quick steps:
+Clean Dial scans your Contacts on-device and cleans up your address book from a single Contacts
+Health Hub:
 
-1. Choose a standard format (**International**, **National**, or **E.164**).
-2. Review the live before-and-after preview for every number—and uncheck any you want to skip.
-3. Tap **Format** to update all selected contacts at once.
+1. Choose **Format Numbers** (**International** or **e.164**), **Country Codes**, **Duplicates**, or
+   **Invalid**.
+2. Review the live before-and-after preview for every item—and uncheck any you want to skip.
+3. Tap the bottom action button to update or merge all selected items at once.
 
-Any unparseable entries (such as short codes or extensions) are safely separated into **Invalid
+Any unparseable entries (such as short codes or malformed inputs) are safely separated into **Invalid
 Contacts** so they are never corrupted and can be repaired directly in-app.
 
 ## Screenshots
@@ -43,34 +45,37 @@ Contacts** so they are never corrupted and can be repaired directly in-app.
 
 ## Supported Formats
 
-The app currently supports the following standard phone number formats:
+The app supports dialable international phone number formats that preserve country codes while
+traveling:
 
-| Format            | Example           | Description                                                            |
-| ----------------- | ----------------- | ---------------------------------------------------------------------- |
-| **International** | `+1 555-564-8583` | International format with spaces and hyphens for readability (default) |
-| **National**      | `(555) 564-8583`  | National format with parentheses and a hyphen                          |
-| **E.164**         | `+15555648583`    | International standard format                                          |
+| Format            | Example           | Description                                                                                 |
+| ----------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| **International** | `+1 555-564-8583` | International format with spaces and hyphens for readability (default; preserves `ext.`)    |
+| **e.164**         | `+15555648583`    | Compact ITU E.164 format (retains International formatting when a phone extension is saved) |
 
 ## Features
 
 | Feature                        | Details                                                                                                                                                                                    |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Instant Format Switching**   | Toggle between **International**, **National**, and **E.164** at any time—the contact list immediately updates to show only numbers that differ from your chosen format.                   |
+| **Contacts Health Hub**        | Live cleanliness score and 2×2 smart tiles for **Format Numbers**, **Country Codes**, **Duplicates**, and **Invalid**.                                                                     |
+| **Instant Format Switching**   | Toggle between **International** and **e.164** at any time—the list immediately updates to show only numbers with a country code that differ from your chosen format.                      |
+| **Global Country Code Repair** | Infers missing `+` country codes from your active country pool and contact signals while holding ambiguous overlaps in **Needs Review** for 1-tap confirmation.                            |
+| **Duplicate Merging**          | Detects duplicate contact cards (including email-only cards) with a full merged-card preview and combines accessible fields onto the richest primary card.                                 |
 | **Live Before/After Previews** | Every row displays the contact name, localized phone label (`mobile`, `home`, `work`), proposed formatted number, and strikethrough original number so you know exactly what will change.  |
-| **Selective Checkboxes**       | Each phone number has its own checkbox (checked by default), letting you skip specific contacts or numbers without blocking a batch update.                                                |
-| **Fast Batch Formatting**      | Streams large address books incrementally, updates selected contacts in one tap via Apple's `Contacts` framework, preserves phone labels, and leaves other numbers on a contact untouched. |
-| **Invalid Contact Repair**     | Automatically isolates unparseable numbers (such as extensions or short codes) under **Invalid Contacts** so they are never mangled, and lets you tap any row to edit the contact in-app.  |
+| **Selective Checkboxes**       | High-confidence items are checked by default while review items stay unchecked until confirmed, letting you skip specific rows without blocking a batch update.                            |
+| **Invalid Contact Repair**     | Automatically isolates unparseable numbers under **Invalid Contacts** so they are never mangled, and lets you tap any row to edit the contact in-app.                                      |
 | **Native Apple Design**        | Built with SwiftUI for iPhone and iPad with Light and Dark Mode support, pull-to-refresh, and automatic syncing whenever you return to the app.                                            |
 
 ## How to Use
 
 1. Open **Clean Dial** and tap **Continue** to grant access to your Contacts.
-2. Under **Format Type**, select **International**, **National**, or **e.164**.
-3. Review the live before-and-after previews under **Contacts**, and uncheck any phone numbers you
-   want to leave unchanged.
-4. Tap the **Format** button in the bottom-right toolbar to update all checked contacts at once.
-5. _(Optional)_ If any entries appear under **Invalid Contacts**, tap a contact to open and fix its
-   phone number directly in-app.
+2. Pick a tool in the **Contacts Health Hub** (**Format Numbers**, **Country Codes**, **Duplicates**,
+   or **Invalid**).
+3. Review the live before-and-after previews (or tap **Preview** on a duplicate group), and uncheck
+   any items you want to leave unchanged.
+4. Tap the bottom action button to apply all selected updates at once.
+5. _(Optional)_ If any entries appear under **Invalid**, tap a contact to open and fix its phone
+   number directly in-app.
 
 ## App Store
 

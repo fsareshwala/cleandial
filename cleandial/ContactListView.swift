@@ -124,7 +124,7 @@ struct ContactListView: View {
         }
       } message: {
         Text(
-          "All unique phone numbers, emails, addresses, photos, and details will be combined onto one contact per group, and redundant cards will be deleted."
+          "All unique phone numbers, emails, addresses, photos, and accessible details will be combined onto the primary contact per group, and redundant cards will be deleted. Notes on each primary card are preserved."
         )
       }
       .disabled(isFormattingInProgress)

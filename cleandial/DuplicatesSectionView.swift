@@ -148,7 +148,7 @@ struct DuplicateGroupDetailSheet: View {
         }
       } message: {
         Text(
-          "All unique phone numbers, emails, addresses, photos, and details will be combined onto one contact, and \(group.cardCount - 1) redundant card(s) will be removed."
+          "All unique phone numbers, emails, addresses, photos, and accessible details will be combined onto the primary contact, and \(group.cardCount - 1) redundant card(s) will be removed. Notes on the primary card are preserved."
         )
       }
     }
@@ -219,7 +219,7 @@ struct DuplicateGroupDetailSheet: View {
       Text("Resulting Merged Contact")
     } footer: {
       Text(
-        "Items badged 'Combined' are brought over from duplicate cards so zero information is lost."
+        "Items badged 'Combined' are brought over from duplicate cards. Notes on the primary card are kept; iOS does not allow apps without a restricted notes entitlement to transfer notes from removed cards."
       )
     }
   }
