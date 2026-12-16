@@ -109,7 +109,9 @@ in `cleandialTests/cleandialTests.swift`.
 ### 7. Anonymous Usage Analytics & Crash Reporting
 
 - `AppDelegate` configures `FirebaseCore`, `FirebaseAnalyticsWithoutAdIdSupport`, and
-  `FirebaseCrashlytics` with `DEBUG` collection and ad-network registration disabled (`AGENTS.md §3`).
+  `FirebaseCrashlytics` with `Info.plist` collection and ad-network registration disabled by default
+  so `DEBUG` launches never start telemetry during `FirebaseApp.configure()`, while Release builds
+  explicitly enable Analytics and Crashlytics (`AGENTS.md §3`).
 - `FirebaseAnalyticsLogger` emits 15 typed `AnalyticsEvent` cases (`AnalyticsService.swift`):
   formatting (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`), format selection,
   country-code addition/default/override, duplicate merge (`merge_duplicates`) and preview

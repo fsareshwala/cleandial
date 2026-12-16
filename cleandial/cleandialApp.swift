@@ -13,6 +13,9 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     #if DEBUG
       Analytics.setAnalyticsCollectionEnabled(false)
       Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(false)
+    #else
+      Analytics.setAnalyticsCollectionEnabled(true)
+      Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(true)
     #endif
 
     return true

@@ -1152,6 +1152,13 @@ struct SupportingTypesTests {
     #expect(PrivacyPolicyView.policyText.contains(AppLinks.githubURLString))
   }
 
+  @Test func bundleInfoPlistDisablesDefaultTelemetryAndAdNetworkRegistration() {
+    let info = Bundle.main.infoDictionary
+    #expect(info?["FIREBASE_ANALYTICS_COLLECTION_ENABLED"] as? Bool == false)
+    #expect(info?["FirebaseCrashlyticsCollectionEnabled"] as? Bool == false)
+    #expect(info?["GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED"] as? Bool == false)
+  }
+
   @Test func addressBookHealthComputesPercentagesAndSummaryText() {
     let empty = AddressBookHealth(totalContacts: 0, pendingFormatCount: 0, invalidCount: 0)
     #expect(empty.percentage == 100)
