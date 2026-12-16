@@ -177,7 +177,7 @@ in `cleandialTests/cleandialTests.swift`.
   `DuplicateDetector` via `O(n)` hash buckets and two-phase Union-Find components across unique
   `CNContact.identifier`s (including 0-phone cards; respects iOS-linked cards via
   `CNContactFetchRequest.unifyResults = true`, never matching explicit distinct `+CC`s via national
-  digits or letting name-only edges pollute `.high` clusters):
+  digits or letting `.needsReview` edges absorb established `.high` clusters):
   - **Ready to Merge (checked):** Non-empty phone/email exact duplicates, or shared canonical
     phone+extension/email with identical, compatible (subset, 1-letter initial, missing middle name),
     or one-side-blank person names and no suffix (`Jr.`/`Sr.`) or birthday conflict, with **Select

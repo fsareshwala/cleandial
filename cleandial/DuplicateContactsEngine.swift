@@ -196,22 +196,16 @@ enum DuplicateDetector {
       highComponentSizes[root, default: 0] += 1
     }
 
-    let establishedHighRoots = Set(
-      highComponentSizes.compactMap { key, count in
-        if count >= 2 {
-          return key
-        } else {
-          return nil
-        }
-      }
-    )
+    for (root, count) in highComponentSizes where count >= 2 {
+      unionFind.markHighCluster(for: root)
+    }
 
     for edge in candidateEdges where edge.confidence == .needsReview {
       let rootLow = unionFind.find(edge.lowIndex)
       let rootHigh = unionFind.find(edge.highIndex)
-      let touchesEstablishedHighCluster =
-        establishedHighRoots.contains(rootLow) || establishedHighRoots.contains(rootHigh)
-      if !edge.sharesContactPoint && touchesEstablishedHighCluster && rootLow != rootHigh {
+      if rootLow != rootHigh
+        && (unionFind.isHighCluster(rootLow) || unionFind.isHighCluster(rootHigh))
+      {
         continue
       }
 
@@ -1387,10 +1381,17 @@ enum ContactMerger {
         for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
           if let donorAlt = donor.nonGregorianBirthday,
             let donorYear = donorAlt.year,
+            donorAlt.calendar?.identifier == existingAlt.calendar?.identifier,
+            donorAlt.isLeapMonth == existingAlt.isLeapMonth,
+            (existingAlt.era == nil || donorAlt.era == nil || existingAlt.era == donorAlt.era),
             donorAlt.month == existingAlt.month,
             donorAlt.day == existingAlt.day
           {
             existingAlt.year = donorYear
+            if existingAlt.era == nil {
+              existingAlt.era = donorAlt.era
+            }
+
             merged.nonGregorianBirthday = existingAlt
             newlyAddedFieldCount += 1
             break
@@ -2206,10 +2207,22 @@ enum ContactMerger {
 private struct UnionFind {
   private var parent: [Int]
   private var rank: [Int]
+  private var containsHighCluster: [Bool]
 
   init(count: Int) {
     self.parent = Array(0..<count)
     self.rank = Array(repeating: 0, count: count)
+    self.containsHighCluster = Array(repeating: false, count: count)
+  }
+
+  mutating func markHighCluster(for x: Int) {
+    let root = find(x)
+    containsHighCluster[root] = true
+  }
+
+  mutating func isHighCluster(_ x: Int) -> Bool {
+    let root = find(x)
+    return containsHighCluster[root]
   }
 
   mutating func find(_ x: Int) -> Int {
@@ -2227,13 +2240,17 @@ private struct UnionFind {
       return
     }
 
+    let mergedHasHigh = containsHighCluster[rootA] || containsHighCluster[rootB]
     if rank[rootA] < rank[rootB] {
       parent[rootA] = rootB
+      containsHighCluster[rootB] = mergedHasHigh
     } else if rank[rootA] > rank[rootB] {
       parent[rootB] = rootA
+      containsHighCluster[rootA] = mergedHasHigh
     } else {
       parent[rootB] = rootA
       rank[rootA] += 1
+      containsHighCluster[rootA] = mergedHasHigh
     }
   }
 }

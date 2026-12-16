@@ -2194,17 +2194,26 @@ struct DuplicateContactsTests {
     #expect(synthesized.phoneNumbers.count == 2)
     #expect(synthesized.postalAddresses.count == 3)
 
-    // 5. Two-phase Union-Find keeps a .high duplicate pair unpolluted by an unrelated same-name 3rd person.
+    // 5. Two-phase Union-Find keeps a .high duplicate pair unpolluted by an unrelated same-name 3rd person
+    // OR a spouse sharing a home landline, and nonGregorianBirthday year enrichment requires matching calendar & leapMonth.
     let david1 = makeCNContact(
       givenName: "David",
       familyName: "Kim",
-      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0111")]
+      phoneNumbers: [
+        (label: CNLabelPhoneNumberMobile, value: "+1 415-555-0111"),
+        (label: CNLabelHome, value: "+1 415-555-0100"),
+      ]
     )
     let david2 = makeCNContact(
       givenName: "David",
       familyName: "Kim",
       phoneNumbers: [(label: nil, value: "(415) 555-0111")],
       emails: ["david@home.io"]
+    )
+    let sarahSpouse = makeCNContact(
+      givenName: "Sarah",
+      familyName: "Kim",
+      phoneNumbers: [(label: CNLabelHome, value: "+1 415-555-0100")]
     )
     let unrelatedDavid = makeCNContact(
       givenName: "David",
@@ -2213,11 +2222,50 @@ struct DuplicateContactsTests {
       emails: ["dkim@othercorp.com"]
     )
     let davidGroups = DuplicateDetector.detectGroups(
-      from: [david1, david2, unrelatedDavid],
+      from: [unrelatedDavid, sarahSpouse, david1, david2],
       defaultRegionCode: "US"
     )
     #expect(davidGroups.count == 1)
     #expect(davidGroups[0].cardCount == 2)
     #expect(davidGroups[0].confidence == .high)
+
+    let lunarSurvivor = CNMutableContact()
+    lunarSurvivor.givenName = "Mei"
+    lunarSurvivor.familyName = "Lin"
+    lunarSurvivor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0166")
+      )
+    ]
+    var chineseYearless = DateComponents(calendar: Calendar(identifier: .chinese), month: 5, day: 8)
+    chineseYearless.isLeapMonth = false
+    lunarSurvivor.nonGregorianBirthday = chineseYearless
+
+    let hebrewDonor = CNMutableContact()
+    hebrewDonor.givenName = "Mei"
+    hebrewDonor.familyName = "Lin"
+    hebrewDonor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0166")
+      )
+    ]
+    var hebrewWithYear = DateComponents(
+      calendar: Calendar(identifier: .hebrew),
+      year: 5750,
+      month: 5,
+      day: 8
+    )
+    hebrewWithYear.isLeapMonth = false
+    hebrewDonor.nonGregorianBirthday = hebrewWithYear
+
+    let mismatchedLunarGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [lunarSurvivor.copy() as! CNContact, hebrewDonor.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(mismatchedLunarGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday?.year == nil)
   }
 }
