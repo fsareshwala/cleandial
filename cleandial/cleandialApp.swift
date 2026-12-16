@@ -1,5 +1,6 @@
 import FirebaseAnalytics
 import FirebaseCore
+import FirebaseCrashlytics
 import SwiftUI
 
 class AppDelegate: NSObject, UIApplicationDelegate {
@@ -11,6 +12,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
     #if DEBUG
       Analytics.setAnalyticsCollectionEnabled(false)
+      Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(false)
     #endif
 
     return true
