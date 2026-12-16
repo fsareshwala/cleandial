@@ -87,10 +87,14 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`). Unp
 - Top-trailing `info.circle` opens `AboutView` (`Sheet.about`): `AppIconInApp`, title
   (`Clean Dial`), version (`Util.appVersion()`), **Privacy Policy** (`NavigationLink` →
   `PrivacyPolicyView`), **Share Clean Dial** (`ShareLink`), **Report a Bug**, **Source Code** (URLs
-  from `AppLinks`), and **Other Apps from the Developer** via `ios-shared`'s `OtherAppsView`
-  (auto-excluding Clean Dial, listing `Forecash`; logs `.tapOtherApp(name: app.appName)`).
+  from `AppLinks`; all link titles styled with `Color.primary`, accent-tinted icons, and
+  `Color.secondary` subtitle for Source Code), and **Other Apps from the Developer** via
+  `ios-shared`'s `OtherAppsView` (auto-excluding Clean Dial, listing `Forecash`; logs
+  `.tapOtherApp(name: app.appName)`).
 - **Rationale:** Unifies metadata, open-source/privacy transparency, sharing, issue reporting, and
-  cross-promotion in one `Sheet` flow while sharing app-catalog assets across apps via `ios-shared`.
+  cross-promotion in one `Sheet` flow while sharing app-catalog assets across apps via `ios-shared`;
+  explicit `Color.primary` / `Color.secondary` avoids SwiftUI `Link` / `ShareLink` tinting row
+  titles and subtitles blue inside `Form`.
 - **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `Util.swift`, `Sheet.swift`,
   `ios-shared` (`OtherApps`), `cleandialTests/cleandialTests.swift`.
 
