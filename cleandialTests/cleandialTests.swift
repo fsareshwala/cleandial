@@ -1299,6 +1299,25 @@ struct ContactListViewModelTests {
     ]
     await viewModel.getContacts()
     #expect(viewModel.validContacts.map(\.name) == ["AfterCancel"])
+
+    // Default initialization is side-effect-free so SwiftUI @State re-evaluations never spawn leaked
+    // background scans; loadInitialContactsIfNeeded() scans once on view appearance.
+    let lazyStore = MockContactStore()
+    lazyStore.contactsToStream = [
+      makeContact(givenName: "MountedOnce", phoneNumber: "+1 415-555-0177")
+    ]
+    let lazyVM = ContactListViewModel(
+      contactStore: lazyStore,
+      analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(defaultRegion: "US")
+    )
+    try? await Task.sleep(nanoseconds: 15_000_000)
+    #expect(lazyStore.fetchCallCount == 0)
+
+    await lazyVM.loadInitialContactsIfNeeded()
+    await lazyVM.loadInitialContactsIfNeeded()
+    #expect(lazyStore.fetchCallCount == 1)
+    #expect(lazyVM.validContacts.map(\.name) == ["MountedOnce"])
   }
 }
 

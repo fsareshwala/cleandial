@@ -103,6 +103,7 @@ final class ContactListViewModel {
   private let contactStore: any ContactStoreProviding
   private let analytics: any AnalyticsLogging
   private let preferences: CountryCodePreferences
+  private var hasStartedInitialLoad = false
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
   private var activeFetchSession: FetchLoopSession?
@@ -140,7 +141,7 @@ final class ContactListViewModel {
     analytics: any AnalyticsLogging = FirebaseAnalyticsLogger.shared,
     preferences: CountryCodePreferences = CountryCodePreferences(),
     batchSize: Int = 50,
-    loadOnInit: Bool = true
+    loadOnInit: Bool = false
   ) {
     self.contactStore = contactStore
     self.analytics = analytics
@@ -153,6 +154,7 @@ final class ContactListViewModel {
     }
 
     if loadOnInit {
+      self.hasStartedInitialLoad = true
       Task {
         await getContacts()
       }
@@ -652,6 +654,18 @@ final class ContactListViewModel {
     }
 
     await startOrJoinFetchLoop()
+  }
+
+  func loadInitialContactsIfNeeded() async {
+    guard !hasStartedInitialLoad && !hasCompletedInitialLoad else {
+      return
+    }
+
+    hasStartedInitialLoad = true
+    await getContacts()
+    if !hasCompletedInitialLoad {
+      hasStartedInitialLoad = false
+    }
   }
 
   func getContacts() async {

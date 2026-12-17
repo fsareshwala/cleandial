@@ -62,7 +62,10 @@ struct MainView: View {
     }
     .onChange(of: scenePhase) {
       if scenePhase == .active {
-        authorizationStatus = ContactStoreService.shared.authorizationStatus()
+        let currentStatus = ContactStoreService.shared.authorizationStatus()
+        if currentStatus != authorizationStatus {
+          authorizationStatus = currentStatus
+        }
       }
     }
   }

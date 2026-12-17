@@ -49,6 +49,9 @@ struct ContactListView: View {
       .listSectionSpacing(.compact)
       .navigationTitle("Clean Dial")
       .navigationBarTitleDisplayMode(.large)
+      .task {
+        await viewModel.loadInitialContactsIfNeeded()
+      }
       .refreshable {
         FirebaseAnalyticsLogger.shared.log(.refreshContacts)
         await viewModel.getContacts()

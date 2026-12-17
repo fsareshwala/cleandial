@@ -60,7 +60,7 @@ in `cleandialTests/cleandialTests.swift`.
   off-thread, preserves user selections/overrides across refreshes via deterministic `Contact.id`
   validated against the raw phone string (retaining failed items' selections on partial saves and
   clearing all cached state on permission revocation), sorts via `localizedCaseInsensitiveCompare`
-  (fallback `"Unknown name"`), and reloads on `init` / `MainView` `.active` `scenePhase`,
+  (fallback `"Unknown name"`), and reloads on initial appearance, `.active` `scenePhase`,
   `.refreshable`, detail-sheet dismissal, and post-save.
 - **Rationale:** Auto-refreshing reflects external Contacts edits immediately; streaming 0-phone
   cards enables phone-only + email-only duplicate matching without altering per-number views.
