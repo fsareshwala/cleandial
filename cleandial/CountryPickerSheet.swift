@@ -93,27 +93,14 @@ struct CountryPickerSheet: View {
   }
 
   private var filteredOptions: [CountryOption] {
-    let query = trimmedQuery.lowercased()
+    let query = trimmedQuery
     let baseOptions = availableCatalogOptions
     guard !query.isEmpty else {
       return baseOptions
     }
 
-    let strippedPlusQuery = query.replacingOccurrences(of: "+", with: "")
     return baseOptions.filter { option in
-      if option.localizedName.lowercased().contains(query) {
-        return true
-      }
-
-      if option.regionCode.lowercased().contains(query) {
-        return true
-      }
-
-      if !strippedPlusQuery.isEmpty && String(option.callingCode).hasPrefix(strippedPlusQuery) {
-        return true
-      }
-
-      return false
+      return option.matchesSearchQuery(query)
     }
   }
 
@@ -295,8 +282,7 @@ struct ActiveCountriesSheet: View {
     let defaultUpper = defaultRegionCode.uppercased()
     let detectedSet = Set(detectedRegions.map { $0.regionCode.uppercased() })
     let currentPinned = pinnedSet
-    let query = trimmedQuery.lowercased()
-    let strippedPlus = query.replacingOccurrences(of: "+", with: "")
+    let query = trimmedQuery
 
     return CountryCatalog.allOptions.filter { option in
       if option.regionCode == defaultUpper {
@@ -307,23 +293,7 @@ struct ActiveCountriesSheet: View {
         return false
       }
 
-      if query.isEmpty {
-        return true
-      }
-
-      if option.localizedName.lowercased().contains(query) {
-        return true
-      }
-
-      if option.regionCode.lowercased().contains(query) {
-        return true
-      }
-
-      if !strippedPlus.isEmpty && String(option.callingCode).hasPrefix(strippedPlus) {
-        return true
-      }
-
-      return false
+      return option.matchesSearchQuery(query)
     }
   }
 

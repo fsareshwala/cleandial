@@ -2010,6 +2010,24 @@ struct CountryCodeInferenceTests {
       ) == nil
     )
   }
+
+  @Test func countryOptionSearchMatchesPlusPrefixCallingCodeISOAndName() {
+    let india = try! #require(CountryCatalog.option(for: "IN"))
+    let us = try! #require(CountryCatalog.option(for: "US"))
+
+    #expect(india.matchesSearchQuery(""))
+    #expect(india.matchesSearchQuery("+"))
+    #expect(us.matchesSearchQuery(" + "))
+    #expect(india.matchesSearchQuery("+9"))
+    #expect(india.matchesSearchQuery("+91"))
+    #expect(india.matchesSearchQuery("+ 91"))
+    #expect(india.matchesSearchQuery("91"))
+    #expect(india.matchesSearchQuery("IN"))
+    #expect(india.matchesSearchQuery("india"))
+    #expect(!us.matchesSearchQuery("+91"))
+    #expect(!india.matchesSearchQuery("++"))
+    #expect(!india.matchesSearchQuery("zzz"))
+  }
 }
 
 // MARK: - Duplicate Contacts Detection & Merging Tests

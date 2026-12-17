@@ -148,7 +148,8 @@ in `cleandialTests/cleandialTests.swift`.
 
 - `Country Codes` renders a region config card (**Default Country** picker persisted in
   `CountryCodePreferences` and **Active Countries** sheet listing auto-detected + user-pinned
-  `CountryCatalog` regions across ~240 ISO territories with swipe-left unpinning) above resolved rows
+  `CountryCatalog` regions across ~240 ISO territories with swipe-left unpinning, searchable by
+  country name, ISO code, or `+callingCode` prefix) above resolved rows
   (or "All Country Codes Present" `EmptyStateRowView`).
 - `CountryCodeResolver` forms a personal candidate pool (default + address-book `+CC`/postal +
   user-pinned + contact-hint regions), preserves extensions (`ext.`, `x`, `;ext=`, `(ext. ...)`),

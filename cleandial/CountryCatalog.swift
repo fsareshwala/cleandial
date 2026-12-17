@@ -23,6 +23,32 @@ struct CountryOption: Identifiable, Equatable, Hashable, Sendable {
   var fullDisplayName: String {
     "\(flagEmoji) \(localizedName) (+\(callingCode))"
   }
+
+  func matchesSearchQuery(_ rawQuery: String) -> Bool {
+    let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if query.isEmpty {
+      return true
+    }
+
+    if localizedName.lowercased().contains(query) {
+      return true
+    }
+
+    if regionCode.lowercased().contains(query) {
+      return true
+    }
+
+    let compactCallingQuery = query.components(separatedBy: .whitespacesAndNewlines).joined()
+    if compactCallingQuery.hasPrefix("+") {
+      return "+\(callingCode)".hasPrefix(compactCallingQuery)
+    }
+
+    if String(callingCode).hasPrefix(compactCallingQuery) {
+      return true
+    }
+
+    return false
+  }
 }
 
 /// Thread-safe static lookup catalog for all ISO countries and calling codes in `PhoneNumberKit`.
