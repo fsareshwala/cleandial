@@ -568,6 +568,27 @@ final class ContactListViewModel {
     }
   }
 
+  // MARK: - vCard Backup Export
+
+  func prepareVCardBackupDocument() async -> VCardBackupDocument? {
+    let snapshotContacts = allUniqueDeviceContactsCache
+    guard !snapshotContacts.isEmpty else {
+      operationErrorMessage = "There are no contacts available to export."
+      return nil
+    }
+
+    do {
+      let data = try await Task.detached(priority: .userInitiated) {
+        try VCardBackupExporter.makeVCardData(from: snapshotContacts)
+      }.value
+      analytics.log(.exportVCardBackup)
+      return VCardBackupDocument(data: data)
+    } catch {
+      operationErrorMessage = "Could not build the vCard backup archive on-device."
+      return nil
+    }
+  }
+
   // MARK: - Formatting Selection Actions
 
   func toggleSelection(for contactID: String) {

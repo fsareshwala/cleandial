@@ -334,4 +334,27 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.addressBookHealth.isAllClean)
     #expect(analytics.events.contains(.filterContainer(isFiltered: true)))
   }
+
+  @Test func vCardBackupExporterSerializesSanitizedChunksWithoutNoteKeyExceptions() throws {
+    let contact1 = makeTestCNContact(
+      givenName: "Priya",
+      familyName: "Patel",
+      organizationName: "Clean Dial Labs",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0155")],
+      emails: [(label: CNLabelWork, value: "priya@cleandial.dev")],
+      hasPhoto: true
+    )
+    let contact2 = makeTestCNContact(
+      givenName: "Mateo",
+      familyName: "Silva",
+      phones: [(label: CNLabelHome, value: "+44 20 7946 0958")]
+    )
+
+    let data = try VCardBackupExporter.makeVCardData(from: [contact1, contact2], chunkSize: 1)
+    #expect(!data.isEmpty)
+    let parsedBack = try CNContactVCardSerialization.contacts(with: data)
+    #expect(parsedBack.count == 2)
+    #expect(parsedBack.map(\.givenName).sorted() == ["Mateo", "Priya"])
+    #expect(VCardBackupExporter.defaultFilename().hasSuffix(".vcf"))
+  }
 }

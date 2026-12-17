@@ -1,5 +1,6 @@
 import Contacts
 import SwiftUI
+import UniformTypeIdentifiers
 
 private struct HydratedDetailContact: Identifiable {
   let id: String
@@ -37,6 +38,9 @@ struct ContactListView: View {
   @State private var pendingSingleMergeGroupID: String?
   @State private var showingMergeConfirmation: Bool = false
   @State private var showingIgnoredItemsSheet: Bool = false
+  @State private var backupDocumentToExport: VCardBackupDocument?
+  @State private var showingBackupExporter: Bool = false
+  @State private var isPreparingBackup: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
 
@@ -125,6 +129,17 @@ struct ContactListView: View {
           }
         )
       }
+      .fileExporter(
+        isPresented: $showingBackupExporter,
+        document: backupDocumentToExport,
+        contentType: .vCard,
+        defaultFilename: VCardBackupExporter.defaultFilename()
+      ) { result in
+        backupDocumentToExport = nil
+        if case .failure = result {
+          viewModel.operationErrorMessage = "Could not save the exported vCard backup file."
+        }
+      }
       .alert(
         "Couldn't Save All Changes",
         isPresented: operationErrorBinding
@@ -165,6 +180,16 @@ struct ContactListView: View {
       .toolbar {
         ToolbarItemGroup(placement: .topBarTrailing) {
           Menu {
+            Button {
+              startVCardBackupExport()
+            } label: {
+              Label("Export Contacts Backup (.vcf)", systemImage: "square.and.arrow.up")
+            }
+            .disabled(
+              viewModel.addressBookHealth.totalContactCards == 0
+                && viewModel.validContacts.isEmpty
+            )
+
             Button {
               showingIgnoredItemsSheet = true
             } label: {
@@ -912,6 +937,10 @@ struct ContactListView: View {
   // MARK: - Formatting Overlay & Actions
 
   private var overlayProgressText: String {
+    if isPreparingBackup {
+      return "Preparing Backup..."
+    }
+
     switch viewModel.selectedCategory {
     case .formatNumbers:
       return "Formatting..."
@@ -1005,6 +1034,24 @@ struct ContactListView: View {
     Task {
       await viewModel.mergeSingleDuplicateGroup(id: groupID)
       isFormattingInProgress = false
+    }
+  }
+
+  private func startVCardBackupExport() {
+    guard !isFormattingInProgress else {
+      return
+    }
+
+    isPreparingBackup = true
+    isFormattingInProgress = true
+    Task {
+      let document = await viewModel.prepareVCardBackupDocument()
+      isFormattingInProgress = false
+      isPreparingBackup = false
+      if let document {
+        backupDocumentToExport = document
+        showingBackupExporter = true
+      }
     }
   }
 }

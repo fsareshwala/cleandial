@@ -32,8 +32,9 @@ merges duplicates losslessly, and repairs invalid numbers with previews and sele
 - **Required & Restricted `Contacts` Keys:** `ContactStoreService.fetchContactRecords()` and
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   and `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, deferring
-  `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)` and
-  full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)` (avoids bulk image OOM and
+  `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)`,
+  full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)`, and serializing `.vcf` backups
+  via freshly initialized `CNMutableContact` chunks (avoids bulk image OOM and
   `CNPropertyNotFetchedException`). Never fetch restricted `CNContactNoteKey`.
 - **Streaming & Re-entrancy Guard:** `fetchContactRecords()` / `fetchContacts()` stream
   `AsyncStream<StreamedContactRecord>` / `AsyncStream<Contact>` on a cancellation-aware detached
