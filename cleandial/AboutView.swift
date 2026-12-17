@@ -106,8 +106,8 @@ struct AboutView: View {
       if let githubIssuesURL = AppLinks.githubIssues {
         Link(destination: githubIssuesURL) {
           AboutActionLabel(
-            title: "Report a Bug",
-            systemImage: "exclamationmark.circle"
+            title: "Bugs or Feature Requests",
+            systemImage: "text.bubble"
           )
         }
       }

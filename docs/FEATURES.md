@@ -107,9 +107,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   (`AppIconInApp`, `Clean Dial`, `Util.appVersion()` + `100% On-Device` badges); `About` rows
   (**Privacy Policy** → `PrivacyPolicyView` covering non-note contact/container scope, in-memory
   contact/undo state, local country preferences, SHA-256 ignore hashes, user-initiated `.vcf`
-  exports, non-IDFA Firebase telemetry, and `AppLinks`; **Share Clean Dial** `ShareLink`; **Report a
-  Bug**; **Source Code**); and `Other Apps from the Developer` (`OtherAppsView`, listing `Forecash`
-  and logging `.tapOtherApp(name: app.appName)`).
+  exports, non-IDFA Firebase telemetry, and `AppLinks`; **Share Clean Dial** `ShareLink`; **Bugs or
+  Feature Requests**; **Source Code**); and `Other Apps from the Developer` (`OtherAppsView`,
+  listing `Forecash` and logging `.tapOtherApp(name: app.appName)`).
 - **Rationale:** Scales with Dynamic Type while keeping privacy disclosures aligned with storage.
 - **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `ContactListView.swift`, `Util.swift`,
   `Sheet.swift`, `ios-shared` (`OtherApps`).
