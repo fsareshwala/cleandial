@@ -48,9 +48,9 @@ struct DuplicateGroupRowView: View {
         HStack(spacing: 6) {
           Button(action: onTapPreview) {
             HStack(spacing: 3) {
-              Image(systemName: "eye")
+              Image(systemName: previewButtonIcon)
                 .font(.system(size: 10, weight: .semibold))
-              Text("Preview")
+              Text(previewButtonLabel)
                 .font(.caption2.weight(.semibold))
             }
             .foregroundStyle(.purple)
@@ -81,6 +81,22 @@ struct DuplicateGroupRowView: View {
     .padding(.vertical, 3)
   }
 
+  private var previewButtonIcon: String {
+    if group.customization.isDefault {
+      return "slider.horizontal.3"
+    } else {
+      return "checkmark.seal.fill"
+    }
+  }
+
+  private var previewButtonLabel: String {
+    if group.customization.isDefault {
+      return "Preview"
+    } else {
+      return "Customized"
+    }
+  }
+
   private var selectionAccessibilityValue: String {
     if group.isChecked {
       return "Selected"
@@ -106,10 +122,11 @@ struct DuplicateGroupRowView: View {
   }
 }
 
-// MARK: - Side-by-Side Duplicate Merge Preview Sheet
+// MARK: - Interactive Duplicate Merge Preview & Customization Sheet
 
 struct DuplicateGroupDetailSheet: View {
   let group: DuplicateGroup
+  let onUpdateCustomization: (DuplicateMergeCustomization) -> Void
   let onMergeGroup: () -> Void
 
   @Environment(\.dismiss) private var dismiss
@@ -119,6 +136,10 @@ struct DuplicateGroupDetailSheet: View {
     NavigationStack {
       List {
         mergedResultSection
+        if showsCustomizationPickersSection {
+          winnerCustomizationSection
+        }
+
         sourceCardsSection
       }
       .listStyle(.insetGrouped)
@@ -128,6 +149,14 @@ struct DuplicateGroupDetailSheet: View {
         ToolbarItem(placement: .cancellationAction) {
           Button("Close") {
             dismiss()
+          }
+        }
+
+        if !group.customization.isDefault {
+          ToolbarItem(placement: .primaryAction) {
+            Button("Reset") {
+              onUpdateCustomization(DuplicateMergeCustomization())
+            }
           }
         }
       }
@@ -148,10 +177,42 @@ struct DuplicateGroupDetailSheet: View {
         }
       } message: {
         Text(
-          "All unique phone numbers, emails, addresses, photos, and accessible details will be combined onto the primary contact, and \(group.cardCount - 1) redundant card(s) will be removed. Notes on the primary card are preserved."
+          "Selected phone numbers, emails, addresses, photos, and details will be combined onto the primary contact, and \(group.cardCount - 1) redundant card(s) will be removed. Notes on the primary card are preserved."
         )
       }
     }
+  }
+
+  private var distinctNamedSourceCards: [DuplicateSourceCardSummary] {
+    var seenNames: Set<String> = []
+    var unique: [DuplicateSourceCardSummary] = []
+    for summary in group.sourceSummaries {
+      let trimmed = summary.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty && trimmed != "Unknown name" && !seenNames.contains(trimmed) {
+        seenNames.insert(trimmed)
+        unique.append(summary)
+      }
+    }
+
+    return unique
+  }
+
+  private var photoBearingSourceCards: [DuplicateSourceCardSummary] {
+    return group.sourceSummaries.filter(\.hasPhoto)
+  }
+
+  private var showsCustomizationPickersSection: Bool {
+    if distinctNamedSourceCards.count >= 2 || photoBearingSourceCards.count >= 2 {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private var includedContactPointCount: Int {
+    let phoneCount = group.mergedPreview.phones.filter(\.isIncluded).count
+    let emailCount = group.mergedPreview.emails.filter(\.isIncluded).count
+    return phoneCount + emailCount
   }
 
   private var mergedResultSection: some View {
@@ -196,7 +257,11 @@ struct DuplicateGroupDetailSheet: View {
         mergedFieldRow(
           icon: "phone.fill",
           item: phone,
-          monospaced: true
+          monospaced: true,
+          canToggleOff: !phone.isIncluded || includedContactPointCount > 1,
+          onToggle: {
+            togglePhoneInclusion(phone)
+          }
         )
       }
 
@@ -204,7 +269,11 @@ struct DuplicateGroupDetailSheet: View {
         mergedFieldRow(
           icon: "envelope.fill",
           item: email,
-          monospaced: false
+          monospaced: false,
+          canToggleOff: !email.isIncluded || includedContactPointCount > 1,
+          onToggle: {
+            toggleEmailInclusion(email)
+          }
         )
       }
 
@@ -212,20 +281,110 @@ struct DuplicateGroupDetailSheet: View {
         mergedFieldRow(
           icon: "mappin.and.ellipse",
           item: address,
-          monospaced: false
+          monospaced: false,
+          canToggleOff: true,
+          onToggle: {
+            toggleAddressInclusion(address)
+          }
         )
       }
     } header: {
       Text("Resulting Merged Contact")
     } footer: {
       Text(
-        "Items badged 'Combined' are brought over from duplicate cards. Notes on the primary card are kept; iOS does not allow apps without a restricted notes entitlement to transfer notes from removed cards."
+        "Tap any phone, email, or address above to include or exclude it from the merged contact. Notes on the primary card are kept; iOS does not allow apps without a restricted notes entitlement to transfer notes from removed cards."
       )
     }
   }
 
+  private var winnerCustomizationSection: some View {
+    Section("Customize Winning Details") {
+      if distinctNamedSourceCards.count >= 2 {
+        Menu {
+          Button("Automatic (\(defaultNameLabel))") {
+            var next = group.customization
+            next.preferredNameSourceID = nil
+            onUpdateCustomization(next)
+          }
+
+          ForEach(distinctNamedSourceCards) { card in
+            Button(card.displayName) {
+              var next = group.customization
+              next.preferredNameSourceID = card.id
+              onUpdateCustomization(next)
+            }
+          }
+        } label: {
+          HStack {
+            Label("Winning Name", systemImage: "textformat")
+              .foregroundStyle(Color.primary)
+            Spacer()
+            Text(group.mergedPreview.displayName)
+              .font(.subheadline)
+              .foregroundStyle(Color.secondary)
+              .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(Color(uiColor: .tertiaryLabel))
+          }
+        }
+      }
+
+      if photoBearingSourceCards.count >= 2 {
+        Menu {
+          ForEach(Array(photoBearingSourceCards.enumerated()), id: \.element.id) { idx, card in
+            Button("Card \(idx + 1): \(card.displayName)") {
+              var next = group.customization
+              next.preferredPhotoSourceID = card.id
+              onUpdateCustomization(next)
+            }
+          }
+        } label: {
+          HStack {
+            Label("Winning Photo", systemImage: "person.crop.square")
+              .foregroundStyle(Color.primary)
+            Spacer()
+            Text(activePhotoCardLabel)
+              .font(.subheadline)
+              .foregroundStyle(Color.secondary)
+              .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(Color(uiColor: .tertiaryLabel))
+          }
+        }
+      }
+    }
+  }
+
+  private var defaultNameLabel: String {
+    if let first = distinctNamedSourceCards.first {
+      return first.displayName
+    }
+
+    return group.mergedPreview.displayName
+  }
+
+  private var activePhotoCardLabel: String {
+    if let preferredID = group.customization.preferredPhotoSourceID,
+      let match = photoBearingSourceCards.first(where: { $0.id == preferredID })
+    {
+      return match.displayName
+    }
+
+    if let primaryPhoto = photoBearingSourceCards.first(where: \.isPrimarySurvivor) {
+      return primaryPhoto.displayName
+    }
+
+    if let fallback = photoBearingSourceCards.first {
+      return fallback.displayName
+    }
+
+    return "Automatic"
+  }
+
   private var sourceCardsSection: some View {
-    Section("Source Cards (\(group.cardCount))") {
+    Section {
       ForEach(group.sourceSummaries) { card in
         VStack(alignment: .leading, spacing: 6) {
           HStack {
@@ -234,12 +393,28 @@ struct DuplicateGroupDetailSheet: View {
 
             Spacer()
 
-            Text(sourceRoleBadgeText(for: card))
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(sourceRoleBadgeColor(for: card))
-              .padding(.horizontal, 8)
-              .padding(.vertical, 2)
-              .background(sourceRoleBadgeColor(for: card).opacity(0.14), in: Capsule())
+            if card.isPrimarySurvivor {
+              Text("Primary Card")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.green)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Color.green.opacity(0.14), in: Capsule())
+            } else {
+              Button {
+                var next = group.customization
+                next.preferredSurvivorID = card.id
+                onUpdateCustomization(next)
+              } label: {
+                Text("Make Primary")
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(.purple)
+                  .padding(.horizontal, 8)
+                  .padding(.vertical, 3)
+                  .background(Color.purple.opacity(0.14), in: Capsule())
+              }
+              .buttonStyle(.borderless)
+            }
           }
 
           if let org = card.organizationSummary {
@@ -282,7 +457,54 @@ struct DuplicateGroupDetailSheet: View {
         }
         .padding(.vertical, 4)
       }
+    } header: {
+      Text("Source Cards (\(group.cardCount))")
+    } footer: {
+      Text(
+        "Tap Make Primary on another card if you want to keep that card's contact identifier and notes."
+      )
     }
+  }
+
+  private func togglePhoneInclusion(_ item: MergedPreviewValue) {
+    var next = group.customization
+    if item.isIncluded {
+      guard includedContactPointCount > 1 else {
+        return
+      }
+
+      next.excludedPhoneKeys.insert(item.selectionKey)
+    } else {
+      next.excludedPhoneKeys.remove(item.selectionKey)
+    }
+
+    onUpdateCustomization(next)
+  }
+
+  private func toggleEmailInclusion(_ item: MergedPreviewValue) {
+    var next = group.customization
+    if item.isIncluded {
+      guard includedContactPointCount > 1 else {
+        return
+      }
+
+      next.excludedEmailKeys.insert(item.selectionKey)
+    } else {
+      next.excludedEmailKeys.remove(item.selectionKey)
+    }
+
+    onUpdateCustomization(next)
+  }
+
+  private func toggleAddressInclusion(_ item: MergedPreviewValue) {
+    var next = group.customization
+    if item.isIncluded {
+      next.excludedAddressKeys.insert(item.selectionKey)
+    } else {
+      next.excludedAddressKeys.remove(item.selectionKey)
+    }
+
+    onUpdateCustomization(next)
   }
 
   @ViewBuilder
@@ -341,58 +563,80 @@ struct DuplicateGroupDetailSheet: View {
   private func mergedFieldRow(
     icon: String,
     item: MergedPreviewValue,
-    monospaced: Bool
+    monospaced: Bool,
+    canToggleOff: Bool,
+    onToggle: @escaping () -> Void
   ) -> some View {
-    HStack(spacing: 10) {
-      Image(systemName: icon)
-        .font(.caption)
-        .foregroundStyle(.purple)
-        .frame(width: 20)
-        .accessibilityHidden(true)
+    Button(action: onToggle) {
+      HStack(spacing: 10) {
+        Image(systemName: icon)
+          .font(.caption)
+          .foregroundStyle(fieldIconColor(for: item))
+          .frame(width: 20)
+          .accessibilityHidden(true)
 
-      VStack(alignment: .leading, spacing: 1) {
-        if monospaced {
-          Text(item.value)
-            .font(.subheadline)
-            .monospacedDigit()
-        } else {
-          Text(item.value)
-            .font(.subheadline)
+        VStack(alignment: .leading, spacing: 1) {
+          if monospaced {
+            Text(item.value)
+              .font(.subheadline)
+              .monospacedDigit()
+              .strikethrough(!item.isIncluded)
+              .foregroundStyle(fieldTextColor(for: item))
+          } else {
+            Text(item.value)
+              .font(.subheadline)
+              .strikethrough(!item.isIncluded)
+              .foregroundStyle(fieldTextColor(for: item))
+          }
+
+          if !item.label.isEmpty {
+            Text(item.label)
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
         }
 
-        if !item.label.isEmpty {
-          Text(item.label)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+        Spacer()
+
+        if item.isNewlyCombined && item.isIncluded {
+          Text("Combined")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.purple)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.purple.opacity(0.14), in: Capsule())
         }
-      }
 
-      Spacer()
-
-      if item.isNewlyCombined {
-        Text("Combined")
-          .font(.caption2.weight(.semibold))
-          .foregroundStyle(.purple)
-          .padding(.horizontal, 7)
-          .padding(.vertical, 2)
-          .background(Color.purple.opacity(0.14), in: Capsule())
+        SelectionIndicatorView(isSelected: item.isIncluded)
+          .opacity(toggleOpacity(canToggleOff: canToggleOff))
       }
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .disabled(item.isIncluded && !canToggleOff)
   }
 
-  private func sourceRoleBadgeText(for card: DuplicateSourceCardSummary) -> String {
-    if card.isPrimarySurvivor {
-      return "Primary Card"
-    } else {
-      return "Will Merge"
-    }
-  }
-
-  private func sourceRoleBadgeColor(for card: DuplicateSourceCardSummary) -> Color {
-    if card.isPrimarySurvivor {
-      return .green
-    } else {
+  private func fieldIconColor(for item: MergedPreviewValue) -> Color {
+    if item.isIncluded {
       return .purple
+    } else {
+      return .secondary
+    }
+  }
+
+  private func fieldTextColor(for item: MergedPreviewValue) -> Color {
+    if item.isIncluded {
+      return .primary
+    } else {
+      return .secondary
+    }
+  }
+
+  private func toggleOpacity(canToggleOff: Bool) -> Double {
+    if canToggleOff {
+      return 1.0
+    } else {
+      return 0.45
     }
   }
 }

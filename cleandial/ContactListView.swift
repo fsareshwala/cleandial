@@ -97,6 +97,9 @@ struct ContactListView: View {
         if let group = viewModel.duplicateGroups.first(where: { $0.id == target.id }) {
           DuplicateGroupDetailSheet(
             group: group,
+            onUpdateCustomization: { updatedCustomization in
+              viewModel.updateDuplicateGroupCustomization(updatedCustomization, for: group.id)
+            },
             onMergeGroup: {
               pendingSingleMergeGroupID = group.id
             }

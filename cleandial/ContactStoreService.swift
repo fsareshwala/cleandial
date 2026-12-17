@@ -342,7 +342,9 @@ struct ContactStoreService: ContactStoreProviding {
 
     // If imageData key is already loaded in memory (e.g., synthesized CNMutableContact), assign directly.
     if operation.survivorMutableContact.isKeyAvailable(CNContactImageDataKey) {
-      if operation.survivorMutableContact.imageData != nil {
+      if operation.survivorMutableContact.imageData != nil
+        && donorID == operation.survivorIdentifier
+      {
         return operation.survivorMutableContact
       }
     }
@@ -380,10 +382,7 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     copyBulkMergedFields(from: operation.survivorMutableContact, to: targetMutable)
-    if targetMutable.imageData == nil {
-      targetMutable.imageData = donorImage
-    }
-
+    targetMutable.imageData = donorImage
     return targetMutable
   }
 

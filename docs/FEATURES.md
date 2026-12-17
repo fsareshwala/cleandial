@@ -170,7 +170,7 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   `CountryPickerSheet.swift`, `ContactListViewModel.swift`, `ContactListView.swift`,
   `ContactStoreService.swift`.
 
-### 10. Duplicate Contact Detection, Preview & Non-Destructive Merging
+### 10. Duplicate Contact Detection, Interactive Merge Customization & Non-Destructive Merging
 
 - `Duplicates` lists multi-card clusters (or "No Duplicate Contacts" `EmptyStateRowView`) found by
   `DuplicateDetector` via `O(n)` hash buckets + two-phase Union-Find over unique
@@ -184,9 +184,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   - **Needs Review (unchecked):** Same full/org name without shared phone/email (0-phone/0-email or
     phone-only + email-only splits), ambiguous bare national-digit matches, main-line vs. extension
     pairs, org-only + person pairs, or shared phone/email with name/suffix/birthday conflicts.
-- `DuplicateGroupRowView` renders overlapping monograms, card-count badge, reason pill, summary, and
-  **Preview** → `DuplicateGroupDetailSheet` bound by `group.id` (logs `.viewDuplicatePreview`; shows
-  `+ Added` badges above `Kept as Primary` / `Merged & Removed` cards + single-group merge CTA).
+- `DuplicateGroupRowView` renders monograms, card-count badge, reason, and **Preview** /
+  **Customized** → `DuplicateGroupDetailSheet` bound by `group.id` (logs `.viewDuplicatePreview`;
+  supports `DuplicateMergeCustomization` so users can tap **Make Primary** on any source card, pick
+  a **Winning Name** or **Winning Photo** when cards differ, toggle individual phones, emails, and
+  postal addresses on/off while safeguarding at least one contact point, or **Reset** to automatic
+  defaults). Customizations persist across refreshes in `ContactListViewModel`.
 - Purple CTA (`"Merge N Duplicate Groups"`) confirms via `.confirmationDialog` then runs
   `ContactStoreService.mergeDuplicateGroups(_:)` (logging `.mergeDuplicates(groupCount:)` for
   succeeded groups): `ContactMerger` mutates the richest survivor `CNContact` in-place—retaining

@@ -80,4 +80,72 @@ struct CleanupEnhancementsTests {
     #expect(resultingPhones[0].label == CNLabelPhoneNumberMobile)
     #expect(resultingPhones[1].value.stringValue == "+1 415-555-0142 ext. 204")
   }
+
+  @Test func interactiveMergeCustomizationSelectsPrimaryNamePhotoAndExcludesFieldsSafely() {
+    let cardA = makeTestCNContact(
+      givenName: "Robert",
+      middleName: "J.",
+      familyName: "Smith",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0100")],
+      emails: [
+        (label: CNLabelHome, value: "rob@home.io"),
+        (label: CNLabelWork, value: "old-job@legacy.com"),
+      ],
+      streets: ["100 Old St"],
+      hasPhoto: true
+    )
+    let cardB = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Smith",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0100")],
+      emails: [(label: CNLabelHome, value: "bob@current.io")],
+      hasPhoto: true
+    )
+
+    let initialGroup = try! #require(
+      DuplicateDetector.detectGroups(from: [cardA, cardB], defaultRegionCode: "US").first
+    )
+    #expect(initialGroup.mergeOperation.survivorIdentifier == cardA.identifier)
+
+    let staleEmailKey = try! #require(
+      initialGroup.mergedPreview.emails.first(where: { $0.value == "old-job@legacy.com" })?
+        .selectionKey
+    )
+    let oldAddressKey = try! #require(initialGroup.mergedPreview.addresses.first?.selectionKey)
+
+    var custom = DuplicateMergeCustomization()
+    custom.preferredSurvivorID = cardB.identifier
+    custom.preferredNameSourceID = cardB.identifier
+    custom.preferredPhotoSourceID = cardA.identifier
+    custom.excludedEmailKeys = [staleEmailKey]
+    custom.excludedAddressKeys = [oldAddressKey]
+
+    let customized = ContactMerger.rebuildDuplicateGroup(
+      initialGroup,
+      with: custom,
+      defaultRegionCode: "US"
+    )
+    #expect(customized.mergeOperation.survivorIdentifier == cardB.identifier)
+    #expect(customized.mergeOperation.photoDonorIdentifier == cardA.identifier)
+    #expect(customized.mergedPreview.displayName == "Bob Smith")
+    #expect(
+      customized.mergeOperation.survivorMutableContact.emailAddresses.map { String($0.value) }
+        .sorted() == ["bob@current.io", "rob@home.io"]
+    )
+    #expect(customized.mergeOperation.survivorMutableContact.postalAddresses.isEmpty)
+
+    // Guardrail: excluding EVERY phone and email keeps at least one contact point on the survivor.
+    var overExcluded = DuplicateMergeCustomization()
+    overExcluded.excludedPhoneKeys = Set(initialGroup.mergedPreview.phones.map(\.selectionKey))
+    overExcluded.excludedEmailKeys = Set(initialGroup.mergedPreview.emails.map(\.selectionKey))
+    let safeguarded = ContactMerger.rebuildDuplicateGroup(
+      initialGroup,
+      with: overExcluded,
+      defaultRegionCode: "US"
+    )
+    let remainingPoints =
+      safeguarded.mergeOperation.survivorMutableContact.phoneNumbers.count
+      + safeguarded.mergeOperation.survivorMutableContact.emailAddresses.count
+    #expect(remainingPoints >= 1)
+  }
 }

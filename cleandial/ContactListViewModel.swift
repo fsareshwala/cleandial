@@ -133,6 +133,7 @@ final class ContactListViewModel {
   private var userCountryChecksByID: [String: SavedPhoneCheck] = [:]
   private var manualCountryOverridesByID: [String: SavedCountryOverride] = [:]
   private var userDuplicateChecksByID: [String: SavedDuplicateCheck] = [:]
+  private var duplicateCustomizationsByID: [String: DuplicateMergeCustomization] = [:]
 
   init(
     contactStore: any ContactStoreProviding = ContactStoreService.shared,
@@ -525,6 +526,29 @@ final class ContactListViewModel {
     }
   }
 
+  func updateDuplicateGroupCustomization(
+    _ customization: DuplicateMergeCustomization,
+    for groupID: String
+  ) {
+    guard let index = duplicateGroups.firstIndex(where: { $0.id == groupID }) else {
+      return
+    }
+
+    if customization.isDefault {
+      duplicateCustomizationsByID.removeValue(forKey: groupID)
+    } else {
+      duplicateCustomizationsByID[groupID] = customization
+    }
+
+    duplicateGroups[index] = ContactMerger.rebuildDuplicateGroup(
+      duplicateGroups[index],
+      with: customization,
+      defaultRegionCode: defaultCountryRegionCode,
+      pinnedRegionCodes: pinnedCountryRegionCodes,
+      countryProfile: countryProfile
+    )
+  }
+
   func mergeSelectedDuplicates() async {
     let selectedGroups = duplicateGroups.filter { $0.isChecked }
     guard !selectedGroups.isEmpty else {
@@ -537,6 +561,7 @@ final class ContactListViewModel {
       if result.failedCount == 0 {
         for group in selectedGroups {
           userDuplicateChecksByID.removeValue(forKey: group.id)
+          duplicateCustomizationsByID.removeValue(forKey: group.id)
         }
       }
 
@@ -556,6 +581,7 @@ final class ContactListViewModel {
     if result.succeededCount > 0 {
       if result.failedCount == 0 {
         userDuplicateChecksByID.removeValue(forKey: groupID)
+        duplicateCustomizationsByID.removeValue(forKey: groupID)
       }
 
       analytics.log(.mergeDuplicates(groupCount: result.succeededCount))
@@ -758,6 +784,7 @@ final class ContactListViewModel {
     userCountryChecksByID = [:]
     manualCountryOverridesByID = [:]
     userDuplicateChecksByID = [:]
+    duplicateCustomizationsByID = [:]
   }
 
   private func requestAuthorization() async -> Bool {
@@ -848,6 +875,7 @@ final class ContactListViewModel {
       let savedOverrides = manualCountryOverridesByID
       let savedCountryChecks = userCountryChecksByID
       let savedDuplicateChecks = userDuplicateChecksByID
+      let savedDuplicateCustomizations = duplicateCustomizationsByID
 
       let resolutionTask = Task.detached(priority: .userInitiated) {
         () -> (
@@ -883,7 +911,14 @@ final class ContactListViewModel {
           pinnedRegionCodes: pinnedRegions,
           countryProfile: builtProfile
         )
-        Self.applySavedDuplicateChecks(savedDuplicateChecks, to: &groups)
+        Self.applySavedDuplicateCustomizationsAndChecks(
+          customizations: savedDuplicateCustomizations,
+          savedChecks: savedDuplicateChecks,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: builtProfile,
+          to: &groups
+        )
 
         if Task.isCancelled {
           return nil
@@ -922,7 +957,14 @@ final class ContactListViewModel {
       to: &resolvedItems,
       unresolvedInvalids: &unresolvedInvalids
     )
-    Self.applySavedDuplicateChecks(userDuplicateChecksByID, to: &detectedDuplicates)
+    Self.applySavedDuplicateCustomizationsAndChecks(
+      customizations: duplicateCustomizationsByID,
+      savedChecks: userDuplicateChecksByID,
+      defaultRegionCode: defaultCountryRegionCode,
+      pinnedRegionCodes: pinnedCountryRegionCodes,
+      countryProfile: resolvedProfile,
+      to: &detectedDuplicates
+    )
 
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
@@ -968,6 +1010,9 @@ final class ContactListViewModel {
 
     let activeGroupIDs = Set(duplicateGroups.map(\.id))
     userDuplicateChecksByID = userDuplicateChecksByID.filter { id, _ in
+      return activeGroupIDs.contains(id)
+    }
+    duplicateCustomizationsByID = duplicateCustomizationsByID.filter { id, _ in
       return activeGroupIDs.contains(id)
     }
   }
@@ -1037,6 +1082,7 @@ final class ContactListViewModel {
     let savedOverrides = manualCountryOverridesByID
     let savedCountryChecks = userCountryChecksByID
     let savedDuplicateChecks = userDuplicateChecksByID
+    let savedDuplicateCustomizations = duplicateCustomizationsByID
     let currentExplicitInvalids = invalidContacts.filter { $0.hasExplicitCountryCode }
 
     reevaluationTask = Task { @MainActor in
@@ -1067,7 +1113,14 @@ final class ContactListViewModel {
             pinnedRegionCodes: pinnedRegions,
             countryProfile: profile
           )
-          Self.applySavedDuplicateChecks(savedDuplicateChecks, to: &groups)
+          Self.applySavedDuplicateCustomizationsAndChecks(
+            customizations: savedDuplicateCustomizations,
+            savedChecks: savedDuplicateChecks,
+            defaultRegionCode: defaultRegion,
+            pinnedRegionCodes: pinnedRegions,
+            countryProfile: profile,
+            to: &groups
+          )
           refreshedGroups = groups
         }
 
@@ -1107,7 +1160,14 @@ final class ContactListViewModel {
       }
 
       if var refreshedGroups = rawRefreshedGroups {
-        Self.applySavedDuplicateChecks(userDuplicateChecksByID, to: &refreshedGroups)
+        Self.applySavedDuplicateCustomizationsAndChecks(
+          customizations: duplicateCustomizationsByID,
+          savedChecks: userDuplicateChecksByID,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: profile,
+          to: &refreshedGroups
+        )
         duplicateGroups = refreshedGroups
       }
     }
@@ -1238,12 +1298,27 @@ final class ContactListViewModel {
     return (items, invalids)
   }
 
-  nonisolated private static func applySavedDuplicateChecks(
-    _ savedChecks: [String: SavedDuplicateCheck],
+  nonisolated private static func applySavedDuplicateCustomizationsAndChecks(
+    customizations: [String: DuplicateMergeCustomization],
+    savedChecks: [String: SavedDuplicateCheck],
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String],
+    countryProfile: AddressBookCountryProfile,
     to groups: inout [DuplicateGroup]
   ) {
     for index in groups.indices {
-      guard let previous = savedChecks[groups[index].id] else {
+      let groupID = groups[index].id
+      if let custom = customizations[groupID], !custom.isDefault {
+        groups[index] = ContactMerger.rebuildDuplicateGroup(
+          groups[index],
+          with: custom,
+          defaultRegionCode: defaultRegionCode,
+          pinnedRegionCodes: pinnedRegionCodes,
+          countryProfile: countryProfile
+        )
+      }
+
+      guard let previous = savedChecks[groupID] else {
         continue
       }
 

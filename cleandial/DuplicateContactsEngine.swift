@@ -9,11 +9,52 @@ enum DuplicateConfidence: Equatable, Sendable {
   case needsReview
 }
 
+struct DuplicateMergeCustomization: Equatable, Sendable {
+  var preferredSurvivorID: String?
+  var preferredNameSourceID: String?
+  var preferredPhotoSourceID: String?
+  var excludedPhoneKeys: Set<String> = []
+  var excludedEmailKeys: Set<String> = []
+  var excludedAddressKeys: Set<String> = []
+
+  var isDefault: Bool {
+    if preferredSurvivorID == nil
+      && preferredNameSourceID == nil
+      && preferredPhotoSourceID == nil
+      && excludedPhoneKeys.isEmpty
+      && excludedEmailKeys.isEmpty
+      && excludedAddressKeys.isEmpty
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+}
+
 struct MergedPreviewValue: Equatable, Identifiable, Sendable {
   let id: String
+  let selectionKey: String
   let label: String
   let value: String
   let isNewlyCombined: Bool
+  let isIncluded: Bool
+
+  init(
+    id: String,
+    selectionKey: String? = nil,
+    label: String,
+    value: String,
+    isNewlyCombined: Bool,
+    isIncluded: Bool = true
+  ) {
+    self.id = id
+    self.selectionKey = selectionKey ?? id
+    self.label = label
+    self.value = value
+    self.isNewlyCombined = isNewlyCombined
+    self.isIncluded = isIncluded
+  }
 }
 
 struct DuplicateSourceCardSummary: Equatable, Identifiable, Sendable {
@@ -24,6 +65,7 @@ struct DuplicateSourceCardSummary: Equatable, Identifiable, Sendable {
   let emailSummaries: [String]
   let addressSummaries: [String]
   let metadataBadges: [String]
+  let hasPhoto: Bool
   let isPrimarySurvivor: Bool
 }
 
@@ -49,6 +91,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
   let confidence: DuplicateConfidence
   let mergedPreview: MergedContactPreview
   let mergeOperation: DuplicateMergeOperation
+  var customization: DuplicateMergeCustomization = DuplicateMergeCustomization()
   var isChecked: Bool
 
   var cardCount: Int {
@@ -69,6 +112,13 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     } else {
       return false
     }
+  }
+
+  var ignoreSignature: String {
+    let parts = sourceSummaries.map { summary in
+      "\(summary.id):\(summary.displayName):\(summary.phoneSummaries.joined(separator: ",")):\(summary.emailSummaries.joined(separator: ","))"
+    }
+    return parts.sorted().joined(separator: "|")
   }
 }
 
@@ -958,18 +1008,28 @@ enum ContactMerger {
     from contacts: [CNContact],
     reason: String,
     confidence: DuplicateConfidence,
+    customization: DuplicateMergeCustomization = DuplicateMergeCustomization(),
     defaultRegionCode: String = PhoneNumberUtility.defaultRegionCode(),
     pinnedRegionCodes: [String] = [],
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> DuplicateGroup {
-    let ranked = rankContactsForSurvivorship(contacts)
+    var ranked = rankContactsForSurvivorship(contacts)
+    if let preferredID = customization.preferredSurvivorID,
+      let preferredIndex = ranked.firstIndex(where: { $0.identifier == preferredID }),
+      preferredIndex > 0
+    {
+      let chosen = ranked.remove(at: preferredIndex)
+      ranked.insert(chosen, at: 0)
+    }
+
     let survivor = ranked[0]
     let absorbed = Array(ranked.dropFirst())
 
     let (mergedMutable, photoDonorID, preview) = synthesizeMergedContact(
       survivor: survivor,
       absorbed: absorbed,
+      customization: customization,
       defaultRegionCode: defaultRegionCode,
       pinnedRegionCodes: pinnedRegionCodes,
       countryProfile: countryProfile,
@@ -1005,8 +1065,31 @@ enum ContactMerger {
       confidence: confidence,
       mergedPreview: preview,
       mergeOperation: operation,
+      customization: customization,
       isChecked: initiallyChecked
     )
+  }
+
+  static func rebuildDuplicateGroup(
+    _ group: DuplicateGroup,
+    with customization: DuplicateMergeCustomization,
+    defaultRegionCode: String = PhoneNumberUtility.defaultRegionCode(),
+    pinnedRegionCodes: [String] = [],
+    countryProfile: AddressBookCountryProfile = .empty,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> DuplicateGroup {
+    var rebuilt = makeDuplicateGroup(
+      from: group.sourceContacts,
+      reason: group.reason,
+      confidence: group.confidence,
+      customization: customization,
+      defaultRegionCode: defaultRegionCode,
+      pinnedRegionCodes: pinnedRegionCodes,
+      countryProfile: countryProfile,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    rebuilt.isChecked = group.isChecked
+    return rebuilt
   }
 
   static func rankContactsForSurvivorship(_ contacts: [CNContact]) -> [CNContact] {
@@ -1072,6 +1155,7 @@ enum ContactMerger {
   private static func synthesizeMergedContact(
     survivor: CNContact,
     absorbed: [CNContact],
+    customization: DuplicateMergeCustomization,
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
@@ -1423,6 +1507,41 @@ enum ContactMerger {
       }
     }
 
+    // Override person name fields when the user explicitly chose a specific source card's name.
+    if let preferredNameID = customization.preferredNameSourceID,
+      let nameSource = ([survivor] + absorbed).first(where: { $0.identifier == preferredNameID })
+    {
+      if survivor.isKeyAvailable(CNContactNamePrefixKey)
+        && nameSource.isKeyAvailable(CNContactNamePrefixKey)
+      {
+        merged.namePrefix = nameSource.namePrefix
+      }
+
+      if survivor.isKeyAvailable(CNContactGivenNameKey)
+        && nameSource.isKeyAvailable(CNContactGivenNameKey)
+      {
+        merged.givenName = nameSource.givenName
+      }
+
+      if survivor.isKeyAvailable(CNContactMiddleNameKey)
+        && nameSource.isKeyAvailable(CNContactMiddleNameKey)
+      {
+        merged.middleName = nameSource.middleName
+      }
+
+      if survivor.isKeyAvailable(CNContactFamilyNameKey)
+        && nameSource.isKeyAvailable(CNContactFamilyNameKey)
+      {
+        merged.familyName = nameSource.familyName
+      }
+
+      if survivor.isKeyAvailable(CNContactNameSuffixKey)
+        && nameSource.isKeyAvailable(CNContactNameSuffixKey)
+      {
+        merged.nameSuffix = nameSource.nameSuffix
+      }
+    }
+
     // If an organization card won survivorship over a person card, switch contactType to .person
     // once person name fields are populated so iOS Contacts renders the person's full name.
     if survivor.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization {
@@ -1495,10 +1614,27 @@ enum ContactMerger {
       }
     }
 
-    // 3. Photo preservation (in-memory imageData if already available, plus donor ID for lazy store fetch)
+    // 3. Photo preservation (honoring explicit preferredPhotoSourceID when customized, or automatic fallback)
     var photoDonorID: String?
     var resultingHasPhoto = hasPhotoAvailable(survivor)
-    if !resultingHasPhoto {
+    if let preferredPhotoID = customization.preferredPhotoSourceID,
+      let chosenPhotoCard = ([survivor] + absorbed).first(where: {
+        $0.identifier == preferredPhotoID && hasPhotoAvailable($0)
+      })
+    {
+      resultingHasPhoto = true
+      if chosenPhotoCard.identifier == survivor.identifier {
+        photoDonorID = nil
+      } else {
+        photoDonorID = chosenPhotoCard.identifier
+        newlyAddedFieldCount += 1
+        if chosenPhotoCard.isKeyAvailable(CNContactImageDataKey),
+          let data = chosenPhotoCard.imageData
+        {
+          merged.imageData = data
+        }
+      }
+    } else if !resultingHasPhoto {
       for donor in absorbed where hasPhotoAvailable(donor) {
         photoDonorID = donor.identifier
         resultingHasPhoto = true
@@ -1873,38 +2009,142 @@ enum ContactMerger {
       merged.dates = dates
     }
 
-    // 8. Build UI-ready MergedContactPreview off the main thread!
+    // 8. Apply user field-exclusion toggles (safeguarding against removing every phone and email)
+    // and build UI-ready MergedContactPreview off the main thread!
+    let phoneSelectionKeys = mergedPhoneRecords.map(\.dedupKey)
+    let emailSelectionKeys = mergedEmails.map {
+      String($0.value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    let addressSelectionKeys = mergedAddresses.map {
+      formatPostalAddressOneLine($0.value).lowercased()
+    }
+
+    var effectiveExcludedPhones = customization.excludedPhoneKeys
+    var effectiveExcludedEmails = customization.excludedEmailKeys
+    let effectiveExcludedAddresses = customization.excludedAddressKeys
+
+    let totalContactPoints = mergedPhones.count + mergedEmails.count
+    let remainingPhonesCount = phoneSelectionKeys.filter {
+      if effectiveExcludedPhones.contains($0) {
+        return false
+      } else {
+        return true
+      }
+    }.count
+    let remainingEmailsCount = emailSelectionKeys.filter {
+      if effectiveExcludedEmails.contains($0) {
+        return false
+      } else {
+        return true
+      }
+    }.count
+
+    if totalContactPoints > 0 && (remainingPhonesCount + remainingEmailsCount) == 0 {
+      if let firstPhoneKey = phoneSelectionKeys.first {
+        effectiveExcludedPhones.remove(firstPhoneKey)
+      } else if let firstEmailKey = emailSelectionKeys.first {
+        effectiveExcludedEmails.remove(firstEmailKey)
+      }
+    }
+
+    if survivor.isKeyAvailable(CNContactPhoneNumbersKey) {
+      var includedPhones: [CNLabeledValue<CNPhoneNumber>] = []
+      for (idx, item) in mergedPhones.enumerated() {
+        if !effectiveExcludedPhones.contains(phoneSelectionKeys[idx]) {
+          includedPhones.append(item)
+        }
+      }
+
+      merged.phoneNumbers = includedPhones
+    }
+
+    if survivor.isKeyAvailable(CNContactEmailAddressesKey) {
+      var includedEmails: [CNLabeledValue<NSString>] = []
+      for (idx, item) in mergedEmails.enumerated() {
+        if !effectiveExcludedEmails.contains(emailSelectionKeys[idx]) {
+          includedEmails.append(item)
+        }
+      }
+
+      merged.emailAddresses = includedEmails
+    }
+
+    if survivor.isKeyAvailable(CNContactPostalAddressesKey) {
+      var includedAddresses: [CNLabeledValue<CNPostalAddress>] = []
+      for (idx, item) in mergedAddresses.enumerated() {
+        if !effectiveExcludedAddresses.contains(addressSelectionKeys[idx]) {
+          includedAddresses.append(item)
+        }
+      }
+
+      merged.postalAddresses = includedAddresses
+    }
+
     let immutableSnapshot = (merged.copy() as? CNContact) ?? survivor
     let displayName = displayTitle(for: immutableSnapshot)
     let initials = Contact.makeInitials(from: displayName)
     let avatarColorIndex = Contact.makeAvatarColorIndex(for: displayName)
 
     let phonePreviews = mergedPhones.enumerated().map { idx, item in
-      MergedPreviewValue(
+      let key = phoneSelectionKeys[idx]
+      let included: Bool
+      if effectiveExcludedPhones.contains(key) {
+        included = false
+      } else {
+        included = true
+      }
+
+      return MergedPreviewValue(
         id: "phone-\(idx)",
+        selectionKey: key,
         label: localizedLabelString(item.label),
         value: item.value.stringValue,
-        isNewlyCombined: newlyAddedPhoneIndices.contains(idx)
+        isNewlyCombined: newlyAddedPhoneIndices.contains(idx),
+        isIncluded: included
       )
     }
 
     let emailPreviews = mergedEmails.enumerated().map { idx, item in
-      MergedPreviewValue(
+      let key = emailSelectionKeys[idx]
+      let included: Bool
+      if effectiveExcludedEmails.contains(key) {
+        included = false
+      } else {
+        included = true
+      }
+
+      return MergedPreviewValue(
         id: "email-\(idx)",
+        selectionKey: key,
         label: localizedLabelString(item.label),
         value: String(item.value),
-        isNewlyCombined: newlyAddedEmailIndices.contains(idx)
+        isNewlyCombined: newlyAddedEmailIndices.contains(idx),
+        isIncluded: included
       )
     }
 
     let addressPreviews = mergedAddresses.enumerated().map { idx, item in
-      MergedPreviewValue(
+      let key = addressSelectionKeys[idx]
+      let included: Bool
+      if effectiveExcludedAddresses.contains(key) {
+        included = false
+      } else {
+        included = true
+      }
+
+      return MergedPreviewValue(
         id: "addr-\(idx)",
+        selectionKey: key,
         label: localizedLabelString(item.label),
         value: formatPostalAddressOneLine(item.value),
-        isNewlyCombined: newlyAddedAddressIndices.contains(idx)
+        isNewlyCombined: newlyAddedAddressIndices.contains(idx),
+        isIncluded: included
       )
     }
+
+    let activePhoneCount = phonePreviews.filter(\.isIncluded).count
+    let activeEmailCount = emailPreviews.filter(\.isIncluded).count
+    let activeAddressCount = addressPreviews.filter(\.isIncluded).count
 
     let preview = MergedContactPreview(
       displayName: displayName,
@@ -1918,9 +2158,9 @@ enum ContactMerger {
       hasPhoto: resultingHasPhoto,
       extraFieldsCount: extraFieldsCount,
       conciseSummary: buildConciseSummary(
-        phoneCount: phonePreviews.count,
-        emailCount: emailPreviews.count,
-        addressCount: addressPreviews.count,
+        phoneCount: activePhoneCount,
+        emailCount: activeEmailCount,
+        addressCount: activeAddressCount,
         newlyAddedFieldCount: newlyAddedFieldCount
       )
     )
@@ -1976,6 +2216,7 @@ enum ContactMerger {
       badges.append("\(contact.urlAddresses.count) URL")
     }
 
+    let cardHasPhoto = hasPhotoAvailable(contact)
     return DuplicateSourceCardSummary(
       id: contact.identifier,
       displayName: displayTitle(for: contact),
@@ -1984,6 +2225,7 @@ enum ContactMerger {
       emailSummaries: emails,
       addressSummaries: addresses,
       metadataBadges: badges,
+      hasPhoto: cardHasPhoto,
       isPrimarySurvivor: isPrimarySurvivor
     )
   }
