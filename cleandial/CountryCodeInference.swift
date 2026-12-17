@@ -475,15 +475,87 @@ enum CountryCodeResolver {
     return output.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  /// Rewrites compact or RFC 3966 extensions (e.g., `";ext=123"`, `"x123"`, `"ext: 123"`) into
-  /// `" ext. <digits>"` so `PhoneNumberKit` reliably populates `numberExtension`.
-  static func normalizeExtensionForParsing(_ sanitized: String) -> String {
-    let split = splitPhoneBodyAndExtension(from: sanitized)
-    if let ext = split.extensionDigits, !ext.isEmpty {
-      return "\(split.body) ext. \(ext)"
+  private static func isExplicitPlusPrefixSeparator(_ scalar: UnicodeScalar) -> Bool {
+    if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+      return true
     }
 
-    return sanitized
+    let value = scalar.value
+    if value == 0x002D || value == 0x002E || (value >= 0x2010 && value <= 0x2015) || value == 0x2212
+    {
+      return true
+    }
+
+    return false
+  }
+
+  private static func normalizeExplicitPlusPrefixForParsing(_ body: String) -> String {
+    guard body.hasPrefix("+") else {
+      return body
+    }
+
+    let scalars = body.unicodeScalars
+    var index = scalars.index(after: scalars.startIndex)
+    var skippedSeparator = false
+    while index < scalars.endIndex && isExplicitPlusPrefixSeparator(scalars[index]) {
+      skippedSeparator = true
+      index = scalars.index(after: index)
+    }
+
+    guard index < scalars.endIndex else {
+      return body
+    }
+
+    if scalars[index] == "(" {
+      index = scalars.index(after: index)
+      while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
+      {
+        index = scalars.index(after: index)
+      }
+
+      var callingDigits = ""
+      while index < scalars.endIndex && scalars[index].value >= 48 && scalars[index].value <= 57 {
+        callingDigits.unicodeScalars.append(scalars[index])
+        index = scalars.index(after: index)
+      }
+
+      guard !callingDigits.isEmpty && callingDigits.count <= 4 else {
+        return body
+      }
+
+      while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
+      {
+        index = scalars.index(after: index)
+      }
+
+      guard index < scalars.endIndex && scalars[index] == ")" else {
+        return body
+      }
+
+      let afterCloseParen = scalars.index(after: index)
+      let remainder = String(scalars[afterCloseParen...])
+      return "+\(callingDigits)\(remainder)"
+    }
+
+    if skippedSeparator && scalars[index].value >= 48 && scalars[index].value <= 57 {
+      let remainder = String(scalars[index...])
+      return "+\(remainder)"
+    }
+
+    return body
+  }
+
+  /// Normalizes punctuation or spaces immediately following a leading `+` (e.g., `"+ 44 ..."`,
+  /// `"+(91) ..."`) and rewrites compact or RFC 3966 extensions (`";ext=123"`, `"x123"`) into
+  /// `" ext. <digits>"` so `PhoneNumberKit` extracts calling codes and extensions reliably.
+  static func normalizeExtensionForParsing(_ sanitized: String) -> String {
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    let normalizedBody = normalizeExplicitPlusPrefixForParsing(split.body)
+    if let ext = split.extensionDigits, !ext.isEmpty {
+      return "\(normalizedBody) ext. \(ext)"
+    }
+
+    return normalizedBody
   }
 
   static func hasUnsupportedPhoneCharacters(in rawOrSanitized: String) -> Bool {

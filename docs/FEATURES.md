@@ -48,9 +48,9 @@ in `cleandialTests/cleandialTests.swift`.
   fetching name, work, phonetic, email, postal, URL, social, IM, relation, birthday, date, and
   thumbnail descriptors alongside mandatory keys (`AGENTS.md §3`) and parsing via
   `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional scalars,
-  Unicode `.decimal` digits, and 1–7 digit extensions (including `(ext. 123)`) and rejecting
-  malformed `+0...` prefixes, domestic-only `"NA"` international formats, multi-leading-zero
-  truncations, and DTMF/vanity text (`AGENTS.md §3`).
+  Unicode `.decimal` digits, post-`+` spacing/parentheses, and 1–7 digit extensions (including
+  `(ext. 123)`) and rejecting malformed `+0...` prefixes, domestic-only `"NA"` international
+  formats, multi-leading-zero truncations, and DTMF/vanity text (`AGENTS.md §3`).
 - `ContactListViewModel.getContacts()` ingests in cancellation-safe, coalesced 50-item batches
   (`AGENTS.md §3`), queues follow-up passes when edits or saves complete during an active scan,
   builds `AddressBookCountryProfile`, resolves non-`+` numbers into `countryCodeItems` or

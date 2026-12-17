@@ -346,10 +346,23 @@ struct ContactTests {
     #expect(arabicIndicPlus.hasValidPhoneNumber)
     #expect(arabicIndicPlus.formatPhoneNumber(.e164) == "+14155550100")
 
+    for spacedOrParenthesizedPlus in [
+      "+ 44 20 7946 0958",
+      "+(44) 20 7946 0958",
+      "+ (91) 98101 23456",
+      "+-1-415-555-0100",
+    ] {
+      let contact = makeContact(phoneNumber: spacedOrParenthesizedPlus)
+      #expect(contact.hasExplicitCountryCode)
+      #expect(contact.hasValidPhoneNumber)
+      #expect(contact.needsFormatting(toFormat: .international))
+    }
+
     for malformed in [
       "+07700 900123",
       "+0412 345 678",
       "+00 44 20 7946 0958",
+      "+(44 20 7946 0958",
       "+1 320-1234",
       "+61 13 13 13",
       "+91 000 800 100 1234",
@@ -1934,6 +1947,24 @@ struct DuplicateContactsTests {
     #expect(exactGroup.confidence == .high)
     #expect(exactGroup.isReadyToMerge)
     #expect(exactGroup.isChecked)
+
+    let parenPlusCard = makeCNContact(
+      givenName: "Oliver",
+      familyName: "Grant",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+(44) 20 7946 0958")]
+    )
+    let compactPlusCard = makeCNContact(
+      givenName: "Oliver",
+      familyName: "Grant",
+      phoneNumbers: [(label: CNLabelWork, value: "+442079460958")]
+    )
+    let parenPlusGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [parenPlusCard, compactPlusCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(parenPlusGroup.confidence == .high)
 
     let phoneA = makeCNContact(
       givenName: "Aria",
