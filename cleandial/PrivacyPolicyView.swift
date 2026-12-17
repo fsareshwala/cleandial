@@ -4,7 +4,7 @@ struct PrivacyPolicyView: View {
   static let policyText = """
     **Effective Date:** December 17, 2026
 
-    Your privacy is our priority. Clean Dial formats phone numbers, infers missing country codes, and merges duplicate contacts locally on your device. Your personal contact data never leaves your device and is never collected, stored on external servers, or shared with third parties.
+    Your privacy is our priority. Clean Dial formats phone numbers, infers missing country codes, repairs invalid entries, and merges duplicate contacts locally on your device. Your personal contact data never leaves your device and is never collected, stored on external servers, or shared with third parties.
 
     **1. On-Device Contact Processing & Local Storage**
     All contact scanning, phone number formatting, country-code inference, and duplicate detection and merging are performed entirely on your device using Apple’s Contacts framework. To provide these tools, Clean Dial reads your contacts’ names, phone numbers, email addresses, postal addresses, organization details, birthdays, URLs, social and messaging profiles, relationships, dates, photos, and contact group memberships on-device. Contact notes are never accessed.

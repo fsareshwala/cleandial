@@ -10,6 +10,7 @@ enum AnalyticsEvent: Equatable, Sendable {
   case mergeDuplicates(groupCount: Int)
   case viewDuplicatePreview
   case viewInvalidContactDetail
+  case repairInvalidContact(kind: String)
   case ignoreSuggestion(category: String)
   case undoCleanup
   case exportVCardBackup
@@ -39,6 +40,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       "view_duplicate_preview"
     case .viewInvalidContactDetail:
       "view_invalid_contact_detail"
+    case .repairInvalidContact:
+      "repair_invalid_contact"
     case .ignoreSuggestion:
       "ignore_suggestion"
     case .undoCleanup:
@@ -78,6 +81,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       ["region": regionCode]
     case .mergeDuplicates(let groupCount):
       ["groups": groupCount]
+    case .repairInvalidContact(let kind):
+      ["repair_kind": kind]
     case .ignoreSuggestion(let category):
       ["category": category]
     case .filterContainer(let isFiltered):

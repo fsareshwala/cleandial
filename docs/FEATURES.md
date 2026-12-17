@@ -88,16 +88,26 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `SelectionIndicatorView.swift`,
   `Contact.swift`, `ContactListViewModel.swift`, `ContactStoreService.swift`.
 
-### 5. Invalid Contacts Tile & In-App Editing
+### 5. Invalid Contacts Tile, Inline Smart Repair & In-App Editing
 
-- `Invalid` renders `InvalidContactRowView` (amber monogram, name + label pill, monospaced raw
-  number, `Edit` capsule) or "No Invalid Contacts" `EmptyStateRowView`, plus a footer explaining
-  unparseable numbers are skipped and editable on tap. Tapping hydrates detail keys (`AGENTS.md §3`,
-  `fetchContactForDetailView(from:)`) to present `ContactDetailView` (alerting + reloading if
-  externally deleted/unlinked) and reloads on dismiss.
-- **Rationale:** Surfaces short codes/typos without blocking modals; `EmptyStateRowView` + distinct
-  section `.id(...)` avoids `ContentUnavailableView` icon loss during `List` transitions.
-- **Files:** `ContactListView.swift`, `ContactView.swift`, `ContactDetailView.swift`.
+- `Invalid` analyzes unparseable numbers off-thread via `InvalidNumberAnalyzer` into
+  `InvalidNumberItem` rows rendered with `SmartInvalidContactRowView` (amber monogram, proposed
+  before/after preview when repairable, specific diagnostic subtitle, and 1-tap inline repair pills
+  alongside **Edit** and **Keep As-Is** / swipe-to-ignore):
+  - **Multi-number strings** (`/`, `,`, `;` non-extension, `\n`, `|`, `or`, `&`, 2–5 valid
+    numbers): 1-tap **Split into N** updates the first `CNLabeledValue` in-place and inserts
+    formatted sibling phone entries.
+  - **Alphanumeric vanity numbers** (`>= 2` prefix digits + ITU E.161 keypad letters validated by
+    `PhoneNumberKit`, e.g. `1-800-MY-APPLE`): 1-tap **Use +1 800-692-7753**.
+  - **Misplaced email addresses** (`user@domain.tld` in a phone field): 1-tap **Move to Email**
+    removes the broken phone entry and appends to `emailAddresses`.
+  - **Carrier / service / star-hash short codes** (`*86`, `#646#`, 3–6 digit codes like `611`):
+    1-tap **Keep Code** dismisses via `IgnoredSuggestionsStore`.
+  - **Arbitrary typos**: diagnostics + **Edit** via `ContactDetailView`.
+- **Rationale:** Resolves common real-world invalid patterns in one tap (with session undo) without
+  forcing round-trips through `CNContactViewController`.
+- **Files:** `InvalidNumberRepairEngine.swift`, `CardHygieneSectionViews.swift`,
+  `ContactListViewModel.swift`, `ContactListView.swift`, `ContactDetailView.swift`.
 
 ### 6. Modernized About Sheet, Privacy Policy & Other Apps
 
@@ -118,12 +128,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - `AppDelegate` disables `Info.plist` collection and ad-network registration by default so `DEBUG`
   never starts telemetry during `FirebaseApp.configure()`, enabling Analytics and Crashlytics only
   in Release (`AGENTS.md §2`–`§3`).
-- `FirebaseAnalyticsLogger` logs 18 typed `AnalyticsEvent` cases across formatting
+- `FirebaseAnalyticsLogger` logs 19 typed `AnalyticsEvent` cases across formatting
   (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`), country-code
   save/default/override, duplicate merge/preview (`merge_duplicates`, `view_duplicate_preview`),
-  invalid detail, dismissed suggestions (`ignore_suggestion`), session undo (`undo_cleanup`),
-  vCard backup (`export_vcard_backup`), account filtering (`filter_container`), refresh,
-  About/Privacy/Other Apps, authorization, and settings.
+  invalid detail and smart repair (`repair_invalid_contact`), dismissed suggestions
+  (`ignore_suggestion`), session undo (`undo_cleanup`), vCard backup (`export_vcard_backup`),
+  account filtering (`filter_container`), refresh, About/Privacy/Other Apps, authorization, and
+  settings.
 - `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`,
   `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences`), and unlinked
   non-tracking `ProductInteraction`, `CrashData`, `OtherDiagnosticData`, `DeviceID`,

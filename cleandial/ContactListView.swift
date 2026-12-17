@@ -43,6 +43,7 @@ struct ContactListView: View {
   @State private var showingBackupExporter: Bool = false
   @State private var isPreparingBackup: Bool = false
   @State private var isUndoingInProgress: Bool = false
+  @State private var isRepairingInvalid: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
 
@@ -723,10 +724,11 @@ struct ContactListView: View {
   }
 
   private var invalidContactsSection: some View {
-    let visibleInvalids = viewModel.filteredInvalidContacts
+    let allItems = viewModel.invalidNumberItems
+    let visibleItems = viewModel.filteredInvalidNumberItems
 
     return Section {
-      if viewModel.invalidContacts.isEmpty {
+      if allItems.isEmpty {
         if isInitialScanInProgress {
           ScanningContactsRowView()
         } else {
@@ -737,24 +739,30 @@ struct ContactListView: View {
             iconColor: .green
           )
         }
-      } else if visibleInvalids.isEmpty {
+      } else if visibleItems.isEmpty {
         noSearchResultsRow
       } else {
-        ForEach(visibleInvalids) { contact in
-          Button(action: {
-            if let hydrated = viewModel.prepareContactForDetailView(contact) {
-              selectedInvalidContact = HydratedDetailContact(
-                id: contact.id,
-                contact: hydrated
-              )
+        ForEach(visibleItems) { item in
+          SmartInvalidContactRowView(
+            item: item,
+            onApplyRepair: {
+              executeInvalidSmartRepair(itemID: item.id)
+            },
+            onIgnore: {
+              viewModel.ignoreInvalidItem(item)
+            },
+            onEditDetail: {
+              if let hydrated = viewModel.prepareContactForDetailView(item.contact) {
+                selectedInvalidContact = HydratedDetailContact(
+                  id: item.id,
+                  contact: hydrated
+                )
+              }
             }
-          }) {
-            InvalidContactRowView(contact: contact)
-          }
-          .buttonStyle(.plain)
+          )
           .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button {
-              viewModel.ignoreInvalidContact(contact)
+              viewModel.ignoreInvalidItem(item)
             } label: {
               Label("Keep As-Is", systemImage: "eye.slash")
             }
@@ -1019,6 +1027,10 @@ struct ContactListView: View {
       return "Preparing Backup..."
     }
 
+    if isRepairingInvalid {
+      return "Repairing Contact..."
+    }
+
     switch viewModel.selectedCategory {
     case .formatNumbers:
       return "Formatting..."
@@ -1144,6 +1156,20 @@ struct ContactListView: View {
       await viewModel.undoLastAction()
       isFormattingInProgress = false
       isUndoingInProgress = false
+    }
+  }
+
+  private func executeInvalidSmartRepair(itemID: String) {
+    guard !isFormattingInProgress else {
+      return
+    }
+
+    isRepairingInvalid = true
+    isFormattingInProgress = true
+    Task {
+      await viewModel.applyInvalidRepair(for: itemID)
+      isFormattingInProgress = false
+      isRepairingInvalid = false
     }
   }
 }

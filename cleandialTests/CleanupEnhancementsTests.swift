@@ -383,4 +383,93 @@ struct CleanupEnhancementsTests {
     #expect(parsedBack.map(\.givenName).sorted() == ["Mateo", "Priya"])
     #expect(VCardBackupExporter.defaultFilename().hasSuffix(".vcf"))
   }
+
+  @Test func invalidNumberAnalyzerSplitsMultiNumbersConvertsVanityMovesEmailAndFlagsShortCodes() {
+    let multiCard = makeTestCNContact(
+      givenName: "Front",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0100 / 415-555-0101")]
+    )
+    let multiContact = Contact(deviceContact: multiCard, devicePhoneNumber: multiCard.phoneNumbers[0])
+    let multiItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: multiContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(
+      multiItem.repairAction == .splitNumbers(["+1 415-555-0100", "+1 415-555-0101"])
+    )
+    let splitMutable = InvalidNumberAnalyzer.makeRepairedContact(for: multiItem)
+    #expect(splitMutable?.phoneNumbers.map(\.value.stringValue) == [
+      "+1 415-555-0100",
+      "+1 415-555-0101",
+    ])
+    #expect(splitMutable?.phoneNumbers[0].identifier == multiCard.phoneNumbers[0].identifier)
+
+    let vanityCard = makeTestCNContact(
+      givenName: "Apple",
+      familyName: "Store",
+      phones: [(label: CNLabelPhoneNumberMain, value: "1-800-MY-APPLE")]
+    )
+    let vanityContact = Contact(
+      deviceContact: vanityCard,
+      devicePhoneNumber: vanityCard.phoneNumbers[0]
+    )
+    let vanityItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: vanityContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(vanityItem.repairAction == .convertVanity(formatted: "+1 800-692-7753"))
+    let vanityMutable = InvalidNumberAnalyzer.makeRepairedContact(for: vanityItem)
+    #expect(vanityMutable?.phoneNumbers.first?.value.stringValue == "+1 800-692-7753")
+
+    let plainWordCard = makeTestCNContact(
+      givenName: "Call",
+      familyName: "Office",
+      phones: [(label: CNLabelWork, value: "Receptionist")]
+    )
+    let plainWordItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: plainWordCard, devicePhoneNumber: plainWordCard.phoneNumbers[0]),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(plainWordItem.repairAction == nil)
+
+    let emailInPhoneCard = makeTestCNContact(
+      givenName: "Dana",
+      familyName: "Lee",
+      phones: [(label: CNLabelWork, value: "Dana@Studio.io")]
+    )
+    let emailInPhoneItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(
+        deviceContact: emailInPhoneCard,
+        devicePhoneNumber: emailInPhoneCard.phoneNumbers[0]
+      ),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(emailInPhoneItem.repairAction == .moveToEmail(email: "dana@studio.io"))
+    let movedEmailMutable = InvalidNumberAnalyzer.makeRepairedContact(for: emailInPhoneItem)
+    #expect(movedEmailMutable?.phoneNumbers.isEmpty == true)
+    #expect(
+      movedEmailMutable?.emailAddresses.map { String($0.value) } == ["dana@studio.io"]
+    )
+
+    let voicemailCard = makeTestCNContact(
+      givenName: "Voicemail",
+      phones: [(label: CNLabelPhoneNumberMain, value: "*86")]
+    )
+    let voicemailItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: voicemailCard, devicePhoneNumber: voicemailCard.phoneNumbers[0]),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(voicemailItem.repairAction == .keepShortCode)
+  }
 }

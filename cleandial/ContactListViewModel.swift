@@ -109,6 +109,7 @@ final class ContactListViewModel {
   private let preferences: CountryCodePreferences
   private let ignoredStore: IgnoredSuggestionsStore
   private var ignoredDigests: Set<String>
+  private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:]
   private var streamedTotalPhoneCount = 0
   private var hasStartedInitialLoad = false
   private var isFetchingContacts = false
@@ -376,19 +377,40 @@ final class ContactListViewModel {
     return base.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
   }
 
-  var filteredInvalidContacts: [Contact] {
-    let base = invalidContacts
+  // MARK: - Derived Invalid Number Smart Repair State
+
+  var invalidNumberItems: [InvalidNumberItem] {
+    return invalidContacts.map { contact in
+      if let cached = precomputedInvalidItemsByID[contact.id],
+        cached.contact.phoneNumber == contact.phoneNumber
+      {
+        return cached
+      }
+
+      return InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: defaultCountryRegionCode,
+        pinnedRegionCodes: pinnedCountryRegionCodes,
+        countryProfile: countryProfile
+      )
+    }
+  }
+
+  var filteredInvalidNumberItems: [InvalidNumberItem] {
+    let base = invalidNumberItems
     guard isSearchActive else {
       return base
     }
 
-    return base.filter { contact in
+    return base.filter { item in
       Self.matchesSearch(
         query: searchText,
         fields: [
-          contact.name,
-          contact.phoneNumber,
-          contact.phoneNumberLabel,
+          item.contact.name,
+          item.contact.phoneNumber,
+          item.contact.phoneNumberLabel,
+          item.diagnosis,
+          item.proposedPreview ?? "",
         ]
       )
     }
@@ -542,23 +564,59 @@ final class ContactListViewModel {
     analytics.log(.ignoreSuggestion(category: CleanupCategory.duplicates.rawValue))
   }
 
-  func ignoreInvalidContact(_ contact: Contact) {
+  func ignoreInvalidItem(_ item: InvalidNumberItem) {
     let digest = Self.makeIgnoreDigest(
       category: .invalidContacts,
-      targetID: contact.id,
-      signature: contact.phoneNumber
+      targetID: item.id,
+      signature: item.contact.phoneNumber
     )
     ignoredDigests = ignoredStore.addDigest(digest)
-    invalidContacts.removeAll { $0.id == contact.id }
+    invalidContacts.removeAll { $0.id == item.id }
+    precomputedInvalidItemsByID.removeValue(forKey: item.id)
     activeIgnoredItems.append(
       IgnoredCleanupItem(
         digest: digest,
         category: .invalidContacts,
-        title: contact.name,
-        subtitle: contact.phoneNumber
+        title: item.contact.name,
+        subtitle: item.contact.phoneNumber
       )
     )
-    analytics.log(.ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue))
+    if item.repairAction == .keepShortCode {
+      analytics.log(.repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind))
+    } else {
+      analytics.log(.ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue))
+    }
+  }
+
+  func applyInvalidRepair(for itemID: String) async {
+    guard let item = invalidNumberItems.first(where: { $0.id == itemID }),
+      let action = item.repairAction
+    else {
+      return
+    }
+
+    if action == .keepShortCode {
+      ignoreInvalidItem(item)
+      return
+    }
+
+    guard let repairedMutable = InvalidNumberAnalyzer.makeRepairedContact(for: item) else {
+      return
+    }
+
+    let originalContact = item.contact.deviceContact
+    let result = await contactStore.saveModifiedContacts([repairedMutable])
+    if result.succeededCount > 0 {
+      pushUndoEntry(
+        title: "Repaired \(item.contact.name)",
+        detail: "\(item.contact.phoneNumber) → \(item.proposedPreview ?? "Updated")",
+        operation: .restoreModifiedContacts([originalContact])
+      )
+      analytics.log(.repairInvalidContact(kind: action.analyticsKind))
+    }
+
+    recordSaveErrorIfNeeded(result: result, itemLabel: "invalid number")
+    await reloadContactsAfterChange()
   }
 
   func restoreIgnoredSuggestion(digest: String) {
@@ -1160,6 +1218,7 @@ final class ContactListViewModel {
     invalidContacts = []
     availableContainers = []
     activeIgnoredItems = []
+    precomputedInvalidItemsByID = [:]
     streamedTotalPhoneCount = 0
     allValidContactsCache = []
     explicitInvalidContactsCache = []
@@ -1263,6 +1322,7 @@ final class ContactListViewModel {
     var resolvedProfile: AddressBookCountryProfile = .empty
     var resolvedItems: [CountryCodeItem] = []
     var unresolvedInvalids: [Contact] = []
+    var analyzedInvalidsResult: [InvalidNumberItem] = []
     var detectedDuplicates: [DuplicateGroup] = []
     var fetchedContainers: [ContactAccountContainer] = []
 
@@ -1280,6 +1340,7 @@ final class ContactListViewModel {
           AddressBookCountryProfile,
           [CountryCodeItem],
           [Contact],
+          [InvalidNumberItem],
           [DuplicateGroup],
           [ContactAccountContainer]
         )? in
@@ -1320,11 +1381,19 @@ final class ContactListViewModel {
           to: &groups
         )
 
+        let combinedRawInvalids = explicitInvalidContacts + invalids
+        let analyzedInvalids = InvalidNumberAnalyzer.analyze(
+          contacts: combinedRawInvalids,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: builtProfile
+        )
+
         if Task.isCancelled {
           return nil
         }
 
-        return (builtProfile, items, invalids, groups, containers)
+        return (builtProfile, items, invalids, analyzedInvalids, groups, containers)
       }
 
       let outcome = await withTaskCancellationHandler {
@@ -1334,7 +1403,7 @@ final class ContactListViewModel {
       }
 
       guard !Task.isCancelled,
-        let (profile, items, invalids, duplicates, containers) = outcome
+        let (profile, items, invalids, analyzedInvalids, duplicates, containers) = outcome
       else {
         if streamProgressively {
           validContacts = []
@@ -1350,6 +1419,7 @@ final class ContactListViewModel {
       resolvedProfile = profile
       resolvedItems = items
       unresolvedInvalids = invalids
+      analyzedInvalidsResult = analyzedInvalids
       detectedDuplicates = duplicates
       fetchedContainers = containers
       break
@@ -1386,12 +1456,17 @@ final class ContactListViewModel {
 
     var combinedInvalid = explicitInvalidContacts + unresolvedInvalids
     combinedInvalid.sort(by: Self.localeNameOrder)
+    var precomputedMap: [String: InvalidNumberItem] = [:]
+    for analyzed in analyzedInvalidsResult {
+      precomputedMap[analyzed.id] = analyzed
+    }
 
     publishFilteredResults(
       stagedValid: stagedValidContacts,
       countryItems: resolvedItems,
       duplicates: detectedDuplicates,
-      invalids: combinedInvalid
+      invalids: combinedInvalid,
+      precomputedInvalidMap: precomputedMap
     )
     pruneSavedUserSelections(
       validContacts: stagedValidContacts,
@@ -1405,7 +1480,8 @@ final class ContactListViewModel {
     stagedValid: [Contact],
     countryItems: [CountryCodeItem],
     duplicates: [DuplicateGroup],
-    invalids: [Contact]
+    invalids: [Contact],
+    precomputedInvalidMap: [String: InvalidNumberItem] = [:]
   ) {
     var matchedIgnored: [IgnoredCleanupItem] = []
 
@@ -1477,6 +1553,7 @@ final class ContactListViewModel {
     duplicateGroups = visibleDuplicates
 
     var visibleInvalids: [Contact] = []
+    var visibleInvalidMap: [String: InvalidNumberItem] = [:]
     for contact in invalids {
       let digest = Self.makeIgnoreDigest(
         category: .invalidContacts,
@@ -1494,9 +1571,13 @@ final class ContactListViewModel {
         )
       } else {
         visibleInvalids.append(contact)
+        if let analyzed = precomputedInvalidMap[contact.id] {
+          visibleInvalidMap[contact.id] = analyzed
+        }
       }
     }
 
+    precomputedInvalidItemsByID = visibleInvalidMap
     invalidContacts = visibleInvalids
     activeIgnoredItems = matchedIgnored
   }
