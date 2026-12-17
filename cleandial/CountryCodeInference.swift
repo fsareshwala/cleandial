@@ -746,11 +746,12 @@ enum CountryCodeResolver {
     )
 
     // Step 0A: Explicit ITU "00" international exit prefix (e.g., "00 91 97270 72587").
-    if rawDigits.hasPrefix("00") && rawDigits.count >= 9 {
+    if rawDigits.hasPrefix("00") && !rawDigits.hasPrefix("000") && rawDigits.count >= 9 {
       let plusNormalized = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
       if let candidate = makeDirectPlusCandidate(
         plusString: plusNormalized,
         reason: "International 00 prefix",
+        defaultRegionCode: normalizedDefault,
         phoneNumberUtility: phoneNumberUtility
       ) {
         return CountryCodeResolution(
@@ -831,13 +832,14 @@ enum CountryCodeResolver {
     // Step 1B: NANP "011" international exit prefix (only when "011" is ungrouped or its own 3-digit
     // leading group, never when part of a 4-digit UK area code like "0114 312 3456").
     let allows011PrefixGroup = (rawGroups.count == 1 || rawGroups.first == 3)
-    if rawDigits.hasPrefix("011") && rawDigits.count >= 10 && allows011PrefixGroup
-      && (normalizedDefault == "US" || normalizedDefault == "CA")
+    if rawDigits.hasPrefix("011") && !rawDigits.hasPrefix("0110") && rawDigits.count >= 10
+      && allows011PrefixGroup && (normalizedDefault == "US" || normalizedDefault == "CA")
     {
       let plusNormalized = "+" + String(rawDigits.dropFirst(3)) + extensionSuffix
       if let iddCandidate = makeDirectPlusCandidate(
         plusString: plusNormalized,
         reason: "International 011 prefix",
+        defaultRegionCode: normalizedDefault,
         phoneNumberUtility: phoneNumberUtility
       ) {
         let ccDigitCount = String(iddCandidate.callingCode).count
@@ -865,6 +867,7 @@ enum CountryCodeResolver {
       if let embeddedCandidate = detectOutOfPoolEmbeddedCountryCode(
         rawDigits: rawDigits,
         extensionSuffix: extensionSuffix,
+        defaultRegionCode: normalizedDefault,
         phoneNumberUtility: phoneNumberUtility
       ) {
         combinedFallbackCandidates.append(embeddedCandidate)
@@ -1441,25 +1444,18 @@ enum CountryCodeResolver {
   private static func makeDirectPlusCandidate(
     plusString: String,
     reason: String,
+    defaultRegionCode: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> CountryCodeCandidate? {
-    let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
     guard
       let parsed = try? phoneNumberUtility.parse(
         plusString,
-        withRegion: safeRegion,
+        withRegion: defaultRegionCode,
         ignoreType: false
-      )
-    else {
-      return nil
-    }
-
-    let plusBodyDigits = extractASCIIPhoneDigits(from: plusString)
-    let subscriberDigits = extractSubscriberDigits(from: plusBodyDigits, for: parsed)
-    guard
-      isInternationallyFormattable(
+      ),
+      isValidExplicitPlusParse(
         parsed,
-        rawSubscriberDigits: subscriberDigits,
+        forSanitized: plusString,
         phoneNumberUtility: phoneNumberUtility
       )
     else {
@@ -1489,26 +1485,19 @@ enum CountryCodeResolver {
   private static func detectOutOfPoolEmbeddedCountryCode(
     rawDigits: String,
     extensionSuffix: String,
+    defaultRegionCode: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> CountryCodeCandidate? {
-    let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
     let plusString = "+" + rawDigits + extensionSuffix
     guard
       let parsed = try? phoneNumberUtility.parse(
         plusString,
-        withRegion: safeRegion,
+        withRegion: defaultRegionCode,
         ignoreType: false
-      )
-    else {
-      return nil
-    }
-
-    let plusBodyDigits = extractASCIIPhoneDigits(from: plusString)
-    let subscriberDigits = extractSubscriberDigits(from: plusBodyDigits, for: parsed)
-    guard
-      isInternationallyFormattable(
+      ),
+      isValidExplicitPlusParse(
         parsed,
-        rawSubscriberDigits: subscriberDigits,
+        forSanitized: plusString,
         phoneNumberUtility: phoneNumberUtility
       )
     else {

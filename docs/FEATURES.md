@@ -151,7 +151,8 @@ in `cleandialTests/cleandialTests.swift`.
   (or "All Country Codes Present" `EmptyStateRowView`).
 - `CountryCodeResolver` forms a personal candidate pool (default + address-book `+CC`/postal +
   user-pinned + contact-hint regions), preserves extensions (`ext.`, `x`, `;ext=`, `(ext. ...)`),
-  handles `00` and grouped/ungrouped `011` IDD prefixes plus non-colliding embedded calling codes,
+  handles `00` and grouped/ungrouped `011` IDD prefixes (requiring a non-zero ITU calling code)
+  plus non-colliding embedded calling codes,
   rejects local numbers missing area codes before foreign-pool matching, domestic-only `"NA"`
   international formats (e.g., Australian `13 xx xx`), multi-leading-zero truncations, and
   DTMF/non-decimal symbols, validates territory ownership strictly, deduplicates by E.164, and

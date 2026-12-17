@@ -1707,6 +1707,21 @@ struct CountryCodeInferenceTests {
     #expect(idd011.confidence == .high)
     #expect(idd011.selectedCandidate.e164 == "+6591234567")
 
+    // Malformed "00 0..." and "011 0..." numbers never reinterpret "+0..." as a domestic trunk-0 number.
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "00 020 7946 0958"),
+        defaultRegionCode: "GB"
+      ) == nil
+    )
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "011 07700 900123"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["GB"]
+      ) == nil
+    )
+
     // Embedded calling code missing '+' ("919727072587") never double-prepends!
     let embedded91 = try! #require(
       CountryCodeResolver.resolve(
