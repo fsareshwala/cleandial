@@ -346,7 +346,14 @@ struct ContactTests {
     #expect(arabicIndicPlus.hasValidPhoneNumber)
     #expect(arabicIndicPlus.formatPhoneNumber(.e164) == "+14155550100")
 
-    for malformed in ["+07700 900123", "+0412 345 678", "+00 44 20 7946 0958"] {
+    for malformed in [
+      "+07700 900123",
+      "+0412 345 678",
+      "+00 44 20 7946 0958",
+      "+1 320-1234",
+      "+61 13 13 13",
+      "+91 000 800 100 1234",
+    ] {
       let contact = makeContact(phoneNumber: malformed)
       #expect(contact.hasExplicitCountryCode)
       #expect(!contact.hasValidPhoneNumber)
@@ -1867,6 +1874,34 @@ struct CountryCodeInferenceTests {
       CountryCodeResolver.resolve(
         for: makeContact(phoneNumber: "030 12345;ext=12345678"),
         defaultRegionCode: "DE"
+      ) == nil
+    )
+
+    // Domestic-only numbers whose libphonenumber intlFormat is "NA" (e.g., AU "13 13 13", "180 2000",
+    // DE "227712") and multi-leading-zero numbers ("000 800 100 1234") are rejected rather than
+    // rewritten to "+61 NA" or truncated.
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "13 13 13"),
+        defaultRegionCode: "AU"
+      ) == nil
+    )
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "180 2000"),
+        defaultRegionCode: "AU"
+      ) == nil
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: makeContact(phoneNumber: "13 13 13"),
+        regionCode: "AU"
+      ) == nil
+    )
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "000 800 100 1234"),
+        defaultRegionCode: "IN"
       ) == nil
     )
   }

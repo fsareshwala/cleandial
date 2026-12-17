@@ -115,7 +115,8 @@ struct Contact: Identifiable, @unchecked Sendable {
         if sanitizedPhoneNumber.hasPrefix("+") {
           if CountryCodeResolver.isValidExplicitPlusParse(
             candidate,
-            forSanitized: sanitizedPhoneNumber
+            forSanitized: sanitizedPhoneNumber,
+            phoneNumberUtility: phoneNumberUtility
           ) {
             parsed = candidate
           } else {
@@ -126,7 +127,20 @@ struct Contact: Identifiable, @unchecked Sendable {
         {
           parsed = PhoneNumber.notPhoneNumber()
         } else {
-          parsed = candidate
+          let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: split.body)
+          let subscriberDigits = CountryCodeResolver.extractSubscriberDigits(
+            from: rawBodyDigits,
+            for: candidate
+          )
+          if CountryCodeResolver.isInternationallyFormattable(
+            candidate,
+            rawSubscriberDigits: subscriberDigits,
+            phoneNumberUtility: phoneNumberUtility
+          ) {
+            parsed = candidate
+          } else {
+            parsed = PhoneNumber.notPhoneNumber()
+          }
         }
       } catch {
         parsed = PhoneNumber.notPhoneNumber()

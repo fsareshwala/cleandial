@@ -49,7 +49,8 @@ in `cleandialTests/cleandialTests.swift`.
   thumbnail descriptors alongside mandatory keys (`AGENTS.md §3`) and parsing via
   `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional scalars,
   Unicode `.decimal` digits, and 1–7 digit extensions (including `(ext. 123)`) and rejecting
-  malformed `+0...` prefixes and DTMF/vanity text (`AGENTS.md §3`).
+  malformed `+0...` prefixes, domestic-only `"NA"` international formats, multi-leading-zero
+  truncations, and DTMF/vanity text (`AGENTS.md §3`).
 - `ContactListViewModel.getContacts()` ingests in cancellation-safe, coalesced 50-item batches
   (`AGENTS.md §3`), queues follow-up passes when edits or saves complete during an active scan,
   builds `AddressBookCountryProfile`, resolves non-`+` numbers into `countryCodeItems` or
@@ -151,11 +152,12 @@ in `cleandialTests/cleandialTests.swift`.
 - `CountryCodeResolver` forms a personal candidate pool (default + address-book `+CC`/postal +
   user-pinned + contact-hint regions), preserves extensions (`ext.`, `x`, `;ext=`, `(ext. ...)`),
   handles `00` and grouped/ungrouped `011` IDD prefixes plus non-colliding embedded calling codes,
-  rejects local numbers missing area codes before foreign-pool matching and rejects DTMF/non-decimal
-  symbols, validates territory ownership strictly, deduplicates by E.164, and scores sibling `+CC`
-  phones, postal addresses, Unicode scripts, non-generic email ccTLDs (including `.uk` → `GB`),
-  `libphonenumber` national grouping templates, type/label alignment, and prefix/org/surname
-  affinity:
+  rejects local numbers missing area codes before foreign-pool matching, domestic-only `"NA"`
+  international formats (e.g., Australian `13 xx xx`), multi-leading-zero truncations, and
+  DTMF/non-decimal symbols, validates territory ownership strictly, deduplicates by E.164, and
+  scores sibling `+CC` phones, postal addresses, Unicode scripts, non-generic email ccTLDs
+  (including `.uk` → `GB`), `libphonenumber` national grouping templates, type/label alignment, and
+  prefix/org/surname affinity:
   - **Needs Review (unchecked):** Multi-country overlaps with `< 25`-point margin (e.g., bare
     `9727072587` valid in `US` and `IN` without metadata) use `NeedsReviewCountryCodeRowView` with
     1-tap candidate pills (`🇺🇸 +1`, `🇮🇳 +91`, `Other…`; cannot be checked without picking a
