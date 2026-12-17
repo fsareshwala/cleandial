@@ -5,10 +5,12 @@
 
 **Format every phone number in your iOS Contacts into a clean, consistent standard—in seconds.**
 
-Clean Dial is an iOS and iPadOS utility app that simplifies keeping your contact phone numbers in a
+Clean Dial is an iOS and iPadOS Contacts Health Hub that simplifies keeping your address book in a
 user-friendly, consistent standard. Preview every change before it happens, infer missing country
-codes, merge duplicate cards losslessly, and update your entire address book locally on your device.
-Available on the App Store as [Clean Dial](https://apps.apple.com/us/app/clean-dial/id6745625133).
+codes, customize duplicate merges losslessly, polish ALL CAPS names and labels, repair invalid
+numbers in one tap, undo any edit during your session, and export one-tap `.vcf` backups—100%
+locally on your device. Available on the App Store as
+[Clean Dial](https://apps.apple.com/us/app/clean-dial/id6745625133).
 
 ## The Problem
 
@@ -27,14 +29,18 @@ address book quickly becomes a mix of inconsistent styles (`5555648583`, `(555) 
 ## The Solution
 
 Clean Dial scans your Contacts on-device and cleans up your address book from a single Contacts
-Health Hub:
+Health Hub where zero-issue tiles automatically stay out of the way:
 
-1. Choose **Format Numbers**, **Country Codes**, **Duplicates**, or **Invalid**.
-2. Review the live before-and-after preview for every item—and uncheck any you want to skip.
-3. Tap the bottom action button to update or merge all selected items at once.
+1. Filter by account (such as **iCloud** or **Gmail**) or search across any active cleanup category:
+   **Format Numbers**, **Country Codes**, **Duplicates**, **Card Polish**, **Incomplete**, or
+   **Invalid**.
+2. Review the live before-and-after preview for every item—customize merge fields, dismiss
+   intentional exceptions via **Keep As-Is**, or uncheck rows you want to skip.
+3. Tap the bottom action button to apply selected updates at once, with instant **Session Undo** and
+   one-tap **vCard (`.vcf`) Backup** export whenever you want a safety net.
 
-Any unparseable entries (such as short codes or malformed inputs) are safely separated into **Invalid
-Contacts** so they are never corrupted and can be repaired directly in-app.
+Any unparseable entries (such as combined numbers, vanity numbers, misplaced emails, or carrier
+short codes) are safely separated into **Invalid Contacts** with 1-tap inline smart repairs.
 
 ## Screenshots
 
@@ -53,27 +59,31 @@ remains clear to read and dialable worldwide while traveling:
 
 ## Features
 
-| Feature                           | Details                                                                                                                                                                                   |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Contacts Health Hub**           | Live cleanliness score and 2×2 smart tiles for **Format Numbers**, **Country Codes**, **Duplicates**, and **Invalid**.                                                                    |
-| **Readable International Format** | Standardizes every number with a country code into clean, consistent **International** format (preserving phone extensions) while using ITU E.164 internally for accurate deduplication. |
-| **Global Country Code Repair** | Infers missing `+` country codes from your active country pool and contact signals while holding ambiguous overlaps in **Needs Review** for 1-tap confirmation.                            |
-| **Duplicate Merging**          | Detects duplicate contact cards (including email-only cards) with a full merged-card preview and combines accessible fields onto the richest primary card.                                 |
-| **Live Before/After Previews** | Every row displays the contact name, localized phone label (`mobile`, `home`, `work`), proposed formatted number, and strikethrough original number so you know exactly what will change.  |
-| **Selective Checkboxes**       | High-confidence items are checked by default while review items stay unchecked until confirmed, letting you skip specific rows without blocking a batch update.                            |
-| **Invalid Contact Repair**     | Automatically isolates unparseable numbers under **Invalid Contacts** so they are never mangled, and lets you tap any row to edit the contact in-app.                                      |
-| **Native Apple Design**        | Built with SwiftUI for iPhone and iPad with Light and Dark Mode support, pull-to-refresh, and automatic syncing whenever you return to the app.                                            |
+| Feature                             | Details                                                                                                                                                                                            |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Focused Contacts Health Hub**     | Live cleanliness score and smart tiles (**Format Numbers**, **Country Codes**, **Duplicates**, **Card Polish**, **Incomplete**, and **Invalid**) that automatically hide once a category is clean. |
+| **Readable International Format**   | Standardizes every number with a country code into clean, consistent **International** format (preserving phone extensions) while collapsing newly created same-card duplicates on save.           |
+| **Global Country Code Repair**      | Infers missing `+` country codes from your active country pool and contact signals while holding ambiguous overlaps in **Needs Review** for 1-tap confirmation.                                    |
+| **Customizable Duplicate Merging**  | Detects duplicate contact cards (including email-only cards) and lets you pick the primary card, winning name, photo, and exact phones, emails, and addresses to keep while preserving notes.      |
+| **Card Polish & Label Hygiene**     | Normalizes ALL CAPS or lowercase names (preserving acronyms, `Mc`/`Mac`, `O'`, and hyphens), splits single-field names, collapses same-card duplicate phones/emails, and upgrades generic labels.  |
+| **Incomplete & Ghost Card Cleanup** | Finds empty ghost cards, nameless entries, and unreachable name-only contacts so you can review and remove dead weight safely.                                                                     |
+| **1-Tap Smart Invalid Repair**      | Splits multi-number fields into separate entries, converts vanity letters (`1-800-MY-APPLE`) to digits, moves misplaced emails out of phone fields, or keeps carrier short codes (`*86`) in 1 tap. |
+| **Session Undo & `.vcf` Backups**   | Reverts any cleanup action from an in-memory session undo journal and exports chunked, standards-compliant `.vcf` contact backups straight to Files or AirDrop.                                    |
+| **Account Filter, Search & Ignore** | Filters by `CNContainer` account (iCloud, Gmail, Exchange, local), searches live across every category, and remembers **Keep As-Is** exceptions privately via irreversible SHA-256 digests.        |
+| **Native Apple Design**             | Built with SwiftUI for iPhone and iPad with Light and Dark Mode support, pull-to-refresh, and automatic syncing whenever you return to the app.                                                    |
 
 ## How to Use
 
 1. Open **Clean Dial** and tap **Continue** to grant access to your Contacts.
-2. Pick a tool in the **Contacts Health Hub** (**Format Numbers**, **Country Codes**, **Duplicates**,
-   or **Invalid**).
-3. Review the live before-and-after previews (or tap **Preview** on a duplicate group), and uncheck
-   any items you want to leave unchanged.
-4. Tap the bottom action button to apply all selected updates at once.
-5. _(Optional)_ If any entries appear under **Invalid**, tap a contact to open and fix its phone
-   number directly in-app.
+2. _(Optional)_ Export a one-tap **Export Backup (`.vcf`)** from the top-right menu or filter to a
+   specific Contacts account.
+3. Pick any active tile in the **Contacts Health Hub** (**Format Numbers**, **Country Codes**,
+   **Duplicates**, **Card Polish**, **Incomplete**, or **Invalid**).
+4. Review the live before-and-after previews (tap **Preview** on a duplicate group to customize
+   fields, or swipe/choose **Keep As-Is** on intentional exceptions), and uncheck any items you want
+   to leave unchanged.
+5. Tap the bottom action button to apply all selected updates at once—and tap **Undo** anytime
+   during your session if you change your mind.
 
 ## App Store
 
@@ -85,11 +95,12 @@ The app is available on the App Store as
 Your contacts never leave your device.
 
 - **100% Local Contact Processing:** All contact scanning, phone number formatting, country-code
-  inference, and duplicate detection and merging happen entirely on-device using Apple's `Contacts`
-  framework and `PhoneNumberKit` (contact notes are never accessed). None of your contacts, phone
-  numbers, or address book details are ever uploaded to external servers or shared with third
-  parties, and only your selected default and pinned country preferences are stored locally in
-  `UserDefaults`.
+  inference, duplicate merging, card polishing, smart repair, `.vcf` backup generation, and session
+  undo happen entirely on-device using Apple's `Contacts` framework and `PhoneNumberKit` (contact
+  notes are never accessed). None of your contacts, phone numbers, or address book details are ever
+  uploaded to external servers or shared with third parties. Undo snapshots exist strictly in memory
+  while the app is open, and only your country preferences and irreversible SHA-256 digests of
+  dismissed suggestions are stored locally in `UserDefaults`.
 - **De-Identified Diagnostics:** Clean Dial uses Google Analytics for Firebase (without Advertising
   ID / IDFA support) and Firebase Crashlytics in release builds only for pseudonymous feature-usage
   metrics (such as default country code and aggregate formatting or merge counts) and crash
