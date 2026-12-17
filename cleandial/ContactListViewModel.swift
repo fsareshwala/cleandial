@@ -95,6 +95,7 @@ final class ContactListViewModel {
   var operationErrorMessage: String?
   private(set) var availableContainers: [ContactAccountContainer] = []
   private(set) var selectedContainerID: String?
+  private(set) var activeIgnoredItems: [IgnoredCleanupItem] = []
   private(set) var defaultCountryRegionCode: String
   private(set) var pinnedCountryRegionCodes: [String]
   private(set) var countryProfile: AddressBookCountryProfile = .empty
@@ -104,12 +105,17 @@ final class ContactListViewModel {
   private let contactStore: any ContactStoreProviding
   private let analytics: any AnalyticsLogging
   private let preferences: CountryCodePreferences
+  private let ignoredStore: IgnoredSuggestionsStore
+  private var ignoredDigests: Set<String>
+  private var streamedTotalPhoneCount = 0
   private var hasStartedInitialLoad = false
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
   private var activeFetchSession: FetchLoopSession?
   private var reevaluationTask: Task<Void, Never>?
   private let batchSize: Int
+  private var allValidContactsCache: [Contact] = []
+  private var explicitInvalidContactsCache: [Contact] = []
   private var nonExplicitContactsCache: [Contact] = []
   private var allUniqueDeviceContactsCache: [CNContact] = []
 
@@ -142,12 +148,15 @@ final class ContactListViewModel {
     contactStore: any ContactStoreProviding = ContactStoreService.shared,
     analytics: any AnalyticsLogging = FirebaseAnalyticsLogger.shared,
     preferences: CountryCodePreferences = CountryCodePreferences(),
+    ignoredStore: IgnoredSuggestionsStore = IgnoredSuggestionsStore(),
     batchSize: Int = 50,
     loadOnInit: Bool = false
   ) {
     self.contactStore = contactStore
     self.analytics = analytics
     self.preferences = preferences
+    self.ignoredStore = ignoredStore
+    self.ignoredDigests = ignoredStore.loadDigests()
     self.batchSize = batchSize
     let loadedDefault = preferences.loadDefaultRegionCode()
     self.defaultCountryRegionCode = loadedDefault
@@ -173,6 +182,14 @@ final class ContactListViewModel {
     }
   }
 
+  var totalStoredIgnoredCount: Int {
+    ignoredDigests.count
+  }
+
+  func ignoredItemsCount(for category: CleanupCategory) -> Int {
+    return activeIgnoredItems.filter { $0.category == category }.count
+  }
+
   func setSelectedContainerID(_ containerID: String?) {
     guard selectedContainerID != containerID else {
       return
@@ -195,7 +212,22 @@ final class ContactListViewModel {
   // MARK: - Derived Health & Formatting State
 
   var contactsNeedingFormatting: [Contact] {
-    return validContacts.filter { $0.needsFormatting() }
+    return validContacts.filter { contact in
+      if !contact.needsFormatting() {
+        return false
+      }
+
+      let digest = Self.makeIgnoreDigest(
+        category: .formatNumbers,
+        targetID: contact.id,
+        signature: contact.phoneNumber
+      )
+      if ignoredDigests.contains(digest) {
+        return false
+      } else {
+        return true
+      }
+    }
   }
 
   var filteredContactsNeedingFormatting: [Contact] {
@@ -218,20 +250,13 @@ final class ContactListViewModel {
   }
 
   var pendingFormatCount: Int {
-    var count = 0
-    for contact in validContacts {
-      if contact.needsFormatting() {
-        count += 1
-      }
-    }
-
-    return count
+    return contactsNeedingFormatting.count
   }
 
   var selectedFormatCount: Int {
     var count = 0
-    for contact in validContacts {
-      if contact.isChecked && contact.needsFormatting() {
+    for contact in contactsNeedingFormatting {
+      if contact.isChecked {
         count += 1
       }
     }
@@ -385,9 +410,11 @@ final class ContactListViewModel {
   }
 
   var addressBookHealth: AddressBookHealth {
-    let phoneRowCount = validContacts.count + countryCodeItems.count + invalidContacts.count
+    let visiblePhoneRowCount =
+      validContacts.count + countryCodeItems.count + invalidContacts.count
+    let totalPhones = max(streamedTotalPhoneCount, visiblePhoneRowCount)
     return AddressBookHealth(
-      totalContacts: phoneRowCount,
+      totalContacts: totalPhones,
       totalContactCards: allUniqueDeviceContactsCache.count,
       pendingFormatCount: pendingFormatCount,
       missingCountryCodeCount: countryCodeItems.count,
@@ -410,7 +437,11 @@ final class ContactListViewModel {
   }
 
   func anyContactNeedsFormatting() -> Bool {
-    return validContacts.contains { $0.needsFormatting() }
+    if contactsNeedingFormatting.isEmpty {
+      return false
+    } else {
+      return true
+    }
   }
 
   func anyContactMissingCountryCode() -> Bool {
@@ -443,6 +474,100 @@ final class ContactListViewModel {
     return nil
   }
 
+  // MARK: - Ignore / Keep As-Is Actions
+
+  func ignoreFormatContact(_ contact: Contact) {
+    let digest = Self.makeIgnoreDigest(
+      category: .formatNumbers,
+      targetID: contact.id,
+      signature: contact.phoneNumber
+    )
+    ignoredDigests = ignoredStore.addDigest(digest)
+    activeIgnoredItems.append(
+      IgnoredCleanupItem(
+        digest: digest,
+        category: .formatNumbers,
+        title: contact.name,
+        subtitle: contact.phoneNumber
+      )
+    )
+    analytics.log(.ignoreSuggestion(category: CleanupCategory.formatNumbers.rawValue))
+  }
+
+  func ignoreCountryCodeItem(_ item: CountryCodeItem) {
+    let digest = Self.makeIgnoreDigest(
+      category: .countryCodes,
+      targetID: item.id,
+      signature: item.contact.phoneNumber
+    )
+    ignoredDigests = ignoredStore.addDigest(digest)
+    countryCodeItems.removeAll { $0.id == item.id }
+    activeIgnoredItems.append(
+      IgnoredCleanupItem(
+        digest: digest,
+        category: .countryCodes,
+        title: item.contact.name,
+        subtitle: item.contact.phoneNumber
+      )
+    )
+    analytics.log(.ignoreSuggestion(category: CleanupCategory.countryCodes.rawValue))
+  }
+
+  func ignoreDuplicateGroup(_ group: DuplicateGroup) {
+    let digest = Self.makeIgnoreDigest(
+      category: .duplicates,
+      targetID: group.id,
+      signature: group.ignoreSignature
+    )
+    ignoredDigests = ignoredStore.addDigest(digest)
+    duplicateGroups.removeAll { $0.id == group.id }
+    activeIgnoredItems.append(
+      IgnoredCleanupItem(
+        digest: digest,
+        category: .duplicates,
+        title: group.mergedPreview.displayName,
+        subtitle: "\(group.cardCount) cards • \(group.reason)"
+      )
+    )
+    analytics.log(.ignoreSuggestion(category: CleanupCategory.duplicates.rawValue))
+  }
+
+  func ignoreInvalidContact(_ contact: Contact) {
+    let digest = Self.makeIgnoreDigest(
+      category: .invalidContacts,
+      targetID: contact.id,
+      signature: contact.phoneNumber
+    )
+    ignoredDigests = ignoredStore.addDigest(digest)
+    invalidContacts.removeAll { $0.id == contact.id }
+    activeIgnoredItems.append(
+      IgnoredCleanupItem(
+        digest: digest,
+        category: .invalidContacts,
+        title: contact.name,
+        subtitle: contact.phoneNumber
+      )
+    )
+    analytics.log(.ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue))
+  }
+
+  func restoreIgnoredSuggestion(digest: String) {
+    ignoredDigests = ignoredStore.removeDigest(digest)
+    activeIgnoredItems.removeAll { $0.digest == digest }
+    Task {
+      await getContacts()
+    }
+  }
+
+  func restoreAllIgnoredSuggestions() {
+    ignoredStore.clearAll()
+    ignoredDigests = []
+    activeIgnoredItems = []
+    Task {
+      await getContacts()
+    }
+  }
+
   // MARK: - Formatting Selection Actions
 
   func toggleSelection(for contactID: String) {
@@ -458,8 +583,9 @@ final class ContactListViewModel {
   }
 
   func setAllPendingContactsChecked(_ isChecked: Bool) {
+    let activeIDs = Set(contactsNeedingFormatting.map(\.id))
     for index in validContacts.indices {
-      if validContacts[index].needsFormatting() {
+      if activeIDs.contains(validContacts[index].id) {
         validContacts[index].isChecked = isChecked
         userFormatChecksByID[validContacts[index].id] = SavedPhoneCheck(
           rawPhoneNumber: validContacts[index].phoneNumber,
@@ -703,9 +829,7 @@ final class ContactListViewModel {
       return
     }
 
-    let contactsToFormat = validContacts.filter {
-      $0.isChecked && $0.needsFormatting()
-    }
+    let contactsToFormat = contactsNeedingFormatting.filter { $0.isChecked }
 
     guard !contactsToFormat.isEmpty else {
       return
@@ -883,6 +1007,10 @@ final class ContactListViewModel {
     duplicateGroups = []
     invalidContacts = []
     availableContainers = []
+    activeIgnoredItems = []
+    streamedTotalPhoneCount = 0
+    allValidContactsCache = []
+    explicitInvalidContactsCache = []
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
     countryProfile = .empty
@@ -1095,24 +1223,128 @@ final class ContactListViewModel {
       to: &detectedDuplicates
     )
 
+    allValidContactsCache = stagedValidContacts
+    explicitInvalidContactsCache = explicitInvalidContacts
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
-    validContacts = stagedValidContacts
+    streamedTotalPhoneCount = allStreamedPhoneContacts.count
     countryProfile = resolvedProfile
-    countryCodeItems = resolvedItems.sorted { lhs, rhs in
-      Self.localeNameOrder(lhs.contact, rhs.contact)
-    }
-    duplicateGroups = detectedDuplicates
 
     var combinedInvalid = explicitInvalidContacts + unresolvedInvalids
     combinedInvalid.sort(by: Self.localeNameOrder)
-    invalidContacts = combinedInvalid
+
+    publishFilteredResults(
+      stagedValid: stagedValidContacts,
+      countryItems: resolvedItems,
+      duplicates: detectedDuplicates,
+      invalids: combinedInvalid
+    )
     pruneSavedUserSelections(
       validContacts: stagedValidContacts,
       nonExplicitContacts: pendingNonExplicit,
       duplicateGroups: detectedDuplicates
     )
     hasCompletedInitialLoad = true
+  }
+
+  private func publishFilteredResults(
+    stagedValid: [Contact],
+    countryItems: [CountryCodeItem],
+    duplicates: [DuplicateGroup],
+    invalids: [Contact]
+  ) {
+    var matchedIgnored: [IgnoredCleanupItem] = []
+
+    validContacts = stagedValid
+    for contact in stagedValid where contact.needsFormatting() {
+      let digest = Self.makeIgnoreDigest(
+        category: .formatNumbers,
+        targetID: contact.id,
+        signature: contact.phoneNumber
+      )
+      if ignoredDigests.contains(digest) {
+        matchedIgnored.append(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .formatNumbers,
+            title: contact.name,
+            subtitle: contact.phoneNumber
+          )
+        )
+      }
+    }
+
+    var visibleCountryItems: [CountryCodeItem] = []
+    for item in countryItems {
+      let digest = Self.makeIgnoreDigest(
+        category: .countryCodes,
+        targetID: item.id,
+        signature: item.contact.phoneNumber
+      )
+      if ignoredDigests.contains(digest) {
+        matchedIgnored.append(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .countryCodes,
+            title: item.contact.name,
+            subtitle: item.contact.phoneNumber
+          )
+        )
+      } else {
+        visibleCountryItems.append(item)
+      }
+    }
+
+    countryCodeItems = visibleCountryItems.sorted { lhs, rhs in
+      Self.localeNameOrder(lhs.contact, rhs.contact)
+    }
+
+    var visibleDuplicates: [DuplicateGroup] = []
+    for group in duplicates {
+      let digest = Self.makeIgnoreDigest(
+        category: .duplicates,
+        targetID: group.id,
+        signature: group.ignoreSignature
+      )
+      if ignoredDigests.contains(digest) {
+        matchedIgnored.append(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .duplicates,
+            title: group.mergedPreview.displayName,
+            subtitle: "\(group.cardCount) cards • \(group.reason)"
+          )
+        )
+      } else {
+        visibleDuplicates.append(group)
+      }
+    }
+
+    duplicateGroups = visibleDuplicates
+
+    var visibleInvalids: [Contact] = []
+    for contact in invalids {
+      let digest = Self.makeIgnoreDigest(
+        category: .invalidContacts,
+        targetID: contact.id,
+        signature: contact.phoneNumber
+      )
+      if ignoredDigests.contains(digest) {
+        matchedIgnored.append(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .invalidContacts,
+            title: contact.name,
+            subtitle: contact.phoneNumber
+          )
+        )
+      } else {
+        visibleInvalids.append(contact)
+      }
+    }
+
+    invalidContacts = visibleInvalids
+    activeIgnoredItems = matchedIgnored
   }
 
   private func pruneSavedUserSelections(
@@ -1212,7 +1444,6 @@ final class ContactListViewModel {
     let savedCountryChecks = userCountryChecksByID
     let savedDuplicateChecks = userDuplicateChecksByID
     let savedDuplicateCustomizations = duplicateCustomizationsByID
-    let currentExplicitInvalids = invalidContacts.filter { $0.hasExplicitCountryCode }
 
     reevaluationTask = Task { @MainActor in
       let worker = Task.detached(priority: .userInitiated) {
@@ -1273,32 +1504,31 @@ final class ContactListViewModel {
         return
       }
 
-      if !cachedNonExplicit.isEmpty {
-        var newItems = rawNewItems
-        var unresolvedInvalids = rawUnresolvedInvalids
-        applyLiveCountryOverridesAndChecks(
-          to: &newItems,
-          unresolvedInvalids: &unresolvedInvalids
-        )
-        countryCodeItems = newItems.sorted { lhs, rhs in
-          Self.localeNameOrder(lhs.contact, rhs.contact)
-        }
-        var combinedInvalid = currentExplicitInvalids + unresolvedInvalids
-        combinedInvalid.sort(by: Self.localeNameOrder)
-        invalidContacts = combinedInvalid
-      }
+      var newItems = rawNewItems
+      var unresolvedInvalids = rawUnresolvedInvalids
+      applyLiveCountryOverridesAndChecks(
+        to: &newItems,
+        unresolvedInvalids: &unresolvedInvalids
+      )
+      var combinedInvalid = explicitInvalidContactsCache + unresolvedInvalids
+      combinedInvalid.sort(by: Self.localeNameOrder)
 
-      if var refreshedGroups = rawRefreshedGroups {
-        Self.applySavedDuplicateCustomizationsAndChecks(
-          customizations: duplicateCustomizationsByID,
-          savedChecks: userDuplicateChecksByID,
-          defaultRegionCode: defaultRegion,
-          pinnedRegionCodes: pinnedRegions,
-          countryProfile: profile,
-          to: &refreshedGroups
-        )
-        duplicateGroups = refreshedGroups
-      }
+      var refreshedGroups = rawRefreshedGroups ?? duplicateGroups
+      Self.applySavedDuplicateCustomizationsAndChecks(
+        customizations: duplicateCustomizationsByID,
+        savedChecks: userDuplicateChecksByID,
+        defaultRegionCode: defaultRegion,
+        pinnedRegionCodes: pinnedRegions,
+        countryProfile: profile,
+        to: &refreshedGroups
+      )
+
+      publishFilteredResults(
+        stagedValid: allValidContactsCache,
+        countryItems: newItems,
+        duplicates: refreshedGroups,
+        invalids: combinedInvalid
+      )
     }
   }
 
@@ -1355,6 +1585,18 @@ final class ContactListViewModel {
   }
 
   // MARK: - Nonisolated Resolution & Sorting Helpers
+
+  nonisolated private static func makeIgnoreDigest(
+    category: CleanupCategory,
+    targetID: String,
+    signature: String
+  ) -> String {
+    return IgnoredSuggestionsStore.makeDigest(
+      category: category,
+      targetID: targetID,
+      signature: signature
+    )
+  }
 
   nonisolated private static func resolveCountryCodeItems(
     from pendingNonExplicit: [Contact],

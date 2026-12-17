@@ -160,6 +160,31 @@ private final class EnhancementMockAnalytics: AnalyticsLogging, @unchecked Senda
 
 @Suite("Cleanup Enhancements Tests")
 struct CleanupEnhancementsTests {
+  @Test func ignoredSuggestionsStorePersistsOnlySHA256HashesWithoutPII() {
+    let defaults = makeIsolatedDefaults()
+    let store = IgnoredSuggestionsStore(userDefaults: defaults)
+    let rawSecretPhone = "+1 415-555-0199"
+    let digest = IgnoredSuggestionsStore.makeDigest(
+      category: .invalidContacts,
+      targetID: "contact-123:phone-456",
+      signature: rawSecretPhone
+    )
+
+    #expect(digest.count == 64)
+    #expect(!digest.contains("415"))
+    store.addDigest(digest)
+
+    let rawStored = defaults.stringArray(forKey: "cleandial.cleanup.ignoredSuggestionDigests") ?? []
+    #expect(rawStored == [digest])
+    for entry in rawStored {
+      #expect(!entry.contains("415"))
+      #expect(!entry.contains("contact-123"))
+    }
+
+    store.removeDigest(digest)
+    #expect(store.loadDigests().isEmpty)
+  }
+
   @Test func sameCardPhoneSaveCollapsesNewlyCreatedDuplicateAndKeepsRicherLabel() {
     let card = makeTestCNContact(
       givenName: "Liam",

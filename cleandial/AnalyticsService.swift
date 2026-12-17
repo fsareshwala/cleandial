@@ -10,6 +10,7 @@ enum AnalyticsEvent: Equatable, Sendable {
   case mergeDuplicates(groupCount: Int)
   case viewDuplicatePreview
   case viewInvalidContactDetail
+  case ignoreSuggestion(category: String)
   case filterContainer(isFiltered: Bool)
   case refreshContacts
   case viewAbout
@@ -36,6 +37,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       "view_duplicate_preview"
     case .viewInvalidContactDetail:
       "view_invalid_contact_detail"
+    case .ignoreSuggestion:
+      "ignore_suggestion"
     case .filterContainer:
       "filter_container"
     case .refreshContacts:
@@ -69,6 +72,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       ["region": regionCode]
     case .mergeDuplicates(let groupCount):
       ["groups": groupCount]
+    case .ignoreSuggestion(let category):
+      ["category": category]
     case .filterContainer(let isFiltered):
       ["filtered": isFiltered]
     case .tapOtherApp(let name):

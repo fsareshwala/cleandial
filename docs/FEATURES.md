@@ -118,11 +118,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - `AppDelegate` disables `Info.plist` collection and ad-network registration by default so `DEBUG`
   never starts telemetry during `FirebaseApp.configure()`, enabling Analytics and Crashlytics only
   in Release (`AGENTS.md §2`–`§3`).
-- `FirebaseAnalyticsLogger` logs 15 typed `AnalyticsEvent` cases across formatting
+- `FirebaseAnalyticsLogger` logs 16 typed `AnalyticsEvent` cases across formatting
   (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`), country-code
   save/default/override, duplicate merge/preview (`merge_duplicates`, `view_duplicate_preview`),
-  invalid detail, account filtering (`filter_container`), refresh, About/Privacy/Other Apps,
-  authorization, and settings.
+  invalid detail, dismissed suggestions (`ignore_suggestion`), account filtering
+  (`filter_container`), refresh, About/Privacy/Other Apps, authorization, and settings.
 - `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`,
   `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences`), and unlinked
   non-tracking `ProductInteraction`, `CrashData`, `OtherDiagnosticData`, `DeviceID`,
@@ -209,4 +209,17 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   while protecting shared landlines and homonyms; in-place survivor `CNSaveRequest`s stay atomic
   without Apple's restricted notes entitlement.
 - **Files:** `DuplicateContactsEngine.swift`, `DuplicatesSectionView.swift`,
+  `ContactStoreService.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.
+
+### 11. Dismissed Suggestions (SHA-256) & Account Container Filter
+
+- **Keep As-Is / Swipe-to-Ignore:** Every row supports swipe-to-ignore, persisted in
+  `IgnoredSuggestionsStore` strictly as 64-hex-char `CryptoKit.SHA256` digests. Ignored suggestions
+  no longer count against `AddressBookHealth` (making `100%` reachable with intentional short codes
+  or separate homonyms) and can be restored individually or all at once via `IgnoredItemsSheet`.
+- **Account (`CNContainer`) Filter:** `ContactStoreService.fetchContainers()` enumerates device
+  containers (`iCloud`, `CardDAV`, `Exchange`, `On My Device`) with contact counts; selecting an
+  account via `AccountFilterBar` or the toolbar menu scopes scanning and health metrics to that
+  container.
+- **Files:** `IgnoredSuggestionsStore.swift`, `DashboardHeaderView.swift`,
   `ContactStoreService.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.

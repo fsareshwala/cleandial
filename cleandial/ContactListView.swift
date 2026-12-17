@@ -36,6 +36,7 @@ struct ContactListView: View {
   @State private var duplicatePreviewTarget: DuplicatePreviewTarget?
   @State private var pendingSingleMergeGroupID: String?
   @State private var showingMergeConfirmation: Bool = false
+  @State private var showingIgnoredItemsSheet: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
 
@@ -44,6 +45,7 @@ struct ContactListView: View {
       List {
         dashboardSection
         activeCategorySections
+        ignoredFooterSectionIfNeeded
       }
       .listStyle(.insetGrouped)
       .listSectionSpacing(.compact)
@@ -111,6 +113,18 @@ struct ContactListView: View {
           )
         }
       }
+      .sheet(isPresented: $showingIgnoredItemsSheet) {
+        IgnoredItemsSheet(
+          activeIgnoredItems: viewModel.activeIgnoredItems,
+          totalStoredCount: viewModel.totalStoredIgnoredCount,
+          onRestoreItem: { digest in
+            viewModel.restoreIgnoredSuggestion(digest: digest)
+          },
+          onRestoreAll: {
+            viewModel.restoreAllIgnoredSuggestions()
+          }
+        )
+      }
       .alert(
         "Couldn't Save All Changes",
         isPresented: operationErrorBinding
@@ -150,41 +164,54 @@ struct ContactListView: View {
       }
       .toolbar {
         ToolbarItemGroup(placement: .topBarTrailing) {
-          if !viewModel.availableContainers.isEmpty {
-            Menu {
-              Button {
-                viewModel.setSelectedContainerID(nil)
-              } label: {
-                if viewModel.selectedContainerID == nil {
-                  Label("All Accounts", systemImage: "checkmark")
-                } else {
-                  Text("All Accounts")
-                }
-              }
+          Menu {
+            Button {
+              showingIgnoredItemsSheet = true
+            } label: {
+              Label(
+                "Ignored Suggestions (\(viewModel.totalStoredIgnoredCount))",
+                systemImage: "eye.slash"
+              )
+            }
 
-              ForEach(viewModel.availableContainers) { container in
+            if !viewModel.availableContainers.isEmpty {
+              Menu {
                 Button {
-                  viewModel.setSelectedContainerID(container.id)
+                  viewModel.setSelectedContainerID(nil)
                 } label: {
-                  if viewModel.selectedContainerID == container.id {
-                    Label(
-                      "\(container.displayName) (\(container.contactCount))",
-                      systemImage: "checkmark"
-                    )
+                  if viewModel.selectedContainerID == nil {
+                    Label("All Accounts", systemImage: "checkmark")
                   } else {
-                    Label(
-                      "\(container.displayName) (\(container.contactCount))",
-                      systemImage: container.systemImage
-                    )
+                    Text("All Accounts")
                   }
                 }
+
+                ForEach(viewModel.availableContainers) { container in
+                  Button {
+                    viewModel.setSelectedContainerID(container.id)
+                  } label: {
+                    if viewModel.selectedContainerID == container.id {
+                      Label(
+                        "\(container.displayName) (\(container.contactCount))",
+                        systemImage: "checkmark"
+                      )
+                    } else {
+                      Label(
+                        "\(container.displayName) (\(container.contactCount))",
+                        systemImage: container.systemImage
+                      )
+                    }
+                  }
+                }
+              } label: {
+                Label("Filter by Account", systemImage: "person.crop.rectangle.stack")
               }
-            } label: {
-              Image(systemName: "line.3.horizontal.decrease.circle")
             }
-            .disabled(isFormattingInProgress)
-            .accessibilityLabel("Filter by account")
+          } label: {
+            Image(systemName: "ellipsis.circle")
           }
+          .disabled(isFormattingInProgress)
+          .accessibilityLabel("Cleanup tools")
 
           Button(action: {
             activeSheet = .about
@@ -235,6 +262,36 @@ struct ContactListView: View {
       .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
       .listRowBackground(Color.clear)
       .listRowSeparator(.hidden)
+    }
+  }
+
+  @ViewBuilder
+  private var ignoredFooterSectionIfNeeded: some View {
+    let categoryIgnoredCount = viewModel.ignoredItemsCount(for: viewModel.selectedCategory)
+    if categoryIgnoredCount > 0 {
+      Section {
+        Button {
+          showingIgnoredItemsSheet = true
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: "eye.slash")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+
+            Text("\(categoryIgnoredCount) ignored in \(viewModel.selectedCategory.title)")
+              .font(.footnote)
+              .monospacedDigit()
+              .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Text("Manage")
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(Color.accentColor)
+          }
+        }
+      }
+      .id("ignored-footer-\(viewModel.selectedCategory.rawValue)")
     }
   }
 
@@ -289,6 +346,14 @@ struct ContactListView: View {
                 viewModel.toggleSelection(for: contact.id)
               }
             )
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+              Button {
+                viewModel.ignoreFormatContact(contact)
+              } label: {
+                Label("Keep As-Is", systemImage: "eye.slash")
+              }
+              .tint(.gray)
+            }
           }
         }
       }
@@ -371,6 +436,14 @@ struct ContactListView: View {
                 openOverridePicker(for: item)
               }
             )
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+              Button {
+                viewModel.ignoreCountryCodeItem(item)
+              } label: {
+                Label("Keep As-Is", systemImage: "eye.slash")
+              }
+              .tint(.gray)
+            }
           }
         } header: {
           HStack {
@@ -399,6 +472,14 @@ struct ContactListView: View {
                 openOverridePicker(for: item)
               }
             )
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+              Button {
+                viewModel.ignoreCountryCodeItem(item)
+              } label: {
+                Label("Keep As-Is", systemImage: "eye.slash")
+              }
+              .tint(.gray)
+            }
           }
         } header: {
           HStack {
@@ -469,6 +550,14 @@ struct ContactListView: View {
                 duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
               }
             )
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+              Button {
+                viewModel.ignoreDuplicateGroup(group)
+              } label: {
+                Label("Keep Separate", systemImage: "eye.slash")
+              }
+              .tint(.gray)
+            }
           }
         } header: {
           HStack {
@@ -509,6 +598,14 @@ struct ContactListView: View {
                 duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
               }
             )
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+              Button {
+                viewModel.ignoreDuplicateGroup(group)
+              } label: {
+                Label("Keep Separate", systemImage: "eye.slash")
+              }
+              .tint(.gray)
+            }
           }
         } header: {
           HStack {
@@ -556,6 +653,14 @@ struct ContactListView: View {
             InvalidContactRowView(contact: contact)
           }
           .buttonStyle(.plain)
+          .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button {
+              viewModel.ignoreInvalidContact(contact)
+            } label: {
+              Label("Keep As-Is", systemImage: "eye.slash")
+            }
+            .tint(.gray)
+          }
         }
       }
     } header: {
