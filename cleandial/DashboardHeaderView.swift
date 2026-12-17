@@ -254,7 +254,7 @@ private struct SmartTileButton: View {
           .lineLimit(1)
           .minimumScaleFactor(0.85)
       }
-      .padding(14)
+      .padding(13)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         Color(uiColor: .secondarySystemGroupedBackground),
@@ -310,6 +310,8 @@ private struct SmartTileButton: View {
           return 3
         case .invalidContacts:
           return 5
+        case .cardPolish:
+          return 9
         }
       },
       onSelect: { _ in }

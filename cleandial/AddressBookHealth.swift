@@ -8,6 +8,7 @@ struct AddressBookHealth: Equatable, Sendable {
   let missingCountryCodeCount: Int
   let duplicateGroupCount: Int
   let invalidCount: Int
+  let cardPolishCount: Int
 
   init(
     totalContacts: Int,
@@ -15,7 +16,8 @@ struct AddressBookHealth: Equatable, Sendable {
     pendingFormatCount: Int,
     missingCountryCodeCount: Int = 0,
     duplicateGroupCount: Int = 0,
-    invalidCount: Int
+    invalidCount: Int,
+    cardPolishCount: Int = 0
   ) {
     self.totalContacts = totalContacts
     self.totalContactCards = totalContactCards
@@ -23,10 +25,15 @@ struct AddressBookHealth: Equatable, Sendable {
     self.missingCountryCodeCount = missingCountryCodeCount
     self.duplicateGroupCount = duplicateGroupCount
     self.invalidCount = invalidCount
+    self.cardPolishCount = cardPolishCount
   }
 
   var issueCount: Int {
-    pendingFormatCount + missingCountryCodeCount + duplicateGroupCount + invalidCount
+    pendingFormatCount
+      + missingCountryCodeCount
+      + duplicateGroupCount
+      + invalidCount
+      + cardPolishCount
   }
 
   private var evaluatedDenominator: Int {
@@ -94,8 +101,9 @@ struct AddressBookHealth: Equatable, Sendable {
       return "\(totalContacts) \(numberWord) • All clean"
     }
 
-    if (issueCount > totalContacts || totalContactCards > totalContacts) && duplicateGroupCount > 0 {
-      let cardCount = max(totalContactCards, duplicateGroupCount * 2)
+    let cardIssueCount = duplicateGroupCount + cardPolishCount
+    if (issueCount > totalContacts || totalContactCards > totalContacts) && cardIssueCount > 0 {
+      let cardCount = max(totalContactCards, duplicateGroupCount * 2, cardIssueCount)
       return "\(totalContacts) \(numberWord), \(cardCount) contacts • \(reviewItemsSuffix)"
     }
 

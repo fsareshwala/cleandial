@@ -408,6 +408,8 @@ struct ContactListView: View {
       duplicatesSections
     case .invalidContacts:
       invalidContactsSection
+    case .cardPolish:
+      cardPolishSections
     }
   }
 
@@ -778,6 +780,115 @@ struct ContactListView: View {
     .id("invalid-contacts")
   }
 
+  @ViewBuilder
+  private var cardPolishSections: some View {
+    if viewModel.cardPolishItems.isEmpty {
+      Section {
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else {
+          EmptyStateRowView(
+            title: "All Cards Polished",
+            description:
+              "No same-card duplicate fields, unnormalized labels, or capitalization issues were found.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
+      } header: {
+        Text(CleanupCategory.cardPolish.sectionTitle)
+      }
+      .id("card-polish-empty")
+    } else {
+      let readyItems = viewModel.filteredReadyCardPolishItems
+      let reviewItems = viewModel.filteredNeedsReviewCardPolishItems
+
+      if readyItems.isEmpty && reviewItems.isEmpty {
+        Section {
+          noSearchResultsRow
+        } header: {
+          Text(CleanupCategory.cardPolish.sectionTitle)
+        }
+        .id("card-polish-no-search")
+      } else {
+        if !readyItems.isEmpty {
+          Section {
+            ForEach(readyItems) { item in
+              CardPolishRowView(
+                item: item,
+                onToggle: {
+                  viewModel.toggleCardPolishSelection(for: item.id)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreCardPolishItem(item)
+                } label: {
+                  Label("Keep As-Is", systemImage: "eye.slash")
+                }
+                .tint(.gray)
+              }
+            }
+          } header: {
+            HStack {
+              Text("Ready to Polish (\(readyItems.count))")
+                .monospacedDigit()
+
+              Spacer()
+
+              Button(selectAllReadyCardPolishTitle) {
+                let nextState: Bool
+                if viewModel.allReadyCardPolishItemsSelected {
+                  nextState = false
+                } else {
+                  nextState = true
+                }
+
+                viewModel.setAllReadyCardPolishChecked(nextState)
+              }
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(.indigo)
+              .textCase(nil)
+            }
+          }
+          .id("card-polish-ready")
+        }
+
+        if !reviewItems.isEmpty {
+          Section {
+            ForEach(reviewItems) { item in
+              CardPolishRowView(
+                item: item,
+                onToggle: {
+                  viewModel.toggleCardPolishSelection(for: item.id)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreCardPolishItem(item)
+                } label: {
+                  Label("Keep As-Is", systemImage: "eye.slash")
+                }
+                .tint(.gray)
+              }
+            }
+          } header: {
+            HStack {
+              Text("Needs Review (\(reviewItems.count))")
+                .monospacedDigit()
+              Spacer()
+              Text("Verify multi-word name split")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+            }
+          }
+          .id("card-polish-review")
+        }
+      }
+    }
+  }
+
   private var noSearchResultsRow: some View {
     EmptyStateRowView(
       title: "No Matching Results",
@@ -864,6 +975,8 @@ struct ContactListView: View {
       return viewModel.anyDuplicateGroups()
     case .invalidContacts:
       return false
+    case .cardPolish:
+      return viewModel.anyCardPolishItems()
     }
   }
 
@@ -885,6 +998,14 @@ struct ContactListView: View {
 
   private var selectAllReadyDuplicatesTitle: String {
     if viewModel.allReadyDuplicateGroupsSelected {
+      return "Deselect All"
+    } else {
+      return "Select All"
+    }
+  }
+
+  private var selectAllReadyCardPolishTitle: String {
+    if viewModel.allReadyCardPolishItemsSelected {
       return "Deselect All"
     } else {
       return "Select All"
@@ -931,6 +1052,15 @@ struct ContactListView: View {
       }
     case .invalidContacts:
       return ""
+    case .cardPolish:
+      let count = viewModel.selectedCardPolishCount
+      if count == 0 {
+        return "Select Contacts to Polish"
+      } else if count == 1 {
+        return "Polish 1 Contact"
+      } else {
+        return "Polish \(count) Contacts"
+      }
     }
   }
 
@@ -944,6 +1074,8 @@ struct ContactListView: View {
       return "person.2.fill"
     case .invalidContacts:
       return "checkmark.circle"
+    case .cardPolish:
+      return "sparkles"
     }
   }
 
@@ -957,20 +1089,13 @@ struct ContactListView: View {
       return viewModel.selectedDuplicateGroupCount
     case .invalidContacts:
       return 0
+    case .cardPolish:
+      return viewModel.selectedCardPolishCount
     }
   }
 
   private var bottomActionTint: Color {
-    switch viewModel.selectedCategory {
-    case .formatNumbers:
-      return .accentColor
-    case .countryCodes:
-      return .teal
-    case .duplicates:
-      return .purple
-    case .invalidContacts:
-      return .accentColor
-    }
+    return viewModel.selectedCategory.tintColor
   }
 
   @ViewBuilder
@@ -1040,6 +1165,8 @@ struct ContactListView: View {
       return "Merging Contacts..."
     case .invalidContacts:
       return "Updating..."
+    case .cardPolish:
+      return "Polishing Contacts..."
     }
   }
 
@@ -1108,6 +1235,12 @@ struct ContactListView: View {
       showingMergeConfirmation = true
     case .invalidContacts:
       break
+    case .cardPolish:
+      isFormattingInProgress = true
+      Task {
+        await viewModel.saveCardPolish()
+        isFormattingInProgress = false
+      }
     }
   }
 

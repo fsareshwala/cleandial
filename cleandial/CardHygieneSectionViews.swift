@@ -134,3 +134,71 @@ struct SmartInvalidContactRowView: View {
     .padding(.vertical, 4)
   }
 }
+
+// MARK: - Card Polish Row View
+
+struct CardPolishRowView: View {
+  let item: CardPolishItem
+  let onToggle: () -> Void
+
+  var body: some View {
+    Button(action: onToggle) {
+      HStack(alignment: .center, spacing: 12) {
+        ContactAvatarView(
+          initials: item.initials,
+          colorIndex: item.avatarColorIndex
+        )
+
+        VStack(alignment: .leading, spacing: 4) {
+          Text(item.proposedDisplayName)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+
+          ForEach(item.changes.prefix(3)) { change in
+            HStack(spacing: 5) {
+              Text(change.badge)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.indigo)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.indigo.opacity(0.14), in: Capsule())
+                .lineLimit(1)
+
+              Text("\(change.beforeSummary) → \(change.afterSummary)")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+          }
+        }
+
+        Spacer(minLength: 4)
+
+        SelectionIndicatorView(isSelected: item.isChecked)
+      }
+      .padding(.vertical, 3)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityValue(selectionAccessibilityValue)
+    .accessibilityAddTraits(selectionAccessibilityTraits)
+  }
+
+  private var selectionAccessibilityValue: String {
+    if item.isChecked {
+      return "Selected"
+    } else {
+      return "Not selected"
+    }
+  }
+
+  private var selectionAccessibilityTraits: AccessibilityTraits {
+    if item.isChecked {
+      return .isSelected
+    } else {
+      return []
+    }
+  }
+}

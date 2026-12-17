@@ -1562,12 +1562,19 @@ struct SupportingTypesTests {
 
   @Test func cleanupCategoryMetadataCoversCurrentTools() {
     #expect(
-      CleanupCategory.allCases == [.formatNumbers, .countryCodes, .duplicates, .invalidContacts]
+      CleanupCategory.allCases == [
+        .formatNumbers,
+        .countryCodes,
+        .duplicates,
+        .invalidContacts,
+        .cardPolish,
+      ]
     )
     #expect(CleanupCategory.formatNumbers.title == "Format Numbers")
     #expect(CleanupCategory.countryCodes.title == "Country Codes")
     #expect(CleanupCategory.duplicates.title == "Duplicates")
     #expect(CleanupCategory.invalidContacts.title == "Invalid")
+    #expect(CleanupCategory.cardPolish.title == "Card Polish")
   }
 }
 

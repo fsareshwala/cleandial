@@ -128,13 +128,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - `AppDelegate` disables `Info.plist` collection and ad-network registration by default so `DEBUG`
   never starts telemetry during `FirebaseApp.configure()`, enabling Analytics and Crashlytics only
   in Release (`AGENTS.md §2`–`§3`).
-- `FirebaseAnalyticsLogger` logs 19 typed `AnalyticsEvent` cases across formatting
+- `FirebaseAnalyticsLogger` logs 20 typed `AnalyticsEvent` cases across formatting
   (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`), country-code
   save/default/override, duplicate merge/preview (`merge_duplicates`, `view_duplicate_preview`),
-  invalid detail and smart repair (`repair_invalid_contact`), dismissed suggestions
-  (`ignore_suggestion`), session undo (`undo_cleanup`), vCard backup (`export_vcard_backup`),
-  account filtering (`filter_container`), refresh, About/Privacy/Other Apps, authorization, and
-  settings.
+  invalid detail and smart repair (`repair_invalid_contact`), card polish (`polish_cards`),
+  dismissed suggestions (`ignore_suggestion`), session undo (`undo_cleanup`), vCard backup
+  (`export_vcard_backup`), account filtering (`filter_container`), refresh, About/Privacy/Other
+  Apps, authorization, and settings.
 - `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`,
   `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences`), and unlinked
   non-tracking `ProductInteraction`, `CrashData`, `OtherDiagnosticData`, `DeviceID`,
@@ -223,7 +223,19 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - **Files:** `DuplicateContactsEngine.swift`, `DuplicatesSectionView.swift`,
   `ContactStoreService.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.
 
-### 11. Dismissed Suggestions (SHA-256), Session Undo, `.vcf` Backup & Account Filter
+### 11. Card Polish (Same-Card Duplicates, Smart Label Upgrades & Name/Email Hygiene)
+
+- `Card Polish` (`CleanupCategory.cardPolish`, indigo `sparkles`) runs `CardPolishEngine` across
+  unique `CNContact` cards to propose non-destructive in-place card cleanups (`CardPolishRowView`):
+  collapsing same-card duplicate phones and duplicate/whitespace/`ALL CAPS` emails, normalizing raw
+  vCard labels (`CELL`, `VOICE`, `TEL`, `IPHONE`, etc.) and upgrading blank/`other` labels on
+  unambiguous `.mobile`/`.pager` ranges (never guessing on NANP `.fixedLineOrMobile`), and fixing
+  `ALL CAPS` (`>= 3` letters, preserving 2-letter initials/acronyms), `all lowercase`, excess
+  whitespace, and single-field person names stuffed into `givenName`.
+- **Files:** `CardHygieneEngine.swift`, `CardHygieneSectionViews.swift`,
+  `ContactStoreService.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.
+
+### 12. Dismissed Suggestions (SHA-256), Session Undo, `.vcf` Backup & Account Filter
 
 - **Keep As-Is / Swipe-to-Ignore:** Every row supports swipe-to-ignore, persisted in
   `IgnoredSuggestionsStore` strictly as 64-hex-char `CryptoKit.SHA256` digests. Ignored suggestions

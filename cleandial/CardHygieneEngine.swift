@@ -1,0 +1,991 @@
+import Contacts
+import Foundation
+import PhoneNumberKit
+
+// MARK: - Card Polish Models (Same-Card Duplicates, Smart Labels & Name/Email Hygiene)
+
+enum CardPolishConfidence: Equatable, Sendable {
+  case high
+  case needsReview
+}
+
+struct CardPolishChange: Equatable, Identifiable, Sendable {
+  let id: String
+  let badge: String
+  let beforeSummary: String
+  let afterSummary: String
+}
+
+struct CardPolishItem: Identifiable, @unchecked Sendable {
+  let id: String
+  let sourceContact: CNContact
+  let updatedMutableContact: CNMutableContact
+  let displayName: String
+  let proposedDisplayName: String
+  let initials: String
+  let avatarColorIndex: Int
+  let changes: [CardPolishChange]
+  let confidence: CardPolishConfidence
+  let changeSignature: String
+  var isChecked: Bool
+
+  var needsReview: Bool {
+    if confidence == .needsReview {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  var isReadyToApply: Bool {
+    if confidence == .high {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  var badgesSummary: String {
+    return changes.map(\.badge).joined(separator: " • ")
+  }
+}
+
+// MARK: - Card Polish Engine
+
+enum CardPolishEngine {
+  private static let preservedUppercaseShortTokens: Set<String> = [
+    "AJ", "BJ", "CJ", "DJ", "EJ", "FJ", "GJ", "HJ", "IJ", "JJ", "KJ", "LJ", "MJ",
+    "NJ", "OJ", "PJ", "QJ", "RJ", "SJ", "TJ", "UJ", "VJ", "WJ", "XJ", "YJ", "ZJ",
+    "JD", "JR", "SR", "II", "III", "IV", "VI", "MD", "DO", "PHD", "DDS", "DMD",
+    "RN", "CPA", "ESQ", "CEO", "CTO", "CFO", "COO", "VP", "IT", "HR", "PR", "UK", "US", "EU",
+  ]
+
+  private static let lowercaseNobiliaryParticles: Set<String> = [
+    "al", "bin", "binti", "da", "das", "de", "del", "della", "den", "der", "di",
+    "dos", "du", "el", "ibn", "la", "le", "mac", "st", "ter", "van", "von", "zu",
+  ]
+
+  private static let organizationIndicators: Set<String> = [
+    "inc", "llc", "ltd", "corp", "co", "company", "clinic", "hospital", "hotel",
+    "bank", "pizza", "cafe", "airline", "airlines", "support", "service", "services",
+    "office", "store", "shop", "pharmacy", "dental", "medical", "plumbing", "auto",
+  ]
+
+  static func detectItems(
+    from contacts: [CNContact],
+    defaultRegionCode: String = PhoneNumberUtility.defaultRegionCode(),
+    pinnedRegionCodes: [String] = [],
+    countryProfile: AddressBookCountryProfile = .empty,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> [CardPolishItem] {
+    let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    var items: [CardPolishItem] = []
+
+    for contact in contacts {
+      if let item = analyzeContact(
+        contact,
+        defaultRegionCode: normalizedDefault,
+        pinnedRegionCodes: pinnedRegionCodes,
+        countryProfile: countryProfile,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        items.append(item)
+      }
+    }
+
+    items.sort { lhs, rhs in
+      let cmp = lhs.proposedDisplayName.localizedCaseInsensitiveCompare(rhs.proposedDisplayName)
+      if cmp != .orderedSame {
+        return cmp == .orderedAscending
+      }
+
+      return lhs.id < rhs.id
+    }
+
+    return items
+  }
+
+  private static func analyzeContact(
+    _ contact: CNContact,
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String],
+    countryProfile: AddressBookCountryProfile,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> CardPolishItem? {
+    guard let mutable = contact.mutableCopy() as? CNMutableContact else {
+      return nil
+    }
+
+    var changes: [CardPolishChange] = []
+    var requiresReview = false
+
+    // 1. Same-card duplicate phone numbers & smart phone label upgrades.
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey) && !contact.phoneNumbers.isEmpty {
+      let phoneOutcome = polishPhoneNumbers(
+        on: contact,
+        defaultRegionCode: defaultRegionCode,
+        pinnedRegionCodes: pinnedRegionCodes,
+        countryProfile: countryProfile,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      if phoneOutcome.didChange {
+        mutable.phoneNumbers = phoneOutcome.updatedPhones
+        changes.append(contentsOf: phoneOutcome.changes)
+      }
+    }
+
+    // 2. Same-card duplicate emails, whitespace trimming & ALL-CAPS email normalization.
+    if contact.isKeyAvailable(CNContactEmailAddressesKey) && !contact.emailAddresses.isEmpty {
+      let emailOutcome = polishEmails(contact.emailAddresses)
+      if emailOutcome.didChange {
+        mutable.emailAddresses = emailOutcome.updatedEmails
+        changes.append(contentsOf: emailOutcome.changes)
+      }
+    }
+
+    // 3. Name whitespace, ALL-CAPS / all-lowercase normalization & single-field name splitting.
+    let nameOutcome = polishNameFields(on: contact, mutable: mutable)
+    if nameOutcome.didChange {
+      changes.append(contentsOf: nameOutcome.changes)
+      if nameOutcome.requiresReview {
+        requiresReview = true
+      }
+    }
+
+    guard !changes.isEmpty else {
+      return nil
+    }
+
+    let originalTitle = displayTitle(for: contact)
+    let updatedSnapshot = (mutable.copy() as? CNContact) ?? contact
+    let proposedTitle = displayTitle(for: updatedSnapshot)
+    let confidence: CardPolishConfidence
+    let initiallyChecked: Bool
+    if requiresReview {
+      confidence = .needsReview
+      initiallyChecked = false
+    } else {
+      confidence = .high
+      initiallyChecked = true
+    }
+
+    let signature = changes.map { "\($0.badge):\($0.beforeSummary)->\($0.afterSummary)" }
+      .joined(separator: "|")
+
+    return CardPolishItem(
+      id: contact.identifier,
+      sourceContact: contact,
+      updatedMutableContact: mutable,
+      displayName: originalTitle,
+      proposedDisplayName: proposedTitle,
+      initials: Contact.makeInitials(from: proposedTitle),
+      avatarColorIndex: Contact.makeAvatarColorIndex(for: proposedTitle),
+      changes: changes,
+      confidence: confidence,
+      changeSignature: signature,
+      isChecked: initiallyChecked
+    )
+  }
+
+  // MARK: - Phone Deduplication & Smart Label Upgrade
+
+  private struct CanonicalCardPhone {
+    let dedupKey: String?
+    let parsed: PhoneNumber?
+    let hasExplicitPlus: Bool
+    let formattedInternational: String?
+  }
+
+  private static func polishPhoneNumbers(
+    on contact: CNContact,
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String],
+    countryProfile: AddressBookCountryProfile,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> (updatedPhones: [CNLabeledValue<CNPhoneNumber>], changes: [CardPolishChange], didChange: Bool) {
+    let originals = contact.phoneNumbers
+    let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    let isOrgCard: Bool
+    if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
+      isOrgCard = true
+    } else {
+      isOrgCard = false
+    }
+
+    let analyzed: [CanonicalCardPhone] = originals.map { entry in
+      analyzeCardPhone(
+        entry: entry,
+        on: contact,
+        safeRegion: safeRegion,
+        defaultRegionCode: defaultRegionCode,
+        pinnedRegionCodes: pinnedRegionCodes,
+        countryProfile: countryProfile,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    }
+
+    var keptPhones: [CNLabeledValue<CNPhoneNumber>] = []
+    var keptAnalyzed: [CanonicalCardPhone] = []
+    var indexByDedupKey: [String: Int] = [:]
+    var collapsedDuplicateCount = 0
+    var sampleCollapsedDisplay: String?
+
+    for (idx, entry) in originals.enumerated() {
+      let info = analyzed[idx]
+      if let key = info.dedupKey, let existingIdx = indexByDedupKey[key] {
+        collapsedDuplicateCount += 1
+        let existing = keptPhones[existingIdx]
+        let existingInfo = keptAnalyzed[existingIdx]
+
+        // Prefer explicit '+' international representation when merging a bare duplicate into a '+' entry.
+        let chosenString: String
+        let upgradedInfo: CanonicalCardPhone
+        if !existingInfo.hasExplicitPlus && info.hasExplicitPlus,
+          let intl = info.formattedInternational
+        {
+          chosenString = intl
+          upgradedInfo = info
+        } else if existingInfo.hasExplicitPlus, let intl = existingInfo.formattedInternational {
+          chosenString = intl
+          upgradedInfo = existingInfo
+        } else {
+          chosenString = existing.value.stringValue
+          upgradedInfo = existingInfo
+        }
+
+        if sampleCollapsedDisplay == nil {
+          sampleCollapsedDisplay = chosenString
+        }
+
+        let mergedLabel = chooseRicherPhoneLabel(existing: existing.label, incoming: entry.label)
+        if mergedLabel != existing.label || chosenString != existing.value.stringValue {
+          keptPhones[existingIdx] = existing.settingLabel(
+            mergedLabel,
+            value: CNPhoneNumber(stringValue: chosenString)
+          )
+        }
+
+        keptAnalyzed[existingIdx] = upgradedInfo
+      } else {
+        if let key = info.dedupKey {
+          indexByDedupKey[key] = keptPhones.count
+        }
+
+        keptPhones.append(entry)
+        keptAnalyzed.append(info)
+      }
+    }
+
+    var changes: [CardPolishChange] = []
+    var didChange = false
+
+    if collapsedDuplicateCount > 0 {
+      didChange = true
+      let dupWord: String
+      if collapsedDuplicateCount == 1 {
+        dupWord = "duplicate number"
+      } else {
+        dupWord = "duplicate numbers"
+      }
+
+      changes.append(
+        CardPolishChange(
+          id: "dup-phones",
+          badge: "Remove \(collapsedDuplicateCount) \(dupWord)",
+          beforeSummary: "\(originals.count) phone entries",
+          afterSummary: sampleCollapsedDisplay ?? "\(keptPhones.count) unique"
+        )
+      )
+    }
+
+    // Evaluate high-confidence label upgrades on surviving phones.
+    var labelUpgrades: [(before: String, after: String)] = []
+    for idx in keptPhones.indices {
+      let entry = keptPhones[idx]
+      let info = keptAnalyzed[idx]
+      if let upgradedLabel = suggestedUpgradedPhoneLabel(
+        currentRawLabel: entry.label,
+        parsed: info.parsed,
+        isOrganizationCard: isOrgCard
+      ),
+        upgradedLabel != entry.label
+      {
+        let beforeText = displayPhoneLabel(entry.label)
+        let afterText = displayPhoneLabel(upgradedLabel)
+        keptPhones[idx] = entry.settingLabel(upgradedLabel)
+        labelUpgrades.append((before: beforeText, after: afterText))
+        didChange = true
+      }
+    }
+
+    if let firstUpgrade = labelUpgrades.first {
+      let badge: String
+      if labelUpgrades.count == 1 {
+        badge = "Label → \(firstUpgrade.after)"
+      } else {
+        badge = "Update \(labelUpgrades.count) labels"
+      }
+
+      changes.append(
+        CardPolishChange(
+          id: "phone-labels",
+          badge: badge,
+          beforeSummary: firstUpgrade.before,
+          afterSummary: firstUpgrade.after
+        )
+      )
+    }
+
+    return (keptPhones, changes, didChange)
+  }
+
+  private static func analyzeCardPhone(
+    entry: CNLabeledValue<CNPhoneNumber>,
+    on contact: CNContact,
+    safeRegion: String,
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String],
+    countryProfile: AddressBookCountryProfile,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> CanonicalCardPhone {
+    let raw = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
+    guard !sanitized.isEmpty else {
+      return CanonicalCardPhone(
+        dedupKey: nil,
+        parsed: nil,
+        hasExplicitPlus: false,
+        formattedInternational: nil
+      )
+    }
+
+    let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
+    let explicitExt = split.extensionDigits ?? ""
+
+    if sanitized.hasPrefix("+"),
+      !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+      let parsed = try? phoneNumberUtility.parse(
+        CountryCodeResolver.normalizeExtensionForParsing(sanitized),
+        withRegion: safeRegion,
+        ignoreType: true
+      ),
+      CountryCodeResolver.isValidExplicitPlusParse(
+        parsed,
+        forSanitized: sanitized,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    {
+      let e164 = phoneNumberUtility.format(parsed, toType: .e164)
+      let intl = phoneNumberUtility.format(parsed, toType: .international)
+      let ext = parsed.numberExtension ?? explicitExt
+      return CanonicalCardPhone(
+        dedupKey: "\(e164)#ext:\(ext)",
+        parsed: parsed,
+        hasExplicitPlus: true,
+        formattedInternational: intl
+      )
+    }
+
+    let tempContact = Contact(
+      deviceContact: contact,
+      devicePhoneNumber: entry,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    if let resolution = CountryCodeResolver.resolve(
+      for: tempContact,
+      defaultRegionCode: defaultRegionCode,
+      pinnedRegionCodes: pinnedRegionCodes,
+      profile: countryProfile,
+      phoneNumberUtility: phoneNumberUtility
+    ),
+      resolution.confidence == .high
+    {
+      let parsed = resolution.selectedCandidate.parsedPhoneNumber
+      let ext = parsed.numberExtension ?? explicitExt
+      return CanonicalCardPhone(
+        dedupKey: "\(resolution.selectedCandidate.e164)#ext:\(ext)",
+        parsed: parsed,
+        hasExplicitPlus: false,
+        formattedInternational: resolution.selectedCandidate.internationalPreview
+      )
+    }
+
+    return CanonicalCardPhone(
+      dedupKey: nil,
+      parsed: nil,
+      hasExplicitPlus: sanitized.hasPrefix("+"),
+      formattedInternational: nil
+    )
+  }
+
+  private static func chooseRicherPhoneLabel(existing: String?, incoming: String?) -> String? {
+    let cleanExisting = (existing ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanIncoming = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleanExisting.isEmpty && !cleanIncoming.isEmpty {
+      return incoming
+    }
+
+    if (cleanExisting == CNLabelOther || isRawSyncPhoneLabel(cleanExisting))
+      && !cleanIncoming.isEmpty
+      && cleanIncoming != CNLabelOther
+      && !isRawSyncPhoneLabel(cleanIncoming)
+    {
+      return incoming
+    }
+
+    return existing
+  }
+
+  private static func isRawSyncPhoneLabel(_ label: String) -> Bool {
+    let upper = label.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    let rawLabels: Set<String> = [
+      "VOICE", "TEL", "CELL", "MOBILE", "IPHONE", "HOME", "WORK", "MAIN", "OTHER", "PREF", "FAX",
+    ]
+    return rawLabels.contains(upper)
+  }
+
+  private static func suggestedUpgradedPhoneLabel(
+    currentRawLabel: String?,
+    parsed: PhoneNumber?,
+    isOrganizationCard: Bool
+  ) -> String? {
+    let trimmed = (currentRawLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let upper = trimmed.uppercased()
+
+    // 1. Normalize raw vCard / CardDAV uppercase label tokens into native iOS CNLabel constants.
+    switch upper {
+    case "CELL", "MOBILE":
+      return CNLabelPhoneNumberMobile
+    case "IPHONE":
+      return CNLabelPhoneNumberiPhone
+    case "HOME":
+      return CNLabelHome
+    case "WORK":
+      return CNLabelWork
+    case "MAIN":
+      return CNLabelPhoneNumberMain
+    case "FAX":
+      return CNLabelPhoneNumberOtherFax
+    case "VOICE", "TEL", "PREF":
+      if let parsed {
+        if parsed.type == .mobile {
+          return CNLabelPhoneNumberMobile
+        }
+
+        if parsed.type == .pager {
+          return CNLabelPhoneNumberPager
+        }
+
+        if isOrganizationCard && (parsed.type == .fixedLine || parsed.type == .tollFree) {
+          return CNLabelPhoneNumberMain
+        }
+      }
+
+      if isOrganizationCard {
+        return CNLabelPhoneNumberMain
+      } else {
+        return CNLabelHome
+      }
+    default:
+      break
+    }
+
+    // 2. Upgrade blank or generic "other" labels ONLY when PhoneNumberKit knows an unambiguous
+    // number type (e.g. distinct .mobile or .pager range—never guessing on NANP .fixedLineOrMobile).
+    guard let parsed else {
+      return nil
+    }
+
+    if trimmed.isEmpty {
+      switch parsed.type {
+      case .mobile:
+        return CNLabelPhoneNumberMobile
+      case .pager:
+        return CNLabelPhoneNumberPager
+      case .fixedLine, .tollFree:
+        if isOrganizationCard {
+          return CNLabelPhoneNumberMain
+        }
+
+        return nil
+      default:
+        return nil
+      }
+    }
+
+    if trimmed == CNLabelOther {
+      if parsed.type == .mobile {
+        return CNLabelPhoneNumberMobile
+      }
+
+      if parsed.type == .pager {
+        return CNLabelPhoneNumberPager
+      }
+    }
+
+    return nil
+  }
+
+  private static func displayPhoneLabel(_ rawLabel: String?) -> String {
+    guard let rawLabel, !rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return "unlabeled"
+    }
+
+    return CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: rawLabel)
+  }
+
+  // MARK: - Email Deduplication & Hygiene
+
+  private static func polishEmails(
+    _ emails: [CNLabeledValue<NSString>]
+  ) -> (updatedEmails: [CNLabeledValue<NSString>], changes: [CardPolishChange], didChange: Bool) {
+    var result: [CNLabeledValue<NSString>] = []
+    var indexByKey: [String: Int] = [:]
+    var duplicateCount = 0
+    var cleanedCaseOrWhitespaceCount = 0
+    var sampleBefore = ""
+    var sampleAfter = ""
+
+    for entry in emails {
+      let raw = String(entry.value)
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        duplicateCount += 1
+        continue
+      }
+
+      let normalizedEmail: String
+      if isAllUppercaseEmail(trimmed) {
+        normalizedEmail = trimmed.lowercased()
+      } else {
+        normalizedEmail = trimmed
+      }
+
+      if normalizedEmail != raw {
+        cleanedCaseOrWhitespaceCount += 1
+        if sampleBefore.isEmpty {
+          sampleBefore = raw
+          sampleAfter = normalizedEmail
+        }
+      }
+
+      let key = normalizedEmail.lowercased()
+      if let existingIdx = indexByKey[key] {
+        duplicateCount += 1
+        let existing = result[existingIdx]
+        let existingVal = String(existing.value)
+        let preferredVal: String
+        if isAllUppercaseEmail(existingVal) || existingVal == normalizedEmail.uppercased() {
+          preferredVal = normalizedEmail.lowercased()
+        } else if normalizedEmail == normalizedEmail.lowercased() && existingVal != normalizedEmail {
+          preferredVal = normalizedEmail
+        } else {
+          preferredVal = existingVal
+        }
+
+        let existingLabelEmpty = (existing.label ?? "").isEmpty
+        let incomingLabelEmpty = (entry.label ?? "").isEmpty
+        if existingLabelEmpty && !incomingLabelEmpty {
+          result[existingIdx] = existing.settingLabel(entry.label, value: preferredVal as NSString)
+        } else if preferredVal != existingVal {
+          result[existingIdx] = existing.settingValue(preferredVal as NSString)
+        }
+      } else {
+        indexByKey[key] = result.count
+        if normalizedEmail != raw {
+          result.append(entry.settingValue(normalizedEmail as NSString))
+        } else {
+          result.append(entry)
+        }
+      }
+    }
+
+    var changes: [CardPolishChange] = []
+    let didChange: Bool
+    if duplicateCount > 0 || cleanedCaseOrWhitespaceCount > 0 {
+      didChange = true
+    } else {
+      didChange = false
+    }
+
+    if duplicateCount > 0 {
+      let word: String
+      if duplicateCount == 1 {
+        word = "duplicate email"
+      } else {
+        word = "duplicate emails"
+      }
+
+      changes.append(
+        CardPolishChange(
+          id: "dup-emails",
+          badge: "Remove \(duplicateCount) \(word)",
+          beforeSummary: "\(emails.count) emails",
+          afterSummary: "\(result.count) unique"
+        )
+      )
+    }
+
+    if cleanedCaseOrWhitespaceCount > 0 {
+      changes.append(
+        CardPolishChange(
+          id: "clean-email",
+          badge: "Clean email format",
+          beforeSummary: sampleBefore,
+          afterSummary: sampleAfter
+        )
+      )
+    }
+
+    return (result, changes, didChange)
+  }
+
+  private static func isAllUppercaseEmail(_ email: String) -> Bool {
+    var letterCount = 0
+    for scalar in email.unicodeScalars where scalar.properties.isAlphabetic {
+      letterCount += 1
+      if !scalar.properties.isUppercase {
+        return false
+      }
+    }
+
+    if letterCount >= 3 {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  // MARK: - Name Casing, Whitespace & Single-Field Splitting
+
+  private static func polishNameFields(
+    on contact: CNContact,
+    mutable: CNMutableContact
+  ) -> (changes: [CardPolishChange], didChange: Bool, requiresReview: Bool) {
+    guard
+      contact.isKeyAvailable(CNContactGivenNameKey),
+      contact.isKeyAvailable(CNContactMiddleNameKey),
+      contact.isKeyAvailable(CNContactFamilyNameKey)
+    else {
+      return ([], false, false)
+    }
+
+    let isOrgCard: Bool
+    if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
+      isOrgCard = true
+    } else {
+      isOrgCard = false
+    }
+
+    let origGiven = contact.givenName
+    let origMiddle = contact.middleName
+    let origFamily = contact.familyName
+    let origOrg: String
+    if contact.isKeyAvailable(CNContactOrganizationNameKey) {
+      origOrg = contact.organizationName
+    } else {
+      origOrg = ""
+    }
+
+    var newGiven = collapseWhitespace(origGiven)
+    var newMiddle = collapseWhitespace(origMiddle)
+    var newFamily = collapseWhitespace(origFamily)
+    let newOrg = collapseWhitespace(origOrg)
+
+    var didSplitSingleField = false
+    var requiresReview = false
+
+    // Split full names stuffed into givenName when middleName and familyName are empty on person cards.
+    if !isOrgCard && newMiddle.isEmpty && newFamily.isEmpty && !newGiven.isEmpty {
+      if let split = splitSingleFieldPersonName(newGiven) {
+        newGiven = split.given
+        newMiddle = split.middle
+        newFamily = split.family
+        didSplitSingleField = true
+        if split.requiresReview {
+          requiresReview = true
+        }
+      }
+    }
+
+    // Normalize ALL-CAPS or all-lowercase person name components conservatively.
+    let casedGiven = normalizePersonNameCasing(newGiven, allowLowercaseParticles: false)
+    let casedMiddle = normalizePersonNameCasing(newMiddle, allowLowercaseParticles: true)
+    let casedFamily = normalizePersonNameCasing(newFamily, allowLowercaseParticles: true)
+
+    let didChangePersonName =
+      casedGiven != origGiven || casedMiddle != origMiddle || casedFamily != origFamily
+    let didChangeOrg =
+      contact.isKeyAvailable(CNContactOrganizationNameKey) && newOrg != origOrg
+
+    guard didChangePersonName || didChangeOrg else {
+      return ([], false, false)
+    }
+
+    let beforeName = formatRawPersonPreview(given: origGiven, middle: origMiddle, family: origFamily)
+    mutable.givenName = casedGiven
+    mutable.middleName = casedMiddle
+    mutable.familyName = casedFamily
+    if didChangeOrg {
+      mutable.organizationName = newOrg
+    }
+
+    let afterName = formatStructuredPersonPreview(
+      given: casedGiven,
+      middle: casedMiddle,
+      family: casedFamily
+    )
+
+    var changes: [CardPolishChange] = []
+    if didSplitSingleField {
+      changes.append(
+        CardPolishChange(
+          id: "split-name",
+          badge: "Split first & last name",
+          beforeSummary: beforeName,
+          afterSummary: afterName
+        )
+      )
+    } else if casedGiven != newGiven || casedMiddle != newMiddle || casedFamily != newFamily {
+      changes.append(
+        CardPolishChange(
+          id: "name-case",
+          badge: "Fix name capitalization",
+          beforeSummary: beforeName,
+          afterSummary: afterName
+        )
+      )
+    } else if didChangePersonName {
+      changes.append(
+        CardPolishChange(
+          id: "name-space",
+          badge: "Trim name whitespace",
+          beforeSummary: beforeName,
+          afterSummary: afterName
+        )
+      )
+    }
+
+    if didChangeOrg {
+      changes.append(
+        CardPolishChange(
+          id: "org-space",
+          badge: "Trim company whitespace",
+          beforeSummary: origOrg,
+          afterSummary: newOrg
+        )
+      )
+    }
+
+    return (changes, true, requiresReview)
+  }
+
+  private static func splitSingleFieldPersonName(
+    _ singleField: String
+  ) -> (given: String, middle: String, family: String, requiresReview: Bool)? {
+    guard !singleField.contains(",") && !singleField.contains("/") && !singleField.contains("@")
+    else {
+      return nil
+    }
+
+    let words = singleField.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard words.count == 2 || words.count == 3 else {
+      return nil
+    }
+
+    for word in words {
+      let hasDigit = word.unicodeScalars.contains { $0.properties.numericType != nil }
+      let hasLetter = word.unicodeScalars.contains { $0.properties.isAlphabetic }
+      if hasDigit || !hasLetter {
+        return nil
+      }
+
+      let stripped = word.trimmingCharacters(in: .punctuationCharacters).lowercased()
+      if organizationIndicators.contains(stripped) {
+        return nil
+      }
+    }
+
+    if words.count == 2 {
+      return (given: words[0], middle: "", family: words[1], requiresReview: false)
+    }
+
+    // Three-word single-field names (e.g. "John Paul Smith" or "Maria de Cruz")
+    let middleLower = words[1].lowercased()
+    if lowercaseNobiliaryParticles.contains(middleLower) {
+      return (
+        given: words[0],
+        middle: "",
+        family: "\(words[1]) \(words[2])",
+        requiresReview: true
+      )
+    }
+
+    return (given: words[0], middle: words[1], family: words[2], requiresReview: true)
+  }
+
+  private static func normalizePersonNameCasing(
+    _ text: String,
+    allowLowercaseParticles: Bool
+  ) -> String {
+    guard !text.isEmpty else {
+      return text
+    }
+
+    let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    var transformed: [String] = []
+    transformed.reserveCapacity(words.count)
+
+    for (index, word) in words.enumerated() {
+      transformed.append(
+        normalizeWordCasing(
+          word,
+          isLeadingWord: index == 0,
+          totalWords: words.count,
+          allowLowercaseParticles: allowLowercaseParticles
+        )
+      )
+    }
+
+    return transformed.joined(separator: " ")
+  }
+
+  private static func normalizeWordCasing(
+    _ word: String,
+    isLeadingWord: Bool,
+    totalWords: Int,
+    allowLowercaseParticles: Bool
+  ) -> String {
+    var letterCount = 0
+    var allUpper = true
+    var allLower = true
+    var hasCasedScript = false
+
+    for scalar in word.unicodeScalars where scalar.properties.isAlphabetic {
+      letterCount += 1
+      if scalar.properties.isUppercase || scalar.properties.isLowercase {
+        hasCasedScript = true
+      }
+
+      if !scalar.properties.isUppercase {
+        allUpper = false
+      }
+
+      if !scalar.properties.isLowercase {
+        allLower = false
+      }
+    }
+
+    guard hasCasedScript && letterCount >= 2 else {
+      return word
+    }
+
+    let strippedUpper = word.trimmingCharacters(in: .punctuationCharacters).uppercased()
+    if allUpper {
+      if letterCount < 3 || preservedUppercaseShortTokens.contains(strippedUpper) {
+        return word
+      }
+
+      return titleCasePunctuatedWord(word)
+    }
+
+    if allLower {
+      let strippedLower = strippedUpper.lowercased()
+      if allowLowercaseParticles && lowercaseNobiliaryParticles.contains(strippedLower)
+        && (totalWords > 1 || isLeadingWord)
+      {
+        if totalWords > 1 {
+          return word
+        }
+      }
+
+      return titleCasePunctuatedWord(word)
+    }
+
+    return word
+  }
+
+  private static func titleCasePunctuatedWord(_ word: String) -> String {
+    var result = ""
+    var capitalizeNext = true
+
+    for char in word {
+      if char == "-" || char == "'" || char == "’" || char == "." {
+        result.append(char)
+        capitalizeNext = true
+      } else if char.isLetter {
+        if capitalizeNext {
+          result.append(String(char).uppercased())
+          capitalizeNext = false
+        } else {
+          result.append(String(char).lowercased())
+        }
+      } else {
+        result.append(char)
+      }
+    }
+
+    return result
+  }
+
+  private static func collapseWhitespace(_ raw: String) -> String {
+    let parts = raw.split(whereSeparator: { $0.isWhitespace })
+    return parts.joined(separator: " ")
+  }
+
+  private static func formatRawPersonPreview(given: String, middle: String, family: String) -> String {
+    let parts = [given, middle, family]
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    return parts.joined(separator: " ")
+  }
+
+  private static func formatStructuredPersonPreview(
+    given: String,
+    middle: String,
+    family: String
+  ) -> String {
+    let parts = [given, middle, family].filter { !$0.isEmpty }
+    if !given.isEmpty && !family.isEmpty && middle.isEmpty {
+      return "\(given) · \(family)"
+    }
+
+    return parts.joined(separator: " ")
+  }
+
+  fileprivate static func displayTitle(for contact: CNContact) -> String {
+    if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
+      let trimmed = formatted.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        return trimmed
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactOrganizationNameKey) {
+      let org = contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !org.isEmpty {
+        return org
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactEmailAddressesKey),
+      let email = contact.emailAddresses.first
+    {
+      let val = String(email.value).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !val.isEmpty {
+        return val
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey),
+      let phone = contact.phoneNumbers.first
+    {
+      let val = phone.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !val.isEmpty {
+        return val
+      }
+    }
+
+    return "Unknown name"
+  }
+}

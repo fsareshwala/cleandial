@@ -472,4 +472,63 @@ struct CleanupEnhancementsTests {
     )
     #expect(voicemailItem.repairAction == .keepShortCode)
   }
+
+  @Test func cardPolishCollapsesSameCardDuplicatesUpgradesLabelsAndNormalizesNamesSafely() {
+    let messyCard = makeTestCNContact(
+      givenName: "MARIE-CLAIRE",
+      familyName: "O'CONNOR",
+      phones: [
+        (label: nil, value: "+44 7911 123456"),
+        (label: "CELL", value: "+447911123456"),
+      ],
+      emails: [
+        (label: nil, value: "  MARIE@EXAMPLE.CO.UK "),
+        (label: CNLabelWork, value: "marie@example.co.uk"),
+      ]
+    )
+    let cleanInitialsCard = makeTestCNContact(
+      givenName: "DJ",
+      familyName: "Smith",
+      phones: [(label: CNLabelOther, value: "+1 415-555-0199")]
+    )
+    let twoWordSingleField = makeTestCNContact(
+      givenName: "julian alvarez",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0122")]
+    )
+    let threeWordSingleField = makeTestCNContact(
+      givenName: "John Paul Jones",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0123")]
+    )
+
+    let items = CardPolishEngine.detectItems(
+      from: [messyCard, cleanInitialsCard, twoWordSingleField, threeWordSingleField],
+      defaultRegionCode: "US"
+    )
+
+    #expect(items.count == 3)
+    #expect(!items.contains(where: { $0.id == cleanInitialsCard.identifier }))
+
+    let marie = try! #require(items.first(where: { $0.id == messyCard.identifier }))
+    #expect(marie.isChecked)
+    #expect(marie.updatedMutableContact.givenName == "Marie-Claire")
+    #expect(marie.updatedMutableContact.familyName == "O'Connor")
+    #expect(marie.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(marie.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberMobile)
+    #expect(marie.updatedMutableContact.emailAddresses.count == 1)
+    #expect(String(marie.updatedMutableContact.emailAddresses[0].value) == "marie@example.co.uk")
+    #expect(marie.updatedMutableContact.emailAddresses[0].label == CNLabelWork)
+
+    let julian = try! #require(items.first(where: { $0.id == twoWordSingleField.identifier }))
+    #expect(julian.isReadyToApply)
+    #expect(julian.isChecked)
+    #expect(julian.updatedMutableContact.givenName == "Julian")
+    #expect(julian.updatedMutableContact.familyName == "Alvarez")
+
+    let jpj = try! #require(items.first(where: { $0.id == threeWordSingleField.identifier }))
+    #expect(jpj.needsReview)
+    #expect(!jpj.isChecked)
+    #expect(jpj.updatedMutableContact.givenName == "John")
+    #expect(jpj.updatedMutableContact.middleName == "Paul")
+    #expect(jpj.updatedMutableContact.familyName == "Jones")
+  }
 }

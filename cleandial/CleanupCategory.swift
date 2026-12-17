@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Cleanup categories displayed as inline-switching smart tiles in the 2×2 Contacts Health Hub.
+/// Cleanup categories displayed as inline-switching smart tiles in the Contacts Health Hub.
 enum CleanupCategory: String, CaseIterable, Identifiable, Sendable {
   case formatNumbers
   case countryCodes
   case duplicates
   case invalidContacts
+  case cardPolish
 
   var id: String {
     rawValue
@@ -21,6 +22,8 @@ enum CleanupCategory: String, CaseIterable, Identifiable, Sendable {
       "Duplicates"
     case .invalidContacts:
       "Invalid"
+    case .cardPolish:
+      "Card Polish"
     }
   }
 
@@ -34,6 +37,8 @@ enum CleanupCategory: String, CaseIterable, Identifiable, Sendable {
       "Duplicate Contacts"
     case .invalidContacts:
       "Invalid Contacts"
+    case .cardPolish:
+      "Card Polish"
     }
   }
 
@@ -47,6 +52,8 @@ enum CleanupCategory: String, CaseIterable, Identifiable, Sendable {
       "person.2.fill"
     case .invalidContacts:
       "exclamationmark.triangle.fill"
+    case .cardPolish:
+      "sparkles"
     }
   }
 
@@ -60,6 +67,8 @@ enum CleanupCategory: String, CaseIterable, Identifiable, Sendable {
       .purple
     case .invalidContacts:
       .orange
+    case .cardPolish:
+      .indigo
     }
   }
 }
