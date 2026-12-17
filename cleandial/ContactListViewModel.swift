@@ -1,7 +1,6 @@
 import Contacts
 import Foundation
 import Observation
-import PhoneNumberKit
 
 private final class FetchWaiterCancellationToken: @unchecked Sendable {
   private let lock = NSLock()
@@ -91,7 +90,6 @@ final class ContactListViewModel {
   var countryCodeItems: [CountryCodeItem] = []
   var duplicateGroups: [DuplicateGroup] = []
   var invalidContacts: [Contact] = []
-  var selectedFormatType: PhoneNumberFormat = .international
   var selectedCategory: CleanupCategory = .formatNumbers
   var operationErrorMessage: String?
   private(set) var defaultCountryRegionCode: String
@@ -164,15 +162,13 @@ final class ContactListViewModel {
   // MARK: - Derived Health & Formatting State
 
   var contactsNeedingFormatting: [Contact] {
-    let format = selectedFormatType
-    return validContacts.filter { $0.needsFormatting(toFormat: format) }
+    return validContacts.filter { $0.needsFormatting() }
   }
 
   var pendingFormatCount: Int {
-    let format = selectedFormatType
     var count = 0
     for contact in validContacts {
-      if contact.needsFormatting(toFormat: format) {
+      if contact.needsFormatting() {
         count += 1
       }
     }
@@ -181,10 +177,9 @@ final class ContactListViewModel {
   }
 
   var selectedFormatCount: Int {
-    let format = selectedFormatType
     var count = 0
     for contact in validContacts {
-      if contact.isChecked && contact.needsFormatting(toFormat: format) {
+      if contact.isChecked && contact.needsFormatting() {
         count += 1
       }
     }
@@ -309,7 +304,7 @@ final class ContactListViewModel {
   }
 
   func anyContactNeedsFormatting() -> Bool {
-    return validContacts.contains { $0.needsFormatting(toFormat: selectedFormatType) }
+    return validContacts.contains { $0.needsFormatting() }
   }
 
   func anyContactMissingCountryCode() -> Bool {
@@ -357,9 +352,8 @@ final class ContactListViewModel {
   }
 
   func setAllPendingContactsChecked(_ isChecked: Bool) {
-    let format = selectedFormatType
     for index in validContacts.indices {
-      if validContacts[index].needsFormatting(toFormat: format) {
+      if validContacts[index].needsFormatting() {
         validContacts[index].isChecked = isChecked
         userFormatChecksByID[validContacts[index].id] = SavedPhoneCheck(
           rawPhoneNumber: validContacts[index].phoneNumber,
@@ -578,16 +572,15 @@ final class ContactListViewModel {
       return
     }
 
-    let formatType = selectedFormatType
     let contactsToFormat = validContacts.filter {
-      $0.isChecked && $0.needsFormatting(toFormat: formatType)
+      $0.isChecked && $0.needsFormatting()
     }
 
     guard !contactsToFormat.isEmpty else {
       return
     }
 
-    let result = await contactStore.saveFormattedContacts(contactsToFormat, toFormat: formatType)
+    let result = await contactStore.saveFormattedContacts(contactsToFormat)
     if result.succeededCount > 0 {
       if result.failedCount == 0 {
         for contact in contactsToFormat {
@@ -595,7 +588,7 @@ final class ContactListViewModel {
         }
       }
 
-      analytics.log(.formatTypeSaved(formatType))
+      analytics.log(.formatTypeSaved)
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "phone number")
@@ -608,11 +601,10 @@ final class ContactListViewModel {
       return
     }
 
-    let preferredFormat = selectedFormatType
     let updates = checkedItems.map { item in
       PhoneNumberUpdate(
         contact: item.contact,
-        replacementPhoneNumber: item.formattedReplacement(preferredFormat: preferredFormat)
+        replacementPhoneNumber: item.formattedReplacement()
       )
     }
 

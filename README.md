@@ -6,9 +6,9 @@
 **Format every phone number in your iOS Contacts into a clean, consistent standard—in seconds.**
 
 Clean Dial is an iOS and iPadOS utility app that simplifies keeping your contact phone numbers in a
-user friendly and consistent format. Preview every change before it happens, switch between standard
-formats with a single tap, and update your entire address book locally on your device. Available on
-the App Store as [Clean Dial](https://apps.apple.com/us/app/clean-dial/id6745625133).
+user-friendly, consistent standard. Preview every change before it happens, infer missing country
+codes, merge duplicate cards losslessly, and update your entire address book locally on your device.
+Available on the App Store as [Clean Dial](https://apps.apple.com/us/app/clean-dial/id6745625133).
 
 ## The Problem
 
@@ -29,8 +29,7 @@ address book quickly becomes a mix of inconsistent styles (`5555648583`, `(555) 
 Clean Dial scans your Contacts on-device and cleans up your address book from a single Contacts
 Health Hub:
 
-1. Choose **Format Numbers** (**International** or **e.164**), **Country Codes**, **Duplicates**, or
-   **Invalid**.
+1. Choose **Format Numbers**, **Country Codes**, **Duplicates**, or **Invalid**.
 2. Review the live before-and-after preview for every item—and uncheck any you want to skip.
 3. Tap the bottom action button to update or merge all selected items at once.
 
@@ -39,26 +38,25 @@ Contacts** so they are never corrupted and can be repaired directly in-app.
 
 ## Screenshots
 
-|                                                                                                                                                                   1. Preview Changes                                                                                                                                                                   |                                                                                                                                                                   2. Switch Formats                                                                                                                                                                    |                                                                                                                                                                   3. Tap to Format                                                                                                                                                                    |                                                                                                                                                                           4. Clean & Private                                                                                                                                                                           |
+|                                                                                                                                                                     Format Numbers                                                                                                                                                                     |                                                                                                                                                                      Country Codes                                                                                                                                                                     |                                                                                                                                                                    Merge Duplicates                                                                                                                                                                    |                                                                                                                                                                             Clean & Private                                                                                                                                                                            |
 | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/2a578b91-3350-4e35-9d51-35842d5a8fc3"><img alt="Preview contact phone number formatting changes in Clean Dial" src="https://github.com/user-attachments/assets/56c95d29-de69-428e-b7a4-d2daa65a9e1e"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/ee144fd0-04a1-4140-86c1-f32b47cd5c21"><img alt="Switch between International, National, and E.164 formats with one tap" src="https://github.com/user-attachments/assets/688edb19-af2d-4d34-9cb2-d24c08333498"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/06ab845d-4fdd-4278-b696-7b512fe014c6"><img alt="Uncheck contacts to skip and tap Format to update the rest in one tap" src="https://github.com/user-attachments/assets/b40fc201-23b2-4758-821f-42e9634c662d"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/55f0f30a-ae2d-439b-b792-ad83c239df5c"><img alt="All valid contacts formatted cleanly with invalid numbers surfaced for review" src="https://github.com/user-attachments/assets/9aedc157-5cb7-4764-822d-082b09890bf0"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/2a578b91-3350-4e35-9d51-35842d5a8fc3"><img alt="Format every contact phone number from the Contacts Health Hub" src="https://github.com/user-attachments/assets/56c95d29-de69-428e-b7a4-d2daa65a9e1e"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/ee144fd0-04a1-4140-86c1-f32b47cd5c21"><img alt="Infer missing country codes and review ambiguous numbers in one tap" src="https://github.com/user-attachments/assets/688edb19-af2d-4d34-9cb2-d24c08333498"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/06ab845d-4fdd-4278-b696-7b512fe014c6"><img alt="Preview and merge duplicate contacts without losing data" src="https://github.com/user-attachments/assets/b40fc201-23b2-4758-821f-42e9634c662d"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/55f0f30a-ae2d-439b-b792-ad83c239df5c"><img alt="All valid contacts formatted cleanly on-device with invalid numbers surfaced for repair" src="https://github.com/user-attachments/assets/9aedc157-5cb7-4764-822d-082b09890bf0"></picture> |
 
-## Supported Formats
+## Formatting Standard
 
-The app supports dialable international phone number formats that preserve country codes while
-traveling:
+Clean Dial formats phone numbers into the human-readable **International** standard so every contact
+remains clear to read and dialable worldwide while traveling:
 
-| Format            | Example           | Description                                                                                 |
-| ----------------- | ----------------- | ------------------------------------------------------------------------------------------- |
-| **International** | `+1 555-564-8583` | International format with spaces and hyphens for readability (default; preserves `ext.`)    |
-| **e.164**         | `+15555648583`    | Compact ITU E.164 format (retains International formatting when a phone extension is saved) |
+| Format            | Example           | Description                                                                              |
+| ----------------- | ----------------- | ---------------------------------------------------------------------------------------- |
+| **International** | `+1 555-564-8583` | Country code + national digit grouping with spaces and hyphens (preserves `ext.` digits) |
 
 ## Features
 
-| Feature                        | Details                                                                                                                                                                                    |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Contacts Health Hub**        | Live cleanliness score and 2×2 smart tiles for **Format Numbers**, **Country Codes**, **Duplicates**, and **Invalid**.                                                                     |
-| **Instant Format Switching**   | Toggle between **International** and **e.164** at any time—the list immediately updates to show only numbers with a country code that differ from your chosen format.                      |
+| Feature                           | Details                                                                                                                                                                                   |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Contacts Health Hub**           | Live cleanliness score and 2×2 smart tiles for **Format Numbers**, **Country Codes**, **Duplicates**, and **Invalid**.                                                                    |
+| **Readable International Format** | Standardizes every number with a country code into clean, consistent **International** format (preserving phone extensions) while using ITU E.164 internally for accurate deduplication. |
 | **Global Country Code Repair** | Infers missing `+` country codes from your active country pool and contact signals while holding ambiguous overlaps in **Needs Review** for 1-tap confirmation.                            |
 | **Duplicate Merging**          | Detects duplicate contact cards (including email-only cards) with a full merged-card preview and combines accessible fields onto the richest primary card.                                 |
 | **Live Before/After Previews** | Every row displays the contact name, localized phone label (`mobile`, `home`, `work`), proposed formatted number, and strikethrough original number so you know exactly what will change.  |

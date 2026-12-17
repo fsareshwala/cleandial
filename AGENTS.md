@@ -3,9 +3,9 @@
 ## 1. Product Vision & User Intent
 
 **Clean Dial** (`cleandial`) is a privacy-first, open-source iOS Contacts cleanup utility (inspired
-by Android's Twitch 2). Its on-device Contacts Health Hub formats numbers (**International** and
-**e.164**), infers missing country codes, merges duplicates losslessly, and repairs unparseable
-("invalid") numbers with before/after previews and selective checkboxes.
+by Android's Twitch 2). Its on-device Contacts Health Hub formats numbers into readable
+**International** standard, infers missing country codes, merges duplicates losslessly, and repairs
+unparseable ("invalid") numbers with before/after previews and selective checkboxes.
 
 ## 2. Project Identifiers, Targets & Dependencies
 
@@ -46,11 +46,11 @@ by Android's Twitch 2). Its on-device Contacts Health Hub formats numbers (**Int
   (`"\(deviceContact.identifier):\(devicePhoneNumber.identifier)"`). Reuse
   `Contact.sharedPhoneNumberUtility` (thread-safe `RegexManager`; never instantiate
   `PhoneNumberUtility()` per row) and precompute display name, label, monogram metadata,
-  `hasExplicitCountryCode`, and `International` / `e.164` strings once in `Contact.init` off the
-  main thread (preserving extensions via `International`).
+  `hasExplicitCountryCode`, and the formatted `International` string once in `Contact.init` off the
+  main thread (preserving extensions).
 - **Testable Service Boundaries:** Isolate `CNContactStore` behind `ContactStoreProviding`
   (`ContactStoreService`, pure `ContactStoreService.makeUpdatedContact(from:replacing:with:)` /
-  `makeUpdatedContacts(from:toFormat:)`) and analytics behind typed `AnalyticsEvent` +
+  `makeUpdatedContacts(from:)`) and analytics behind typed `AnalyticsEvent` +
   `AnalyticsLogging` (`FirebaseAnalyticsLogger.shared`; no raw `Analytics.logEvent` in views). Cover
   changes in `cleandialTests/cleandialTests.swift` via protocol mocks.
 

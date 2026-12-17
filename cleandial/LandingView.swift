@@ -43,13 +43,13 @@ struct LandingView: View {
           FeatureView(
             imageName: "person.text.rectangle",
             title: "Format contact phone numbers",
-            subtitle: "Clean up numbers, add country codes, and merge duplicates"
+            subtitle: "Standardize every number into a clean, readable international format"
           )
 
           FeatureView(
-            imageName: "switch.2",
-            title: "Easily switch between formats",
-            subtitle: "Switch between International and e.164 anytime"
+            imageName: "globe",
+            title: "Fix country codes & duplicates",
+            subtitle: "Infer missing region codes and merge duplicate cards without losing data"
           )
 
           FeatureView(

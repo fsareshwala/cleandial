@@ -2,9 +2,8 @@ import FirebaseAnalytics
 import PhoneNumberKit
 
 enum AnalyticsEvent: Equatable, Sendable {
-  case formatContacts(PhoneNumberFormat)
-  case formatTypeSaved(PhoneNumberFormat)
-  case formatTypeSelected(PhoneNumberFormat)
+  case formatContacts
+  case formatTypeSaved
   case addCountryCodes(count: Int)
   case defaultCountrySelected(regionCode: String)
   case countryCodeOverridden
@@ -24,8 +23,6 @@ enum AnalyticsEvent: Equatable, Sendable {
       "format_contacts"
     case .formatTypeSaved:
       AnalyticsEventSelectItem
-    case .formatTypeSelected:
-      "format_type_selected"
     case .addCountryCodes:
       "add_country_codes"
     case .defaultCountrySelected:
@@ -55,16 +52,14 @@ enum AnalyticsEvent: Equatable, Sendable {
 
   var parameters: [String: Any]? {
     switch self {
-    case .formatContacts(let format):
-      ["format": format.rawValue]
-    case .formatTypeSaved(let format):
+    case .formatContacts:
+      ["format": PhoneNumberFormat.international.rawValue]
+    case .formatTypeSaved:
       [
         AnalyticsParameterItemID: "format-type",
         AnalyticsParameterItemName: "Format Type",
-        AnalyticsParameterContentType: format.analyticsName,
+        AnalyticsParameterContentType: "International",
       ]
-    case .formatTypeSelected(let format):
-      ["type": format.displayName]
     case .addCountryCodes(let count):
       ["count": count]
     case .defaultCountrySelected(let regionCode):

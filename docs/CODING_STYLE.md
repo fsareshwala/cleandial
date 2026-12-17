@@ -19,7 +19,7 @@ implicit single-expression return. Always write the explicit `return` keyword.
 
 ```swift
 func anyContactNeedsFormatting() -> Bool {
-  return validContacts.contains { $0.needsFormatting(toFormat: selectedFormatType) }
+  return validContacts.contains { $0.needsFormatting() }
 }
 ```
 
@@ -27,7 +27,7 @@ func anyContactNeedsFormatting() -> Bool {
 
 ```swift
 func anyContactNeedsFormatting() -> Bool {
-  validContacts.contains { $0.needsFormatting(toFormat: selectedFormatType) }
+  validContacts.contains { $0.needsFormatting() }
 }
 ```
 
@@ -48,8 +48,8 @@ var hasValidPhoneNumber: Bool {
   }
 }
 
-func needsFormatting(toFormat: PhoneNumberFormat) -> Bool {
-  if formattedPhoneNumberIfNeeded(for: toFormat) == nil {
+func needsFormatting() -> Bool {
+  if formattedPhoneNumberIfNeeded() == nil {
     return false
   } else {
     return true

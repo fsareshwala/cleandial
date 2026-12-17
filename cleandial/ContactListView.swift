@@ -63,7 +63,6 @@ struct ContactListView: View {
           }
         }
       }
-      .sensoryFeedback(.selection, trigger: viewModel.selectedFormatType)
       .sensoryFeedback(.selection, trigger: viewModel.selectedCategory)
       .onChange(of: viewModel.duplicateGroups.map(\.id)) { _, currentIDs in
         if let target = duplicatePreviewTarget, !currentIDs.contains(target.id) {
@@ -206,10 +205,36 @@ struct ContactListView: View {
     let pendingContacts = viewModel.contactsNeedingFormatting
 
     Section {
-      FormatTypePicker(selectedFormatType: $viewModel.selectedFormatType)
-        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+      if pendingContacts.isEmpty {
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else {
+          EmptyStateRowView(
+            title: "All Numbers Formatted",
+            description:
+              "All numbers with a country code already match International format.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
+      } else {
+        ForEach(pendingContacts) { contact in
+          if let formatted = contact.formattedPhoneNumberIfNeeded() {
+            ContactView(
+              isChecked: contact.isChecked,
+              name: contact.name,
+              initials: contact.initials,
+              avatarColorIndex: contact.avatarColorIndex,
+              phoneNumber: formatted,
+              originalPhoneNumber: contact.phoneNumber,
+              phoneNumberLabel: contact.phoneNumberLabel,
+              onToggle: {
+                viewModel.toggleSelection(for: contact.id)
+              }
+            )
+          }
+        }
+      }
     } header: {
       HStack {
         Text(CleanupCategory.formatNumbers.sectionTitle)
@@ -229,42 +254,6 @@ struct ContactListView: View {
           }
           .font(.footnote.weight(.semibold))
           .textCase(nil)
-        }
-      }
-    }
-    .id("format-numbers-picker")
-
-    Section {
-      if pendingContacts.isEmpty {
-        if isInitialScanInProgress {
-          ScanningContactsRowView()
-        } else {
-          EmptyStateRowView(
-            title: "All Numbers Formatted",
-            description:
-              "All numbers with a country code already match \(viewModel.selectedFormatType.displayName) format.",
-            systemImage: "checkmark.circle.fill",
-            iconColor: .green
-          )
-        }
-      } else {
-        ForEach(pendingContacts) { contact in
-          if let formatted = contact.formattedPhoneNumberIfNeeded(
-            for: viewModel.selectedFormatType
-          ) {
-            ContactView(
-              isChecked: contact.isChecked,
-              name: contact.name,
-              initials: contact.initials,
-              avatarColorIndex: contact.avatarColorIndex,
-              phoneNumber: formatted,
-              originalPhoneNumber: contact.phoneNumber,
-              phoneNumberLabel: contact.phoneNumberLabel,
-              onToggle: {
-                viewModel.toggleSelection(for: contact.id)
-              }
-            )
-          }
         }
       }
     }
@@ -311,7 +300,6 @@ struct ContactListView: View {
           ForEach(reviewItems) { item in
             NeedsReviewCountryCodeRowView(
               item: item,
-              preferredFormat: viewModel.selectedFormatType,
               onSelectCountry: { regionCode in
                 viewModel.selectCountryCode(regionCode, for: item.id)
               },
@@ -340,7 +328,6 @@ struct ContactListView: View {
           ForEach(readyItems) { item in
             ReadyCountryCodeRowView(
               item: item,
-              preferredFormat: viewModel.selectedFormatType,
               onToggleCheck: {
                 viewModel.toggleCountryCodeSelection(for: item.id)
               },
@@ -794,7 +781,7 @@ struct ContactListView: View {
 
     switch viewModel.selectedCategory {
     case .formatNumbers:
-      FirebaseAnalyticsLogger.shared.log(.formatContacts(viewModel.selectedFormatType))
+      FirebaseAnalyticsLogger.shared.log(.formatContacts)
       isFormattingInProgress = true
       Task {
         await viewModel.saveContacts()

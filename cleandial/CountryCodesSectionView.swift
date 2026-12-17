@@ -1,4 +1,3 @@
-import PhoneNumberKit
 import SwiftUI
 
 // MARK: - Country Configuration Rows
@@ -88,7 +87,6 @@ struct CountryCodesConfigRows: View {
 
 struct NeedsReviewCountryCodeRowView: View {
   let item: CountryCodeItem
-  let preferredFormat: PhoneNumberFormat
   let onSelectCountry: (String) -> Void
   let onTapMoreCountries: () -> Void
 
@@ -173,7 +171,7 @@ struct NeedsReviewCountryCodeRowView: View {
   }
 
   private var proposedNumberText: some View {
-    Text(item.formattedReplacement(preferredFormat: preferredFormat))
+    Text(item.formattedReplacement())
       .font(.subheadline.weight(.medium))
       .monospacedDigit()
       .foregroundStyle(.primary)
@@ -229,7 +227,6 @@ struct NeedsReviewCountryCodeRowView: View {
 
 struct ReadyCountryCodeRowView: View {
   let item: CountryCodeItem
-  let preferredFormat: PhoneNumberFormat
   let onToggleCheck: () -> Void
   let onTapOverrideCountry: () -> Void
 
@@ -339,7 +336,7 @@ struct ReadyCountryCodeRowView: View {
   }
 
   private var proposedNumberText: some View {
-    Text(item.formattedReplacement(preferredFormat: preferredFormat))
+    Text(item.formattedReplacement())
       .font(.subheadline.weight(.medium))
       .monospacedDigit()
       .foregroundStyle(.primary)

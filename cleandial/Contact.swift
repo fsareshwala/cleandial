@@ -2,32 +2,6 @@ import Contacts
 import Foundation
 import PhoneNumberKit
 
-extension PhoneNumberFormat {
-  static let allOptions: [PhoneNumberFormat] = [.international, .e164]
-
-  var displayName: String {
-    switch self {
-    case .international:
-      "International"
-    case .national:
-      "National"
-    case .e164:
-      "e.164"
-    }
-  }
-
-  var analyticsName: String {
-    switch self {
-    case .e164:
-      "E164"
-    case .international:
-      "International"
-    case .national:
-      "National"
-    }
-  }
-}
-
 struct Contact: Identifiable, @unchecked Sendable {
   static let sharedPhoneNumberUtility = PhoneNumberUtility()
   static let avatarPaletteCount = 8
@@ -49,7 +23,6 @@ struct Contact: Identifiable, @unchecked Sendable {
   let avatarColorIndex: Int
 
   private let formattedInternational: String?
-  private let formattedE164: String?
 
   var isChecked: Bool = true
 
@@ -151,16 +124,8 @@ struct Contact: Identifiable, @unchecked Sendable {
 
     if parsed == PhoneNumber.notPhoneNumber() {
       self.formattedInternational = nil
-      self.formattedE164 = nil
     } else {
-      let internationalString = phoneNumberUtility.format(parsed, toType: .international)
-      self.formattedInternational = internationalString
-      if let ext = parsed.numberExtension, !ext.isEmpty {
-        // E.164 omits extensions; retain International formatting so extensions are never lost.
-        self.formattedE164 = internationalString
-      } else {
-        self.formattedE164 = phoneNumberUtility.format(parsed, toType: .e164)
-      }
+      self.formattedInternational = phoneNumberUtility.format(parsed, toType: .international)
     }
   }
 
@@ -172,12 +137,12 @@ struct Contact: Identifiable, @unchecked Sendable {
     }
   }
 
-  func formattedPhoneNumberIfNeeded(for format: PhoneNumberFormat) -> String? {
+  func formattedPhoneNumberIfNeeded() -> String? {
     guard hasValidPhoneNumber else {
       return nil
     }
 
-    let formatted = formatPhoneNumber(format)
+    let formatted = formatPhoneNumber()
     if phoneNumber == formatted {
       return nil
     } else {
@@ -185,39 +150,24 @@ struct Contact: Identifiable, @unchecked Sendable {
     }
   }
 
-  func needsFormatting(toFormat: PhoneNumberFormat) -> Bool {
-    if formattedPhoneNumberIfNeeded(for: toFormat) == nil {
+  func needsFormatting() -> Bool {
+    if formattedPhoneNumberIfNeeded() == nil {
       return false
     } else {
       return true
     }
   }
 
-  func formatPhoneNumber(_ toFormat: PhoneNumberFormat) -> String {
+  func formatPhoneNumber() -> String {
     guard hasValidPhoneNumber else {
       return phoneNumber
     }
 
-    switch toFormat {
-    case .international:
-      if let formattedInternational {
-        return formattedInternational
-      }
-
-      return phoneNumberUtility.format(parsedPhoneNumber, toType: .international)
-    case .national:
-      return phoneNumberUtility.format(parsedPhoneNumber, toType: .national)
-    case .e164:
-      if let formattedE164 {
-        return formattedE164
-      }
-
-      if let ext = parsedPhoneNumber.numberExtension, !ext.isEmpty {
-        return phoneNumberUtility.format(parsedPhoneNumber, toType: .international)
-      }
-
-      return phoneNumberUtility.format(parsedPhoneNumber, toType: .e164)
+    if let formattedInternational {
+      return formattedInternational
     }
+
+    return phoneNumberUtility.format(parsedPhoneNumber, toType: .international)
   }
 
   static func makeInitials(from fullName: String) -> String {

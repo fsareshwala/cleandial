@@ -1,7 +1,6 @@
 import Contacts
 import ContactsUI
 import Foundation
-import PhoneNumberKit
 
 struct PhoneNumberUpdate: Sendable {
   let contact: Contact
@@ -58,10 +57,7 @@ protocol ContactStoreProviding: Sendable {
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord>
   func fetchContactForDetailView(from fallback: CNContact) -> CNContact?
   @discardableResult
-  func saveFormattedContacts(
-    _ contacts: [Contact],
-    toFormat format: PhoneNumberFormat
-  ) async -> SaveOperationResult
+  func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult
   @discardableResult
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult
   @discardableResult
@@ -244,14 +240,11 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   @discardableResult
-  func saveFormattedContacts(
-    _ contacts: [Contact],
-    toFormat format: PhoneNumberFormat
-  ) async -> SaveOperationResult {
+  func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
     let updates = contacts.map { contact in
       PhoneNumberUpdate(
         contact: contact,
-        replacementPhoneNumber: contact.formatPhoneNumber(format)
+        replacementPhoneNumber: contact.formatPhoneNumber()
       )
     }
     return await savePhoneNumberUpdates(updates)
@@ -429,13 +422,12 @@ struct ContactStoreService: ContactStoreProviding {
   // Group phone-number edits by CNContact.identifier so multi-number contacts apply all
   // replacements to one CNMutableContact instead of overwriting earlier saves from stale snapshots.
   static func makeUpdatedContacts(
-    from contacts: [Contact],
-    toFormat format: PhoneNumberFormat
+    from contacts: [Contact]
   ) -> [(name: String, mutableContact: CNMutableContact)] {
     let updates = contacts.map { contact in
       PhoneNumberUpdate(
         contact: contact,
-        replacementPhoneNumber: contact.formatPhoneNumber(format)
+        replacementPhoneNumber: contact.formatPhoneNumber()
       )
     }
     return makeUpdatedContacts(from: updates)

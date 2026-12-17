@@ -68,7 +68,7 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
 
   private(set) var requestAccessCallCount = 0
   private(set) var fetchCallCount = 0
-  private(set) var savedBatches: [(contacts: [Contact], format: PhoneNumberFormat)] = []
+  private(set) var savedBatches: [[Contact]] = []
   private(set) var savedPhoneUpdates: [[PhoneNumberUpdate]] = []
   private(set) var mergedOperationBatches: [[DuplicateMergeOperation]] = []
 
@@ -172,12 +172,9 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
     return fallback
   }
 
-  func saveFormattedContacts(
-    _ contacts: [Contact],
-    toFormat format: PhoneNumberFormat
-  ) async -> SaveOperationResult {
+  func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
     return lock.withLock {
-      savedBatches.append((contacts: contacts, format: format))
+      savedBatches.append(contacts)
       if let simulatedSaveResult {
         return simulatedSaveResult
       }
@@ -273,16 +270,14 @@ struct ContactTests {
 
     #expect(contact.hasValidPhoneNumber)
     #expect(contact.phoneNumber == "+14155550100")
-    #expect(contact.formatPhoneNumber(.e164) == "+14155550100")
-    #expect(contact.formatPhoneNumber(.international) == "+1 415-555-0100")
+    #expect(contact.formatPhoneNumber() == "+1 415-555-0100")
   }
 
   @Test func validInternationalPhoneNumberFormatsCorrectly() {
     let contact = makeContact(phoneNumber: "+442079460958")
 
     #expect(contact.hasValidPhoneNumber)
-    #expect(contact.formatPhoneNumber(.e164) == "+442079460958")
-    #expect(contact.formatPhoneNumber(.international) == "+44 20 7946 0958")
+    #expect(contact.formatPhoneNumber() == "+44 20 7946 0958")
   }
 
   @Test(arguments: [
@@ -300,37 +295,30 @@ struct ContactTests {
     let contact = makeContact(phoneNumber: rawNumber)
 
     #expect(!contact.hasValidPhoneNumber)
-    #expect(contact.formatPhoneNumber(.international) == rawNumber)
-    #expect(contact.formatPhoneNumber(.e164) == rawNumber)
-    for format in PhoneNumberFormat.allOptions {
-      #expect(!contact.needsFormatting(toFormat: format))
-      #expect(contact.formattedPhoneNumberIfNeeded(for: format) == nil)
-    }
+    #expect(contact.formatPhoneNumber() == rawNumber)
+    #expect(!contact.needsFormatting())
+    #expect(contact.formattedPhoneNumberIfNeeded() == nil)
   }
 
   @Test func needsFormattingAndFormattedIfNeededWhenUnformatted() {
     let contact = makeContact(phoneNumber: "+14155550100")
 
-    #expect(contact.needsFormatting(toFormat: .international))
-    #expect(contact.formattedPhoneNumberIfNeeded(for: .international) == "+1 415-555-0100")
-
-    #expect(!contact.needsFormatting(toFormat: .e164))
-    #expect(contact.formattedPhoneNumberIfNeeded(for: .e164) == nil)
+    #expect(contact.needsFormatting())
+    #expect(contact.formattedPhoneNumberIfNeeded() == "+1 415-555-0100")
   }
 
-  @Test func e164FormatPreservesPhoneExtensionsUsingInternationalRepresentation() {
+  @Test func internationalFormatPreservesPhoneExtensions() {
     let compactExt = makeContact(phoneNumber: "+18005550199x1234")
     #expect(compactExt.hasValidPhoneNumber)
-    #expect(compactExt.formatPhoneNumber(.international) == "+1 800-555-0199 ext. 1234")
-    #expect(compactExt.formatPhoneNumber(.e164) == "+1 800-555-0199 ext. 1234")
+    #expect(compactExt.formatPhoneNumber() == "+1 800-555-0199 ext. 1234")
 
     let cleanExt = makeContact(phoneNumber: "+1 800-555-0199 ext. 1234")
-    #expect(!cleanExt.needsFormatting(toFormat: .e164))
+    #expect(!cleanExt.needsFormatting())
 
     let parenthesizedExt = makeContact(phoneNumber: "+1 415-555-0100 (ext. 123)")
     #expect(parenthesizedExt.hasValidPhoneNumber)
     #expect(parenthesizedExt.parsedPhoneNumber.numberExtension == "123")
-    #expect(parenthesizedExt.formatPhoneNumber(.international) == "+1 415-555-0100 ext. 123")
+    #expect(parenthesizedExt.formatPhoneNumber() == "+1 415-555-0100 ext. 123")
 
     // Overlong 8+ digit extensions are rejected rather than fused into the subscriber number.
     let overlongGermanExt = makeContact(phoneNumber: "+49 30 1234 ext. 12345678")
@@ -340,11 +328,11 @@ struct ContactTests {
   @Test func unicodeDecimalDigitsNormalizeAndMalformedPlusZeroPrefixesAreRejected() {
     let devanagariPlus = makeContact(phoneNumber: "+९१ ९८१०१ २३४५६")
     #expect(devanagariPlus.hasValidPhoneNumber)
-    #expect(devanagariPlus.formatPhoneNumber(.e164) == "+919810123456")
+    #expect(devanagariPlus.formatPhoneNumber() == "+91 98101 23456")
 
     let arabicIndicPlus = makeContact(phoneNumber: "+١ ٤١٥-٥٥٥-٠١٠٠")
     #expect(arabicIndicPlus.hasValidPhoneNumber)
-    #expect(arabicIndicPlus.formatPhoneNumber(.e164) == "+14155550100")
+    #expect(arabicIndicPlus.formatPhoneNumber() == "+1 415-555-0100")
 
     for spacedOrParenthesizedPlus in [
       "+ 44 20 7946 0958",
@@ -355,7 +343,7 @@ struct ContactTests {
       let contact = makeContact(phoneNumber: spacedOrParenthesizedPlus)
       #expect(contact.hasExplicitCountryCode)
       #expect(contact.hasValidPhoneNumber)
-      #expect(contact.needsFormatting(toFormat: .international))
+      #expect(contact.needsFormatting())
     }
 
     for malformed in [
@@ -383,19 +371,12 @@ struct ContactTests {
     #expect(first.id == second.id)
   }
 
-  @Test(arguments: [
-    (PhoneNumberFormat.international, "+1 415-555-0100"),
-    (PhoneNumberFormat.e164, "+14155550100"),
-  ])
-  func alreadyFormattedContactDoesNotNeedFormatting(
-    format: PhoneNumberFormat,
-    formattedNumber: String
-  ) {
-    let contact = makeContact(phoneNumber: formattedNumber)
+  @Test func alreadyFormattedContactDoesNotNeedFormatting() {
+    let contact = makeContact(phoneNumber: "+1 415-555-0100")
 
     #expect(contact.hasValidPhoneNumber)
-    #expect(!contact.needsFormatting(toFormat: format))
-    #expect(contact.formattedPhoneNumberIfNeeded(for: format) == nil)
+    #expect(!contact.needsFormatting())
+    #expect(contact.formattedPhoneNumberIfNeeded() == nil)
   }
 
   @Test func contactNameUsesFullNameAndFallsBackToUnknown() {
@@ -445,28 +426,6 @@ struct ContactTests {
     #expect(first == second)
     #expect(first >= 0)
     #expect(first < Contact.avatarPaletteCount)
-  }
-}
-
-// MARK: - PhoneNumberFormat Tests
-
-@Suite("PhoneNumberFormat Tests")
-struct PhoneNumberFormatTests {
-  @Test func allOptionsPreservesDisplayOrder() {
-    #expect(PhoneNumberFormat.allOptions == [.international, .e164])
-  }
-
-  @Test(arguments: [
-    (PhoneNumberFormat.international, "International", "International"),
-    (PhoneNumberFormat.e164, "e.164", "E164"),
-  ])
-  func displayAndAnalyticsNamesMatchExpectedValues(
-    format: PhoneNumberFormat,
-    expectedDisplayName: String,
-    expectedAnalyticsName: String
-  ) {
-    #expect(format.displayName == expectedDisplayName)
-    #expect(format.analyticsName == expectedAnalyticsName)
   }
 }
 
@@ -571,8 +530,7 @@ struct ContactStoreServiceTests {
     )
 
     let updated = ContactStoreService.makeUpdatedContacts(
-      from: [danielHome, annaHome, danielMobile],
-      toFormat: .international
+      from: [danielHome, annaHome, danielMobile]
     )
 
     #expect(updated.count == 2)
@@ -783,7 +741,7 @@ struct ContactListViewModelTests {
     #expect(store.fetchCallCount == 1)
   }
 
-  @Test func anyContactNeedsFormattingRespondsToSelectedFormatType() {
+  @Test func anyContactNeedsFormattingDetectsUnformattedNumbers() {
     let viewModel = ContactListViewModel(
       contactStore: MockContactStore(),
       analytics: MockAnalyticsLogger(),
@@ -791,11 +749,9 @@ struct ContactListViewModelTests {
       loadOnInit: false
     )
     viewModel.validContacts = [makeContact(phoneNumber: "+1 415-555-0100")]
-
-    viewModel.selectedFormatType = .international
     #expect(!viewModel.anyContactNeedsFormatting())
 
-    viewModel.selectedFormatType = .e164
+    viewModel.validContacts = [makeContact(phoneNumber: "+14155550100")]
     #expect(viewModel.anyContactNeedsFormatting())
   }
 
@@ -825,7 +781,6 @@ struct ContactListViewModelTests {
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
-    viewModel.selectedFormatType = .international
     viewModel.validContacts = [
       checkedNeedsFormatting,
       uncheckedNeedsFormatting,
@@ -835,9 +790,8 @@ struct ContactListViewModelTests {
     await viewModel.saveContacts()
 
     #expect(store.savedBatches.count == 1)
-    #expect(store.savedBatches[0].format == .international)
-    #expect(store.savedBatches[0].contacts.map(\.name) == ["Alice"])
-    #expect(analytics.loggedEvents == [.formatTypeSaved(.international)])
+    #expect(store.savedBatches[0].map(\.name) == ["Alice"])
+    #expect(analytics.loggedEvents == [.formatTypeSaved])
     #expect(store.fetchCallCount == 1)
   }
 
@@ -851,7 +805,6 @@ struct ContactListViewModelTests {
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
-    viewModel.selectedFormatType = .international
     viewModel.validContacts = [makeContact(phoneNumber: "+1 415-555-0100")]
 
     await viewModel.saveContacts()
@@ -871,7 +824,6 @@ struct ContactListViewModelTests {
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
-    viewModel.selectedFormatType = .international
     viewModel.validContacts = [
       makeContact(phoneNumber: "+14155550100", isChecked: false)
     ]
@@ -883,34 +835,7 @@ struct ContactListViewModelTests {
     #expect(store.fetchCallCount == 0)
   }
 
-  @Test(arguments: PhoneNumberFormat.allOptions)
-  func saveContactsLogsExpectedFormatTypeEvent(format: PhoneNumberFormat) async {
-    let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
-
-    let rawNumber: String
-    if format == .e164 {
-      rawNumber = "+1 415-555-0100"
-    } else {
-      rawNumber = "+14155550100"
-    }
-
-    let viewModel = ContactListViewModel(
-      contactStore: store,
-      analytics: analytics,
-      preferences: makeIsolatedPreferences(),
-      loadOnInit: false
-    )
-    viewModel.selectedFormatType = format
-    viewModel.validContacts = [makeContact(phoneNumber: rawNumber)]
-
-    await viewModel.saveContacts()
-
-    #expect(analytics.loggedEvents == [.formatTypeSaved(format)])
-    #expect(store.savedBatches.first?.format == format)
-  }
-
-  @Test func inlineCategoryCountsAndBulkSelectionRespondToFormatAndToggles() {
+  @Test func inlineCategoryCountsAndBulkSelectionRespondToToggles() {
     let viewModel = ContactListViewModel(
       contactStore: MockContactStore(),
       analytics: MockAnalyticsLogger(),
@@ -922,7 +847,6 @@ struct ContactListViewModelTests {
     let alreadyFormatted = makeContact(givenName: "Charlie", phoneNumber: "+1 415-555-0102")
     let invalid = makeContact(givenName: "Gate", phoneNumber: "#4829*")
 
-    viewModel.selectedFormatType = .international
     viewModel.validContacts = [first, second, alreadyFormatted]
     viewModel.invalidContacts = [invalid]
 
@@ -1009,7 +933,6 @@ struct ContactListViewModelTests {
     #expect(viewModel.selectedCountryCodeCount == 3)
     #expect(analytics.loggedEvents.contains(.countryCodeOverridden))
 
-    viewModel.selectedFormatType = .international
     await viewModel.saveCountryCodes()
 
     #expect(store.savedPhoneUpdates.count == 1)
@@ -1138,7 +1061,7 @@ struct ContactListViewModelTests {
     store.simulatedSaveResult = SaveOperationResult(succeededCount: 0, failedCount: 2)
     await viewModel.saveContacts()
     #expect(viewModel.operationErrorMessage != nil)
-    #expect(!analytics.loggedEvents.contains(.formatTypeSaved(.international)))
+    #expect(!analytics.loggedEvents.contains(.formatTypeSaved))
 
     // Revoking authorization clears cached contacts from memory.
     store.status = .denied
@@ -1349,31 +1272,17 @@ struct ContactListViewModelTests {
 @Suite("AnalyticsEvent Tests")
 struct AnalyticsEventTests {
   @Test func formatContactsEventMatchesSchema() {
-    for format in PhoneNumberFormat.allOptions {
-      let event = AnalyticsEvent.formatContacts(format)
-      #expect(event.name == "format_contacts")
-      #expect(event.parameters?["format"] as? String == format.rawValue)
-    }
+    let event = AnalyticsEvent.formatContacts
+    #expect(event.name == "format_contacts")
+    #expect(event.parameters?["format"] as? String == PhoneNumberFormat.international.rawValue)
   }
 
   @Test func formatTypeSavedEventMatchesSchema() {
-    for format in PhoneNumberFormat.allOptions {
-      let event = AnalyticsEvent.formatTypeSaved(format)
-      #expect(event.name == AnalyticsEventSelectItem)
-      #expect(event.parameters?[AnalyticsParameterItemID] as? String == "format-type")
-      #expect(event.parameters?[AnalyticsParameterItemName] as? String == "Format Type")
-      #expect(
-        event.parameters?[AnalyticsParameterContentType] as? String == format.analyticsName
-      )
-    }
-  }
-
-  @Test func formatTypeSelectedEventMatchesSchema() {
-    for format in PhoneNumberFormat.allOptions {
-      let event = AnalyticsEvent.formatTypeSelected(format)
-      #expect(event.name == "format_type_selected")
-      #expect(event.parameters?["type"] as? String == format.displayName)
-    }
+    let event = AnalyticsEvent.formatTypeSaved
+    #expect(event.name == AnalyticsEventSelectItem)
+    #expect(event.parameters?[AnalyticsParameterItemID] as? String == "format-type")
+    #expect(event.parameters?[AnalyticsParameterItemName] as? String == "Format Type")
+    #expect(event.parameters?[AnalyticsParameterContentType] as? String == "International")
   }
 
   @Test func tapOtherAppEventMatchesSchema() {

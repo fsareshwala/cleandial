@@ -15,9 +15,9 @@ in `cleandialTests/cleandialTests.swift`.
   `NSContactsUsageDescription` disclosing on-device phone formatting, country-code inference, and
   duplicate detection/merging):
   - `.authorized` / `.limited` → `ContactListView`.
-  - `.notDetermined` → `LandingView` (`LogoHeaderView`, three `FeatureView` callouts on formatting,
-    format switching, and on-device privacy, plus **Continue** requesting access asynchronously and
-    refreshing `authorizationStatus`).
+  - `.notDetermined` → `LandingView` (`LogoHeaderView`, three `FeatureView` callouts on
+    international formatting, country-code repair & duplicate merging, and on-device privacy, plus
+    **Continue** requesting access asynchronously and refreshing `authorizationStatus`).
   - `.denied` / `@unknown default` → `DeniedView` (`ActionView` with **Open Settings** via
     `UIApplication.openSettingsURLString`).
   - `.restricted` → `RestrictedView` (`MessageView` explaining parental/device restrictions).
@@ -26,23 +26,24 @@ in `cleandialTests/cleandialTests.swift`.
   `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`,
   `cleandial.xcodeproj/project.xcproj`.
 
-### 2. Contacts Health Hub, Inline Smart Tiles & Format Selection
+### 2. Contacts Health Hub, Inline Smart Tiles & International Standard
 
 - Top `ContactListView` header renders `HealthSummaryCard` (circular `AddressBookHealth` ring
   evaluated over `max(totalContacts, totalContactCards, issueCount)` and capped at 99% while issues
   remain, initial-scan spinner, monospaced summary) above a 2×2 `SmartTileGrid` driven by
   `CleanupCategory` (`Format Numbers` [**Default**], `Country Codes`, `Duplicates`, `Invalid`).
 - Tile taps swap the active section and floating `safeAreaInset` CTA in-place (`.selection` haptics,
-  zero push navigation). Under `Format Numbers`, segmented `FormatTypePicker` selects
-  `PhoneNumberFormat` (`International` [**Default**] and `e.164`, preserving phone extensions via
-  `International`) and logs `.formatTypeSelected`. Explicit-`+` numbers route to `Format Numbers`;
-  numbers missing `+` route exclusively to `Country Codes` (`§9`).
-- **Rationale:** Scales to four tools without tab-bar crowding or drill-down screens; omitting
-  country-code-stripping `National` format keeps numbers dialable when roaming and aligned with
-  `Country Codes`, while excluding bare numbers prevents silently stamping the device region onto
-  foreign contacts.
+  zero push navigation). `Format Numbers` standardizes explicit-`+` phone numbers into readable
+  `PhoneNumberFormat.international` (preserving phone extensions), while ITU E.164 is used strictly
+  internally for canonical phone comparison and deduplication. Numbers missing `+` route exclusively
+  to `Country Codes` (`§9`).
+- **Rationale:** Scales to four tools without tab-bar crowding or drill-down screens; standardizing
+  user-facing output on `International` (omitting country-code-stripping `National` and compact
+  machine-wire `e.164`) keeps numbers human-readable, extension-safe, and dialable when roaming with
+  one unambiguous Health Score definition, while excluding bare numbers prevents silently stamping
+  the device region onto foreign contacts.
 - **Files:** `DashboardHeaderView.swift`, `CleanupCategory.swift`, `AddressBookHealth.swift`,
-  `FormatTypeView.swift`, `Contact.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.
+  `Contact.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.
 
 ### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
@@ -73,7 +74,7 @@ in `cleandialTests/cleandialTests.swift`.
 ### 4. Monogram Preview Rows, Bulk Selection & Floating Format CTA
 
 - `Format Numbers` (`.formatNumbers`) lists `contactsNeedingFormatting` (via
-  `formattedPhoneNumberIfNeeded(for:)`) in `ContactView`: `ContactAvatarView`, name + capsule phone
+  `formattedPhoneNumberIfNeeded()`) in `ContactView`: `ContactAvatarView`, name + capsule phone
   label, `ViewThatFits` monospaced-digit proposed + strikethrough original number, and
   `SelectionIndicatorView` (**default: checked**; full-row tap toggles). Header provides **Select
   All** / **Deselect All**; empty state shows green `checkmark.circle.fill` `EmptyStateRowView`
@@ -81,7 +82,7 @@ in `cleandialTests/cleandialTests.swift`.
 - Bottom CTA (`.glassProminent` on iOS 26+, `.borderedProminent` capsule on iOS 17–25) shows
   `"Format N Numbers"` (disabled at 0 or while saving). Tapping logs `.formatContacts`, blocks input
   with a full-screen scrim + `"Formatting..."` `ProgressView` overlay, batches edits per
-  `CNContact.identifier` via `ContactStoreService.makeUpdatedContacts(from:toFormat:)` using
+  `CNContact.identifier` via `ContactStoreService.makeUpdatedContacts(from:)` using
   `CNLabeledValue.settingValue(_:)`, logs `.formatTypeSaved` when `SaveOperationResult.succeededCount
   > 0` (presenting an error alert if any read-only records fail), and reloads.
 - **Rationale:** Flat pre-filtered rows avoid per-row blur/shadow overhead; batching per `CNContact`
@@ -124,8 +125,8 @@ in `cleandialTests/cleandialTests.swift`.
   `FirebaseCrashlytics` with `Info.plist` collection and ad-network registration disabled by default
   so `DEBUG` launches never start telemetry during `FirebaseApp.configure()`, while Release builds
   explicitly enable Analytics and Crashlytics (`AGENTS.md §3`).
-- `FirebaseAnalyticsLogger` emits 15 typed `AnalyticsEvent` cases (`AnalyticsService.swift`):
-  formatting (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`), format selection,
+- `FirebaseAnalyticsLogger` emits 14 typed `AnalyticsEvent` cases (`AnalyticsService.swift`):
+  formatting (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`),
   country-code addition/default/override, duplicate merge (`merge_duplicates`) and preview
   (`view_duplicate_preview`), invalid-contact detail, refresh, About/Privacy/Other Apps taps,
   authorization, and settings.
@@ -179,8 +180,8 @@ in `cleandialTests/cleandialTests.swift`.
     `CountryPickerSheet` filtered to territories whose numbering plan accepts the number, including
     shared toll-free ranges in non-primary territories such as `CA`, `JE`, `GG`, `IM`, and `KZ`).
 - Teal CTA (`"Add Country Code to N Numbers"`) saves via
-  `ContactStoreService.savePhoneNumberUpdates(_:)` in `.e164` (when selected and extension-free) or
-  `.international` (never stripping `+CC`), logging `.addCountryCodes`.
+  `ContactStoreService.savePhoneNumberUpdates(_:)` in `.international` format (preserving `+CC` and
+  extensions), logging `.addCountryCodes`.
 - **Rationale:** Scoping candidates to the user's country pool prevents 240-country false collisions
   globally (`US`, `IN`, `SG`, `AU`, `BR`, `CN`, `KR`, `RO`, etc.) while keeping true ambiguities
   unchecked until confirmed.

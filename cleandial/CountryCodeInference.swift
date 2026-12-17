@@ -428,17 +428,8 @@ struct CountryCodeItem: Identifiable, Sendable {
     }
   }
 
-  func formattedReplacement(
-    preferredFormat: PhoneNumberFormat,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
-  ) -> String {
-    // E.164 drops extensions and National drops the newly added +CC, so only use E.164 when
-    // explicitly selected and the number has no extension; otherwise use International.
-    if preferredFormat == .e164 && selectedCandidate.parsedPhoneNumber.numberExtension == nil {
-      return selectedCandidate.e164
-    }
-
-    return phoneNumberUtility.format(selectedCandidate.parsedPhoneNumber, toType: .international)
+  func formattedReplacement() -> String {
+    return selectedCandidate.internationalPreview
   }
 }
 
