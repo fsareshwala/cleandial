@@ -2,20 +2,19 @@
 
 ## 1. Product Vision & User Intent
 
-**Clean Dial** (`cleandial`) is a privacy-first, open-source iOS Contacts Health Hub (inspired by
-Android's Twitch 2) that formats numbers to `International` standard, infers missing country codes,
-merges duplicates losslessly, repairs invalid numbers inline, polishes card fields/labels/casing,
-and cleans ghost/incomplete cards with reversible session undo, `.vcf` backups, previews, and
-selective checkboxes.
+**Clean Dial** (`cleandial`): privacy-first, open-source iOS Contacts Health Hub (inspired by
+Android's Twitch 2) for `International` number formatting, country-code inference, lossless
+duplicate merging, inline invalid-number repair, card field/label/case polishing, and
+ghost/incomplete cleanup with previews, checkboxes, session undo, and `.vcf` backups.
 
 ## 2. Project Identifiers, Targets & Dependencies
 
-- **Project & App Target:** Xcode project/scheme/target `cleandial`
-  (`cleandial.xcodeproj/project.xcproj`; folder-synced `cleandial/`, `cleandialTests/`,
-  `cleandialUITests/`; `com.fsareshwala.contactformatter`, iOS 17.6+, iPhone & iPad).
-- **Test Targets:** `cleandialTests` (`com.fsareshwala.contactformatterTests`, Swift Testing via
+- **App Target:** Xcode project/scheme/target `cleandial` (`cleandial.xcodeproj/project.xcproj`;
+  folder-synced `cleandial/`, `cleandialTests/`, `cleandialUITests/`;
+  `com.fsareshwala.contactformatter`, iOS 17.6+, iPhone & iPad).
+- **Tests:** `cleandialTests` (`com.fsareshwala.contactformatterTests`, Swift Testing via
   `import Testing`) and `cleandialUITests` (`com.fsareshwala.contactformatterUITests`,
-  XCTest/XCUIAutomation); run on iOS Simulator (no device signing team).
+  XCTest/XCUIAutomation) on iOS Simulator (no signing team).
 - **Packages:** `PhoneNumberKit` (`PhoneNumberKit-Static`: `PhoneNumberUtility`,
   `PhoneNumberFormat`, `PhoneNumber`), `firebase-ios-sdk` (`FirebaseAnalyticsWithoutAdIdSupport`,
   `FirebaseCrashlytics`; imports `FirebaseCore`, `FirebaseAnalytics`), `ios-shared` (`OtherApps`:
@@ -26,40 +25,38 @@ selective checkboxes.
 
 ## 3. Core Architectural Invariants
 
-- **Strict On-Device Privacy:** Process/save contacts strictly on-device via `Contacts.framework`;
-  never transmit or log contact PII (names, numbers, emails, addresses, labels), keep undo
-  snapshots strictly in memory, and persist dismissed suggestions only as non-reversible SHA-256
-  digests (`CryptoKit`). Keep `Analytics` and `Crashlytics` disabled under `#if DEBUG` in
+- **On-Device Privacy:** Process/save strictly on-device via `Contacts.framework`; never transmit or
+  log contact PII, keep undo snapshots in memory only, and persist dismissed suggestions only as
+  SHA-256 digests (`CryptoKit`). Keep `Analytics` and `Crashlytics` disabled under `#if DEBUG` in
   `cleandial/cleandialApp.swift` and
   `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED = false` in `cleandial/Info.plist`.
-- **Required & Restricted `Contacts` Keys:** `ContactStoreService.fetchContactRecords()` and
+- **Contacts Keys:** `ContactStoreService.fetchContactRecords()` /
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   and `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, deferring
   `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)`,
   full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)` / `captureDeletedSnapshots(for:)`,
-  and serializing `.vcf` backups via freshly initialized `CNMutableContact` chunks (avoids bulk
-  image OOM and `CNPropertyNotFetchedException`). Never fetch restricted `CNContactNoteKey`.
-- **Streaming & Re-entrancy Guard:** `fetchContactRecords()` / `fetchContacts()` stream
+  and chunking `.vcf` exports via fresh `CNMutableContact` copies (avoiding bulk image OOM and
+  `CNPropertyNotFetchedException`). Never fetch restricted `CNContactNoteKey`.
+- **Streaming & Re-entrancy:** `fetchContactRecords()` / `fetchContacts()` stream
   `AsyncStream<StreamedContactRecord>` / `AsyncStream<Contact>` on a cancellation-aware detached
   `.userInitiated` task; `ContactListViewModel` ingests 50-item batches with coalesced reloads
-  (`isFetchingContacts`). Never use monolithic fetches or drop reload coalescing.
-- **Shared `PhoneNumberUtility` & Precomputed `Contact`:** `Contact` (`struct` per
-  `(CNContact, CNLabeledValue<CNPhoneNumber>)`, deterministic `id`
+  (`isFetchingContacts`). No monolithic fetches.
+- **Shared Utility & Precomputation:** `Contact` (`struct` per
+  `(CNContact, CNLabeledValue<CNPhoneNumber>)`, `id`
   `"\(deviceContact.identifier):\(devicePhoneNumber.identifier)"`) reuses thread-safe
   `Contact.sharedPhoneNumberUtility` (`RegexManager`; never instantiate `PhoneNumberUtility()` per
   row) and precomputes display name, label, monogram, `hasExplicitCountryCode`, and
-  extension-preserving `International` output once in `Contact.init` off the main thread.
-- **Testable Service Boundaries:** Isolate `CNContactStore` behind `ContactStoreProviding`
+  extension-preserving `International` output once in `Contact.init` off-thread.
+- **Service Boundaries:** Isolate `CNContactStore` behind `ContactStoreProviding`
   (`ContactStoreService`, pure `ContactStoreService.makeUpdatedContact(from:replacing:with:)` /
   `makeUpdatedContacts(from:)`) and analytics behind typed `AnalyticsEvent` + `AnalyticsLogging`
-  (`FirebaseAnalyticsLogger.shared`; no raw `Analytics.logEvent` in views), tested via mocks in
+  (`FirebaseAnalyticsLogger.shared`; no raw `Analytics.logEvent` in views), mocked in
   `cleandialTests/cleandialTests.swift` and `cleandialTests/CleanupEnhancementsTests.swift`.
 
 ## 4. Feature Provenance & Living Documentation Rule (MANDATORY)
 
-Read `docs/FEATURES.md` for constraints/defaults before changing behavior or adding features;
-update it in the same task/commit with changes, rationale, and touched files after user-facing
-edits.
+Read `docs/FEATURES.md` before changing behavior or adding features; update it in the same
+task/commit with changes, rationale, and touched files after user-facing edits.
 
 ## 5. Coding Style Guide (MANDATORY)
 
