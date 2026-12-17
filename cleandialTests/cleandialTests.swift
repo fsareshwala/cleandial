@@ -1022,6 +1022,29 @@ struct ContactListViewModelTests {
     #expect(savedNumbers["UnambiguousIN"] == "+91 98101 23456")
     #expect(savedNumbers["UnambiguousSG"] == "+65 9123 4567")
     #expect(analytics.loggedEvents.contains(.addCountryCodes(count: 3)))
+
+    // Postal addresses on 0-phone contacts also contribute to the detected country pool.
+    let phonelessOnlyStore = MockContactStore()
+    phonelessOnlyStore.contactsToStream = [
+      makeContact(givenName: "BareSG", phoneNumber: "91234567")
+    ]
+    phonelessOnlyStore.phonelessContactsToStream = [
+      makeCNContact(
+        givenName: "Marina Office",
+        postalCountries: [(isoCode: "SG", countryName: "Singapore")],
+        emails: ["office@marina.sg"]
+      )
+    ]
+    let phonelessPoolVM = ContactListViewModel(
+      contactStore: phonelessOnlyStore,
+      analytics: MockAnalyticsLogger(),
+      preferences: makeIsolatedPreferences(defaultRegion: "US"),
+      loadOnInit: false
+    )
+    await phonelessPoolVM.getContacts()
+    #expect(phonelessPoolVM.countryProfile.regionCounts["SG"] == 1)
+    #expect(phonelessPoolVM.activeCountryRegionCodes.contains("SG"))
+    #expect(phonelessPoolVM.readyCountryCodeItems.first?.selectedCandidate.e164 == "+6591234567")
   }
 
   @Test func duplicatesFlowIngestsZeroPhoneCardsAndMergesSelectedOrSingleGroups() async {

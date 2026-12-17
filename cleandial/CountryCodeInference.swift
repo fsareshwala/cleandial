@@ -39,6 +39,7 @@ struct AddressBookCountryProfile: Sendable {
 
   static func build(
     from contacts: [Contact],
+    additionalDeviceContacts: [CNContact] = [],
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> AddressBookCountryProfile {
     var regionCounts: [String: Int] = [:]
@@ -50,20 +51,26 @@ struct AddressBookCountryProfile: Sendable {
     var familyNameRegions: [String: [String: Int]] = [:]
     var processedPostalContactIDs: Set<String> = []
 
+    func recordPostalRegions(for deviceContact: CNContact) {
+      let contactID = deviceContact.identifier
+      guard !processedPostalContactIDs.contains(contactID) else {
+        return
+      }
+
+      processedPostalContactIDs.insert(contactID)
+      let postalRegions = extractPostalRegions(from: deviceContact)
+      if !postalRegions.isEmpty {
+        postalRegionsByContactID[contactID] = postalRegions
+        for region in postalRegions {
+          regionCounts[region, default: 0] += 1
+        }
+      }
+    }
+
     for contact in contacts {
       let deviceContact = contact.deviceContact
       let contactID = deviceContact.identifier
-
-      if !processedPostalContactIDs.contains(contactID) {
-        processedPostalContactIDs.insert(contactID)
-        let postalRegions = extractPostalRegions(from: deviceContact)
-        if !postalRegions.isEmpty {
-          postalRegionsByContactID[contactID] = postalRegions
-          for region in postalRegions {
-            regionCounts[region, default: 0] += 1
-          }
-        }
-      }
+      recordPostalRegions(for: deviceContact)
 
       guard contact.hasExplicitCountryCode && contact.hasValidPhoneNumber else {
         continue
@@ -99,6 +106,10 @@ struct AddressBookCountryProfile: Sendable {
       if let familyKey = normalizedFamilyNameKey(from: deviceContact) {
         familyNameRegions[familyKey, default: [:]][region, default: 0] += 1
       }
+    }
+
+    for deviceContact in additionalDeviceContacts {
+      recordPostalRegions(for: deviceContact)
     }
 
     return AddressBookCountryProfile(

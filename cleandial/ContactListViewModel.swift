@@ -854,7 +854,10 @@ final class ContactListViewModel {
           return nil
         }
 
-        let builtProfile = AddressBookCountryProfile.build(from: allStreamedPhoneContacts)
+        let builtProfile = AddressBookCountryProfile.build(
+          from: allStreamedPhoneContacts,
+          additionalDeviceContacts: uniqueDeviceContacts
+        )
         let (items, invalids) = Self.resolveCountryCodeItems(
           from: pendingNonExplicit,
           defaultRegionCode: defaultRegion,
