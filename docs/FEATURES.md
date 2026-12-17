@@ -64,7 +64,7 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - **Files:** `ContactStoreService.swift`, `ContactListViewModel.swift`, `Contact.swift`,
   `CountryCodeInference.swift`, `DuplicateContactsEngine.swift`, `ContactListView.swift`.
 
-### 4. Monogram Preview Rows, Bulk Selection & Floating Format CTA
+### 4. Monogram Preview Rows, Bulk Selection, Floating CTA & Same-Card Deduplication on Save
 
 - `.formatNumbers` lists `contactsNeedingFormatting` (`formattedPhoneNumberIfNeeded()`) via
   `ContactView` (`ContactAvatarView`, name + label pill, `ViewThatFits` monospaced proposed +
@@ -74,11 +74,14 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - Bottom CTA (`.glassProminent` on iOS 26+, `.borderedProminent` capsule on iOS 17–25) reads
   `"Format N Numbers"` (disabled at 0 or while saving); tapping logs `.formatContacts`, shows a
   scrim + `"Formatting..."` `ProgressView`, batches updates per `CNContact.identifier` via
-  `ContactStoreService.makeUpdatedContacts(from:)` (`CNLabeledValue.settingValue(_:)`), logs
-  `.formatTypeSaved` when `SaveOperationResult.succeededCount > 0` (alerting on read-only failures),
-  and reloads.
+  `ContactStoreService.makeUpdatedContacts(from:)` (`CNLabeledValue.settingValue(_:)`)—automatically
+  collapsing same-card explicit-`+` canonical E.164+extension duplicates created when formatting or
+  adding a country code matches an existing sibling phone on the same card while preserving richer
+  labels—logs `.formatTypeSaved` when `SaveOperationResult.succeededCount > 0` (alerting on
+  read-only failures), and reloads.
 - **Rationale:** Flat rows avoid per-row blur/shadow cost; per-`CNContact` batching prevents sibling
-  phone edits from clobbering each other.
+  phone edits from clobbering each other, and same-card deduplication prevents `Country Codes` /
+  `Format Numbers` from leaving twin `+1 415-555-0142` entries on one contact.
 - **Files:** `ContactListView.swift`, `ContactView.swift`, `SelectionIndicatorView.swift`,
   `Contact.swift`, `ContactListViewModel.swift`, `ContactStoreService.swift`.
 

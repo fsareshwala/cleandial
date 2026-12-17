@@ -1,6 +1,7 @@
 import Contacts
 import ContactsUI
 import Foundation
+import PhoneNumberKit
 
 struct PhoneNumberUpdate: Sendable {
   let contact: Contact
@@ -522,6 +523,7 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     var appliedCount = 0
+    var touchedIndices: Set<Int> = []
     for replacement in replacements {
       guard
         let index = phoneNumberIndex(
@@ -535,7 +537,15 @@ struct ContactStoreService: ContactStoreProviding {
       mutableContact.phoneNumbers[index] = replacement.original.settingValue(
         CNPhoneNumber(stringValue: replacement.formatted)
       )
+      touchedIndices.insert(index)
       appliedCount += 1
+    }
+
+    if appliedCount > 0 && mutableContact.phoneNumbers.count >= 2 {
+      mutableContact.phoneNumbers = collapseTouchedExplicitPlusDuplicates(
+        in: mutableContact.phoneNumbers,
+        touchedIndices: touchedIndices
+      )
     }
 
     if appliedCount > 0 {
@@ -543,6 +553,103 @@ struct ContactStoreService: ContactStoreProviding {
     } else {
       return (nil, 0)
     }
+  }
+
+  /// Collapses same-card duplicate phone entries when a newly formatted or country-coded number
+  /// matches an already-present explicit-`+` number on the same `CNContact` (e.g., adding `+1` to
+  /// `415-555-0199` when `+1 415-555-0199` already exists on the card), preserving the earlier
+  /// entry's `CNLabeledValue` identifier and preferring specific non-empty labels.
+  private static func collapseTouchedExplicitPlusDuplicates(
+    in phoneNumbers: [CNLabeledValue<CNPhoneNumber>],
+    touchedIndices: Set<Int>,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> [CNLabeledValue<CNPhoneNumber>] {
+    let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+    var canonicalByIndex: [Int: (key: String, formatted: String)] = [:]
+
+    for (index, entry) in phoneNumbers.enumerated() {
+      let raw = entry.value.stringValue
+      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
+      guard
+        sanitized.hasPrefix("+"),
+        !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+        let parsed = try? phoneNumberUtility.parse(
+          CountryCodeResolver.normalizeExtensionForParsing(sanitized),
+          withRegion: safeRegion,
+          ignoreType: true
+        ),
+        CountryCodeResolver.isValidExplicitPlusParse(
+          parsed,
+          forSanitized: sanitized,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      else {
+        continue
+      }
+
+      let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
+      let ext = parsed.numberExtension ?? split.extensionDigits ?? ""
+      let e164 = phoneNumberUtility.format(parsed, toType: .e164)
+      let formatted = phoneNumberUtility.format(parsed, toType: .international)
+      canonicalByIndex[index] = (key: "\(e164)#ext:\(ext)", formatted: formatted)
+    }
+
+    var touchedKeys: Set<String> = []
+    for idx in touchedIndices {
+      if let info = canonicalByIndex[idx] {
+        touchedKeys.insert(info.key)
+      }
+    }
+
+    guard !touchedKeys.isEmpty else {
+      return phoneNumbers
+    }
+
+    var result: [CNLabeledValue<CNPhoneNumber>] = []
+    var resultIndexByKey: [String: Int] = [:]
+
+    for (index, entry) in phoneNumbers.enumerated() {
+      guard let info = canonicalByIndex[index], touchedKeys.contains(info.key) else {
+        result.append(entry)
+        continue
+      }
+
+      if let existingResultIdx = resultIndexByKey[info.key] {
+        let existing = result[existingResultIdx]
+        let preferredLabel = preferredPhoneLabel(existing: existing.label, incoming: entry.label)
+        let preferredValue: CNPhoneNumber
+        if touchedIndices.contains(index) {
+          preferredValue = CNPhoneNumber(stringValue: info.formatted)
+        } else {
+          preferredValue = existing.value
+        }
+
+        if preferredLabel != existing.label {
+          result[existingResultIdx] = existing.settingLabel(preferredLabel, value: preferredValue)
+        } else if preferredValue.stringValue != existing.value.stringValue {
+          result[existingResultIdx] = existing.settingValue(preferredValue)
+        }
+      } else {
+        resultIndexByKey[info.key] = result.count
+        result.append(entry)
+      }
+    }
+
+    return result
+  }
+
+  private static func preferredPhoneLabel(existing: String?, incoming: String?) -> String? {
+    let existingEmpty = (existing ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let incomingEmpty = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if existingEmpty && !incomingEmpty {
+      return incoming
+    }
+
+    if existing == CNLabelOther && !incomingEmpty && incoming != CNLabelOther {
+      return incoming
+    }
+
+    return existing
   }
 
   private static func phoneNumberIndex(
