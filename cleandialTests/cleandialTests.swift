@@ -1474,6 +1474,53 @@ struct SupportingTypesTests {
     #expect(info?["GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED"] as? Bool == false)
   }
 
+  @Test func appPrivacyManifestDeclaresUserDefaultsAndUnlinkedTelemetry() throws {
+    let manifestURL = try #require(
+      Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy")
+    )
+    let data = try Data(contentsOf: manifestURL)
+    let rawPlist = try PropertyListSerialization.propertyList(from: data, format: nil)
+    let plist = try #require(rawPlist as? [String: Any])
+
+    #expect(plist["NSPrivacyTracking"] as? Bool == false)
+    let trackingDomains = try #require(plist["NSPrivacyTrackingDomains"] as? [String])
+    #expect(trackingDomains.isEmpty)
+
+    let accessedAPIs = try #require(plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+    var declaredUserDefaultsReasons: [String] = []
+    for entry in accessedAPIs {
+      if entry["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults"
+      {
+        declaredUserDefaultsReasons = entry["NSPrivacyAccessedAPITypeReasons"] as? [String] ?? []
+      }
+    }
+
+    #expect(declaredUserDefaultsReasons == ["CA92.1"])
+
+    let collectedTypes = try #require(plist["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+    var dataTypeNames: Set<String> = []
+    for entry in collectedTypes {
+      if let typeName = entry["NSPrivacyCollectedDataType"] as? String {
+        dataTypeNames.insert(typeName)
+      }
+
+      #expect(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool == false)
+      #expect(entry["NSPrivacyCollectedDataTypeTracking"] as? Bool == false)
+      let purposes = entry["NSPrivacyCollectedDataTypePurposes"] as? [String] ?? []
+      #expect(!purposes.isEmpty)
+    }
+
+    #expect(
+      dataTypeNames == [
+        "NSPrivacyCollectedDataTypeProductInteraction",
+        "NSPrivacyCollectedDataTypeCrashData",
+        "NSPrivacyCollectedDataTypeOtherDiagnosticData",
+        "NSPrivacyCollectedDataTypeDeviceID",
+        "NSPrivacyCollectedDataTypeCoarseLocation",
+      ]
+    )
+  }
+
   @Test func addressBookHealthComputesPercentagesAndSummaryText() {
     let empty = AddressBookHealth(totalContacts: 0, pendingFormatCount: 0, invalidCount: 0)
     #expect(empty.percentage == 100)

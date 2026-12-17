@@ -113,7 +113,7 @@ in `cleandialTests/cleandialTests.swift`.
 - **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `Util.swift`, `Sheet.swift`, `ios-shared`
   (`OtherApps`).
 
-### 7. Anonymous Usage Analytics & Crash Reporting
+### 7. De-Identified Usage Analytics, Crash Reporting & Privacy Manifest
 
 - `AppDelegate` configures `FirebaseCore`, `FirebaseAnalyticsWithoutAdIdSupport`, and
   `FirebaseCrashlytics` with `Info.plist` collection and ad-network registration disabled by default
@@ -124,9 +124,13 @@ in `cleandialTests/cleandialTests.swift`.
   country-code addition/default/override, duplicate merge (`merge_duplicates`) and preview
   (`view_duplicate_preview`), invalid-contact detail, refresh, About/Privacy/Other Apps taps,
   authorization, and settings.
+- `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`, Required Reason API
+  `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences`), and unlinked,
+  non-tracking Firebase Analytics and Crashlytics data categories (`ProductInteraction`,
+  `CrashData`, `OtherDiagnosticData`, `DeviceID`, `CoarseLocation`).
 - **Rationale:** Measures feature adoption and crashes with zero contact PII or ad IDs; typed events
-  prevent schema drift.
-- **Files:** `cleandialApp.swift`, `AnalyticsService.swift`, `Info.plist`,
+  and an explicit app-level privacy manifest keep disclosures aligned with runtime behavior.
+- **Files:** `cleandialApp.swift`, `AnalyticsService.swift`, `Info.plist`, `PrivacyInfo.xcprivacy`,
   `GoogleService-Info.plist`.
 
 ### 8. Automated Release Versioning & App Store Connect Submission
