@@ -2483,6 +2483,60 @@ struct DuplicateContactsTests {
     #expect(synthesized.phoneNumbers.count == 2)
     #expect(synthesized.postalAddresses.count == 3)
 
+    // 4b. Initial expansion strips overlapping middle or family tokens (e.g., "D. M. Smith" +
+    // "Daniel Michael Smith" in givenName, or "D. Smith" + unstructured "Daniel Smith") rather
+    // than saving "Daniel Michael M. Smith" or "Daniel Smith Smith".
+    let initialWithMiddle = CNMutableContact()
+    initialWithMiddle.givenName = "D."
+    initialWithMiddle.middleName = "M."
+    initialWithMiddle.familyName = "Smith"
+    initialWithMiddle.imageData = Data([0x01, 0x02])
+    initialWithMiddle.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0133")
+      )
+    ]
+    let compoundGivenDonor = makeCNContact(
+      givenName: "Daniel Michael",
+      familyName: "Smith",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0133")]
+    )
+    let compoundGivenGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [initialWithMiddle.copy() as! CNContact, compoundGivenDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(compoundGivenGroup.confidence == .high)
+    #expect(compoundGivenGroup.mergeOperation.survivorMutableContact.givenName == "Daniel")
+    #expect(compoundGivenGroup.mergeOperation.survivorMutableContact.middleName == "Michael")
+    #expect(compoundGivenGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+
+    let initialWithFamily = CNMutableContact()
+    initialWithFamily.givenName = "D."
+    initialWithFamily.familyName = "Smith"
+    initialWithFamily.imageData = Data([0x01, 0x02])
+    initialWithFamily.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0134")
+      )
+    ]
+    let unstructuredFullDonor = makeCNContact(
+      givenName: "Daniel Smith",
+      familyName: "",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0134")]
+    )
+    let unstructuredInitialGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [initialWithFamily.copy() as! CNContact, unstructuredFullDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(unstructuredInitialGroup.mergeOperation.survivorMutableContact.givenName == "Daniel")
+    #expect(unstructuredInitialGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+
     // 5. Two-phase Union-Find keeps a .high duplicate pair unpolluted by an unrelated same-name 3rd person
     // OR a spouse sharing a home landline, and nonGregorianBirthday year enrichment requires matching calendar & leapMonth.
     let david1 = makeCNContact(

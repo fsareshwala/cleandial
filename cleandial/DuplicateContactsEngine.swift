@@ -1227,6 +1227,54 @@ enum ContactMerger {
       }
     }
 
+    func tokensOverlapInitialOrExact(_ a: String, _ b: String) -> Bool {
+      guard !a.isEmpty && !b.isEmpty else {
+        return false
+      }
+
+      if a == b {
+        return true
+      }
+
+      if a.count == 1 && b.hasPrefix(a) {
+        return true
+      }
+
+      if b.count == 1 && a.hasPrefix(b) {
+        return true
+      }
+
+      return false
+    }
+
+    func trimTrailingMatchingWords(
+      _ words: [String],
+      matchingSuffixTokens suffixTokens: [String]
+    ) -> [String] {
+      guard !suffixTokens.isEmpty && words.count > 1 else {
+        return words
+      }
+
+      var collectedTokens: [String] = []
+      var cutIndex = words.count
+      while cutIndex > 1 && collectedTokens.count < suffixTokens.count {
+        let wordTokens = foldToken(words[cutIndex - 1]).split(separator: " ").map(String.init)
+        if wordTokens.isEmpty {
+          cutIndex -= 1
+          continue
+        }
+
+        collectedTokens = wordTokens + collectedTokens
+        cutIndex -= 1
+      }
+
+      if collectedTokens == suffixTokens {
+        return Array(words.prefix(cutIndex))
+      }
+
+      return words
+    }
+
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
       && merged.middleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
@@ -1236,7 +1284,11 @@ enum ContactMerger {
       for donor in absorbed where donor.isKeyAvailable(CNContactMiddleNameKey) {
         let candidate = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidateFolded = foldToken(candidate)
-        if !candidateFolded.isEmpty && !interiorTokens.contains(candidateFolded) {
+        let overlapsInterior = interiorTokens.contains { token in
+          return tokensOverlapInitialOrExact(token, candidateFolded)
+        }
+
+        if !candidateFolded.isEmpty && !overlapsInterior {
           merged.middleName = candidate
           newlyAddedFieldCount += 1
           break
@@ -1306,16 +1358,45 @@ enum ContactMerger {
     )
 
     // Upgrade 1-letter initial given/middle names (e.g. "D." -> "Daniel", "M." -> "Michelle")
-    // when an absorbed duplicate card carries the expanded name.
+    // when an absorbed duplicate card carries the expanded name, stripping any trailing tokens
+    // that already appear in middleName or familyName so names never duplicate.
     if survivor.isKeyAvailable(CNContactGivenNameKey) {
       let currentGivenFolded = foldToken(merged.givenName)
       if currentGivenFolded.count == 1 {
+        let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ")
+          .map(String.init)
         for donor in absorbed where donor.isKeyAvailable(CNContactGivenNameKey) {
           let donorGiven = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
-          let donorGivenFolded = foldToken(donorGiven)
-          if donorGivenFolded.count > 1 && donorGivenFolded.hasPrefix(currentGivenFolded) {
-            merged.givenName = donorGiven
+          var words = donorGiven.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+          words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
+
+          let existingMiddleFolded = foldToken(merged.middleName)
+          var upgradedMiddleFromGiven: String?
+          if !existingMiddleFolded.isEmpty && words.count > 1 {
+            let trailingWord = words[words.count - 1]
+            let trailingFolded = foldToken(trailingWord)
+            if tokensOverlapInitialOrExact(trailingFolded, existingMiddleFolded) {
+              if existingMiddleFolded.count == 1
+                && trailingFolded.count > 1
+                && survivor.isKeyAvailable(CNContactMiddleNameKey)
+              {
+                upgradedMiddleFromGiven = trailingWord
+              }
+
+              words.removeLast()
+            }
+          }
+
+          let cleanedDonorGiven = words.joined(separator: " ")
+          let cleanedGivenFolded = foldToken(cleanedDonorGiven)
+          if cleanedGivenFolded.count > 1 && cleanedGivenFolded.hasPrefix(currentGivenFolded) {
+            merged.givenName = cleanedDonorGiven
             newlyAddedFieldCount += 1
+            if let upgradedMiddleFromGiven {
+              merged.middleName = upgradedMiddleFromGiven
+              newlyAddedFieldCount += 1
+            }
+
             break
           }
         }
@@ -1325,11 +1406,16 @@ enum ContactMerger {
     if survivor.isKeyAvailable(CNContactMiddleNameKey) {
       let currentMiddleFolded = foldToken(merged.middleName)
       if currentMiddleFolded.count == 1 {
+        let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ")
+          .map(String.init)
         for donor in absorbed where donor.isKeyAvailable(CNContactMiddleNameKey) {
           let donorMiddle = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
-          let donorMiddleFolded = foldToken(donorMiddle)
-          if donorMiddleFolded.count > 1 && donorMiddleFolded.hasPrefix(currentMiddleFolded) {
-            merged.middleName = donorMiddle
+          var words = donorMiddle.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+          words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
+          let cleanedDonorMiddle = words.joined(separator: " ")
+          let cleanedMiddleFolded = foldToken(cleanedDonorMiddle)
+          if cleanedMiddleFolded.count > 1 && cleanedMiddleFolded.hasPrefix(currentMiddleFolded) {
+            merged.middleName = cleanedDonorMiddle
             newlyAddedFieldCount += 1
             break
           }
