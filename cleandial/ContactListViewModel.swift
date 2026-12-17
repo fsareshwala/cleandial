@@ -96,6 +96,8 @@ final class ContactListViewModel {
   private(set) var availableContainers: [ContactAccountContainer] = []
   private(set) var selectedContainerID: String?
   private(set) var activeIgnoredItems: [IgnoredCleanupItem] = []
+  private(set) var undoStack: [CleanupUndoEntry] = []
+  var latestUndoBannerTitle: String?
   private(set) var defaultCountryRegionCode: String
   private(set) var pinnedCountryRegionCodes: [String]
   private(set) var countryProfile: AddressBookCountryProfile = .empty
@@ -176,6 +178,14 @@ final class ContactListViewModel {
 
   var isSearchActive: Bool {
     if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  var canUndo: Bool {
+    if undoStack.isEmpty {
       return false
     } else {
       return true
@@ -568,7 +578,23 @@ final class ContactListViewModel {
     }
   }
 
-  // MARK: - vCard Backup Export
+  // MARK: - Undo & vCard Backup Actions
+
+  func undoLastAction() async {
+    guard let latest = undoStack.first else {
+      return
+    }
+
+    undoStack.removeFirst()
+    latestUndoBannerTitle = nil
+    let result = await contactStore.applyUndoOperation(latest.operation)
+    if result.succeededCount > 0 {
+      analytics.log(.undoCleanup)
+    }
+
+    recordSaveErrorIfNeeded(result: result, itemLabel: "undo change")
+    await reloadContactsAfterChange()
+  }
 
   func prepareVCardBackupDocument() async -> VCardBackupDocument? {
     let snapshotContacts = allUniqueDeviceContactsCache
@@ -587,6 +613,38 @@ final class ContactListViewModel {
       operationErrorMessage = "Could not build the vCard backup archive on-device."
       return nil
     }
+  }
+
+  private func pushUndoEntry(
+    title: String,
+    detail: String,
+    operation: ContactUndoOperation
+  ) {
+    let entry = CleanupUndoEntry(
+      title: title,
+      detail: detail,
+      operation: operation
+    )
+    undoStack.insert(entry, at: 0)
+    if undoStack.count > 20 {
+      undoStack.removeLast(undoStack.count - 20)
+    }
+
+    latestUndoBannerTitle = title
+  }
+
+  private static func uniqueDeviceContacts(from contacts: [Contact]) -> [CNContact] {
+    var seen: Set<String> = []
+    var unique: [CNContact] = []
+    for contact in contacts {
+      let id = contact.deviceContact.identifier
+      if !seen.contains(id) {
+        seen.insert(id)
+        unique.append(contact.deviceContact)
+      }
+    }
+
+    return unique
   }
 
   // MARK: - Formatting Selection Actions
@@ -807,21 +865,7 @@ final class ContactListViewModel {
       return
     }
 
-    let operations = selectedGroups.map(\.mergeOperation)
-    let result = await contactStore.mergeDuplicateGroups(operations)
-    if result.succeededCount > 0 {
-      if result.failedCount == 0 {
-        for group in selectedGroups {
-          userDuplicateChecksByID.removeValue(forKey: group.id)
-          duplicateCustomizationsByID.removeValue(forKey: group.id)
-        }
-      }
-
-      analytics.log(.mergeDuplicates(groupCount: result.succeededCount))
-    }
-
-    recordSaveErrorIfNeeded(result: result, itemLabel: "duplicate group")
-    await reloadContactsAfterChange()
+    await executeDuplicateMergeGroups(selectedGroups)
   }
 
   func mergeSingleDuplicateGroup(id groupID: String) async {
@@ -829,11 +873,72 @@ final class ContactListViewModel {
       return
     }
 
-    let result = await contactStore.mergeDuplicateGroups([group.mergeOperation])
+    await executeDuplicateMergeGroups([group])
+  }
+
+  private func executeDuplicateMergeGroups(_ groupsToMerge: [DuplicateGroup]) async {
+    var undoSnapshots: [MergeGroupUndoSnapshot] = []
+    for group in groupsToMerge {
+      let survivorID = group.mergeOperation.survivorIdentifier
+      guard let survivor = group.sourceContacts.first(where: { $0.identifier == survivorID }) else {
+        continue
+      }
+
+      let absorbed = group.sourceContacts.filter { $0.identifier != survivorID }
+      let absorbedSnapshots = await contactStore.captureDeletedSnapshots(for: absorbed)
+      let hadPhoto: Bool
+      if survivor.isKeyAvailable(CNContactImageDataAvailableKey) && survivor.imageDataAvailable {
+        hadPhoto = true
+      } else if survivor.isKeyAvailable(CNContactImageDataKey) && survivor.imageData != nil {
+        hadPhoto = true
+      } else if survivor.isKeyAvailable(CNContactThumbnailImageDataKey)
+        && survivor.thumbnailImageData != nil
+      {
+        hadPhoto = true
+      } else {
+        hadPhoto = false
+      }
+
+      let donatedPhoto: Bool
+      if group.mergeOperation.photoDonorIdentifier != nil {
+        donatedPhoto = true
+      } else {
+        donatedPhoto = false
+      }
+
+      undoSnapshots.append(
+        MergeGroupUndoSnapshot(
+          originalSurvivor: survivor,
+          survivorOriginallyHadPhoto: hadPhoto,
+          photoWasDonated: donatedPhoto,
+          absorbedSnapshots: absorbedSnapshots
+        )
+      )
+    }
+
+    let operations = groupsToMerge.map(\.mergeOperation)
+    let result = await contactStore.mergeDuplicateGroups(operations)
     if result.succeededCount > 0 {
       if result.failedCount == 0 {
-        userDuplicateChecksByID.removeValue(forKey: groupID)
-        duplicateCustomizationsByID.removeValue(forKey: groupID)
+        for group in groupsToMerge {
+          userDuplicateChecksByID.removeValue(forKey: group.id)
+          duplicateCustomizationsByID.removeValue(forKey: group.id)
+        }
+      }
+
+      if !undoSnapshots.isEmpty {
+        let groupWord: String
+        if result.succeededCount == 1 {
+          groupWord = "duplicate group"
+        } else {
+          groupWord = "duplicate groups"
+        }
+
+        pushUndoEntry(
+          title: "Merged \(result.succeededCount) \(groupWord)",
+          detail: "Restores original primary and merged cards",
+          operation: .revertDuplicateMerges(undoSnapshots)
+        )
       }
 
       analytics.log(.mergeDuplicates(groupCount: result.succeededCount))
@@ -856,6 +961,7 @@ final class ContactListViewModel {
       return
     }
 
+    let originals = Self.uniqueDeviceContacts(from: contactsToFormat)
     let result = await contactStore.saveFormattedContacts(contactsToFormat)
     if result.succeededCount > 0 {
       if result.failedCount == 0 {
@@ -864,6 +970,18 @@ final class ContactListViewModel {
         }
       }
 
+      let numWord: String
+      if result.succeededCount == 1 {
+        numWord = "number"
+      } else {
+        numWord = "numbers"
+      }
+
+      pushUndoEntry(
+        title: "Formatted \(result.succeededCount) \(numWord)",
+        detail: "Restores previous unformatted phone strings",
+        operation: .restoreModifiedContacts(originals)
+      )
       analytics.log(.formatTypeSaved)
     }
 
@@ -877,6 +995,7 @@ final class ContactListViewModel {
       return
     }
 
+    let originals = Self.uniqueDeviceContacts(from: checkedItems.map(\.contact))
     let updates = checkedItems.map { item in
       PhoneNumberUpdate(
         contact: item.contact,
@@ -893,6 +1012,18 @@ final class ContactListViewModel {
         }
       }
 
+      let numWord: String
+      if result.succeededCount == 1 {
+        numWord = "number"
+      } else {
+        numWord = "numbers"
+      }
+
+      pushUndoEntry(
+        title: "Added country codes to \(result.succeededCount) \(numWord)",
+        detail: "Restores original phone numbers without country codes",
+        operation: .restoreModifiedContacts(originals)
+      )
       analytics.log(.addCountryCodes(count: result.succeededCount))
     }
 
@@ -1040,6 +1171,8 @@ final class ContactListViewModel {
     manualCountryOverridesByID = [:]
     userDuplicateChecksByID = [:]
     duplicateCustomizationsByID = [:]
+    undoStack = []
+    latestUndoBannerTitle = nil
   }
 
   private func requestAuthorization() async -> Bool {

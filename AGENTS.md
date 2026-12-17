@@ -25,17 +25,18 @@ merges duplicates losslessly, and repairs invalid numbers with previews and sele
 ## 3. Core Architectural Invariants
 
 - **Strict On-Device Privacy:** Process/save contacts strictly on-device via `Contacts.framework`;
-  never transmit or log contact PII (names, numbers, emails, addresses, labels), and persist
-  dismissed suggestions only as non-reversible SHA-256 digests (`CryptoKit`). Keep `Analytics` and
-  `Crashlytics` disabled under `#if DEBUG` in `cleandial/cleandialApp.swift` and
+  never transmit or log contact PII (names, numbers, emails, addresses, labels), keep undo
+  snapshots strictly in memory, and persist dismissed suggestions only as non-reversible SHA-256
+  digests (`CryptoKit`). Keep `Analytics` and `Crashlytics` disabled under `#if DEBUG` in
+  `cleandial/cleandialApp.swift` and
   `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED = false` in `cleandial/Info.plist`.
 - **Required & Restricted `Contacts` Keys:** `ContactStoreService.fetchContactRecords()` and
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   and `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, deferring
   `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)`,
-  full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)`, and serializing `.vcf` backups
-  via freshly initialized `CNMutableContact` chunks (avoids bulk image OOM and
-  `CNPropertyNotFetchedException`). Never fetch restricted `CNContactNoteKey`.
+  full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)` / `captureDeletedSnapshots(for:)`,
+  and serializing `.vcf` backups via freshly initialized `CNMutableContact` chunks (avoids bulk
+  image OOM and `CNPropertyNotFetchedException`). Never fetch restricted `CNContactNoteKey`.
 - **Streaming & Re-entrancy Guard:** `fetchContactRecords()` / `fetchContacts()` stream
   `AsyncStream<StreamedContactRecord>` / `AsyncStream<Contact>` on a cancellation-aware detached
   `.userInitiated` task; `ContactListViewModel` ingests 50-item batches with coalesced reloads

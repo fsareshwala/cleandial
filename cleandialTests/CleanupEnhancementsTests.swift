@@ -86,6 +86,8 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var containers: [ContactAccountContainer] = []
   var allRecords: [StreamedContactRecord] = []
   var recordsByContainer: [String: [StreamedContactRecord]] = [:]
+  private(set) var savedFormattedBatches: [[Contact]] = []
+  private(set) var undoOperations: [ContactUndoOperation] = []
 
   func authorizationStatus() -> CNAuthorizationStatus {
     return .authorized
@@ -137,11 +139,28 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   }
 
   func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
-    return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    return lock.withLock {
+      savedFormattedBatches.append(contacts)
+      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    }
   }
 
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
     return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
+  }
+
+  func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+    return lock.withLock {
+      undoOperations.append(operation)
+      switch operation {
+      case .restoreModifiedContacts(let list):
+        return SaveOperationResult(succeededCount: list.count, failedCount: 0)
+      case .recreateDeletedContacts(let list):
+        return SaveOperationResult(succeededCount: list.count, failedCount: 0)
+      case .revertDuplicateMerges(let list):
+        return SaveOperationResult(succeededCount: list.count, failedCount: 0)
+      }
+    }
   }
 }
 
@@ -327,6 +346,13 @@ struct CleanupEnhancementsTests {
     viewModel.searchText = "nonexistent"
     #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
     viewModel.searchText = ""
+
+    await viewModel.saveContacts()
+    #expect(store.savedFormattedBatches.count == 1)
+    #expect(viewModel.canUndo)
+    await viewModel.undoLastAction()
+    #expect(store.undoOperations.count == 1)
+    #expect(analytics.events.contains(.undoCleanup))
 
     viewModel.setSelectedContainerID("work")
     try? await Task.sleep(nanoseconds: 50_000_000)

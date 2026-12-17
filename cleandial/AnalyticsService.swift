@@ -11,6 +11,7 @@ enum AnalyticsEvent: Equatable, Sendable {
   case viewDuplicatePreview
   case viewInvalidContactDetail
   case ignoreSuggestion(category: String)
+  case undoCleanup
   case exportVCardBackup
   case filterContainer(isFiltered: Bool)
   case refreshContacts
@@ -40,6 +41,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       "view_invalid_contact_detail"
     case .ignoreSuggestion:
       "ignore_suggestion"
+    case .undoCleanup:
+      "undo_cleanup"
     case .exportVCardBackup:
       "export_vcard_backup"
     case .filterContainer:
@@ -84,6 +87,7 @@ enum AnalyticsEvent: Equatable, Sendable {
     case .countryCodeOverridden,
       .viewDuplicatePreview,
       .viewInvalidContactDetail,
+      .undoCleanup,
       .exportVCardBackup,
       .refreshContacts,
       .viewAbout,

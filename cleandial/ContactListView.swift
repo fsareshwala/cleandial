@@ -38,9 +38,11 @@ struct ContactListView: View {
   @State private var pendingSingleMergeGroupID: String?
   @State private var showingMergeConfirmation: Bool = false
   @State private var showingIgnoredItemsSheet: Bool = false
+  @State private var showingUndoHistorySheet: Bool = false
   @State private var backupDocumentToExport: VCardBackupDocument?
   @State private var showingBackupExporter: Bool = false
   @State private var isPreparingBackup: Bool = false
+  @State private var isUndoingInProgress: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
 
@@ -129,6 +131,15 @@ struct ContactListView: View {
           }
         )
       }
+      .sheet(isPresented: $showingUndoHistorySheet) {
+        UndoHistorySheet(
+          entries: viewModel.undoStack,
+          isBusy: isFormattingInProgress,
+          onUndoMostRecent: {
+            executeUndoLastAction()
+          }
+        )
+      }
       .fileExporter(
         isPresented: $showingBackupExporter,
         document: backupDocumentToExport,
@@ -178,6 +189,18 @@ struct ContactListView: View {
         }
       }
       .toolbar {
+        if viewModel.canUndo {
+          ToolbarItem(placement: .topBarLeading) {
+            Button(action: {
+              executeUndoLastAction()
+            }) {
+              Label("Undo", systemImage: "arrow.uturn.backward")
+            }
+            .disabled(isFormattingInProgress)
+            .accessibilityLabel("Undo last cleanup")
+          }
+        }
+
         ToolbarItemGroup(placement: .topBarTrailing) {
           Menu {
             Button {
@@ -189,6 +212,15 @@ struct ContactListView: View {
               viewModel.addressBookHealth.totalContactCards == 0
                 && viewModel.validContacts.isEmpty
             )
+
+            Button {
+              showingUndoHistorySheet = true
+            } label: {
+              Label(
+                "Session Undo (\(viewModel.undoStack.count))",
+                systemImage: "clock.arrow.circlepath"
+              )
+            }
 
             Button {
               showingIgnoredItemsSheet = true
@@ -272,6 +304,10 @@ struct ContactListView: View {
           hasCompletedInitialLoad: viewModel.hasCompletedInitialLoad
         )
 
+        if let bannerTitle = viewModel.latestUndoBannerTitle, viewModel.canUndo {
+          undoBannerView(title: bannerTitle)
+        }
+
         SmartTileGrid(
           selectedCategory: viewModel.selectedCategory,
           countForCategory: { category in
@@ -288,6 +324,44 @@ struct ContactListView: View {
       .listRowBackground(Color.clear)
       .listRowSeparator(.hidden)
     }
+  }
+
+  private func undoBannerView(title: String) -> some View {
+    HStack(spacing: 10) {
+      Image(systemName: "checkmark.circle.fill")
+        .foregroundStyle(.green)
+        .accessibilityHidden(true)
+
+      Text(title)
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+
+      Spacer(minLength: 4)
+
+      Button("Undo") {
+        executeUndoLastAction()
+      }
+      .font(.caption.weight(.semibold))
+      .buttonStyle(.borderedProminent)
+      .buttonBorderShape(.capsule)
+
+      Button {
+        viewModel.latestUndoBannerTitle = nil
+      } label: {
+        Image(systemName: "xmark")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Dismiss undo banner")
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .background(
+      Color(uiColor: .secondarySystemGroupedBackground),
+      in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+    )
   }
 
   @ViewBuilder
@@ -937,6 +1011,10 @@ struct ContactListView: View {
   // MARK: - Formatting Overlay & Actions
 
   private var overlayProgressText: String {
+    if isUndoingInProgress {
+      return "Undoing..."
+    }
+
     if isPreparingBackup {
       return "Preparing Backup..."
     }
@@ -1052,6 +1130,20 @@ struct ContactListView: View {
         backupDocumentToExport = document
         showingBackupExporter = true
       }
+    }
+  }
+
+  private func executeUndoLastAction() {
+    guard !isFormattingInProgress else {
+      return
+    }
+
+    isUndoingInProgress = true
+    isFormattingInProgress = true
+    Task {
+      await viewModel.undoLastAction()
+      isFormattingInProgress = false
+      isUndoingInProgress = false
     }
   }
 }

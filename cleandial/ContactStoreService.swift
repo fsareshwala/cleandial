@@ -112,7 +112,14 @@ protocol ContactStoreProviding: Sendable {
   @discardableResult
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult
   @discardableResult
+  func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult
+  @discardableResult
+  func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult
+  @discardableResult
   func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult
+  func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot]
+  @discardableResult
+  func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult
 }
 
 extension ContactStoreProviding {
@@ -157,8 +164,50 @@ extension ContactStoreProviding {
   }
 
   @discardableResult
+  func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+    return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+  }
+
+  @discardableResult
+  func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+    return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+  }
+
+  @discardableResult
   func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult {
     return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+  }
+
+  func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+    return contacts.map { contact in
+      let existingImage: Data?
+      if contact.isKeyAvailable(CNContactImageDataKey) {
+        existingImage = contact.imageData
+      } else if contact.isKeyAvailable(CNContactThumbnailImageDataKey) {
+        existingImage = contact.thumbnailImageData
+      } else {
+        existingImage = nil
+      }
+
+      return DeletedContactUndoSnapshot(
+        contact: contact,
+        imageData: existingImage,
+        containerIdentifier: nil,
+        groupIdentifiers: []
+      )
+    }
+  }
+
+  @discardableResult
+  func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+    switch operation {
+    case .restoreModifiedContacts(let contacts):
+      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    case .recreateDeletedContacts(let snapshots):
+      return SaveOperationResult(succeededCount: snapshots.count, failedCount: 0)
+    case .revertDuplicateMerges(let merges):
+      return SaveOperationResult(succeededCount: merges.count, failedCount: 0)
+    }
   }
 }
 
@@ -168,7 +217,7 @@ struct ContactStoreService: ContactStoreProviding {
   // Note: Never include CNContactNoteKey without com.apple.developer.contacts.notes entitlement,
   // and omit CNContactViewController.descriptorForRequiredKeys() during bulk enumeration because
   // it pulls full-resolution image and poster payloads for every contact in the address book.
-  private static func bulkEnumerationKeys() -> [any CNKeyDescriptor] {
+  static func bulkEnumerationKeys() -> [any CNKeyDescriptor] {
     return [
       CNContactTypeKey as any CNKeyDescriptor,
       CNContactNamePrefixKey as any CNKeyDescriptor,
@@ -392,6 +441,69 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   @discardableResult
+  func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+    guard !contacts.isEmpty else {
+      return .empty
+    }
+
+    return await Task.detached {
+      let store = CNContactStore()
+      var succeeded = 0
+      var failed = 0
+
+      for mutableContact in contacts {
+        let saveRequest = CNSaveRequest()
+        saveRequest.update(mutableContact)
+
+        do {
+          try store.execute(saveRequest)
+          succeeded += 1
+        } catch {
+          failed += 1
+          let nsError = error as NSError
+          print("Error saving modified contact (\(nsError.domain) code \(nsError.code))")
+        }
+      }
+
+      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+    }.value
+  }
+
+  @discardableResult
+  func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+    guard !contacts.isEmpty else {
+      return .empty
+    }
+
+    return await Task.detached {
+      let store = CNContactStore()
+      var succeeded = 0
+      var failed = 0
+
+      for contact in contacts {
+        guard let mutableCopy = contact.mutableCopy() as? CNMutableContact else {
+          failed += 1
+          continue
+        }
+
+        let saveRequest = CNSaveRequest()
+        saveRequest.delete(mutableCopy)
+
+        do {
+          try store.execute(saveRequest)
+          succeeded += 1
+        } catch {
+          failed += 1
+          let nsError = error as NSError
+          print("Error deleting contact (\(nsError.domain) code \(nsError.code))")
+        }
+      }
+
+      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+    }.value
+  }
+
+  @discardableResult
   func mergeDuplicateGroups(
     _ operations: [DuplicateMergeOperation]
   ) async -> SaveOperationResult {
@@ -442,6 +554,205 @@ struct ContactStoreService: ContactStoreProviding {
     }.value
   }
 
+  func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+    guard !contacts.isEmpty else {
+      return []
+    }
+
+    return await Task.detached {
+      let store = CNContactStore()
+      let groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
+      let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
+      var snapshots: [DeletedContactUndoSnapshot] = []
+      snapshots.reserveCapacity(contacts.count)
+
+      for contact in contacts {
+        let containerPredicate = CNContainer.predicateForContainerOfContact(
+          withIdentifier: contact.identifier
+        )
+        let containerID = try? store.containers(matching: containerPredicate).first?.identifier
+        let groupIDs = (groupsByContactID[contact.identifier] ?? []).map(\.identifier)
+
+        var capturedImage: Data?
+        if contact.isKeyAvailable(CNContactImageDataKey) {
+          capturedImage = contact.imageData
+        } else if contact.isKeyAvailable(CNContactImageDataAvailableKey)
+          && contact.imageDataAvailable
+        {
+          let predicate = CNContact.predicateForContacts(withIdentifiers: [contact.identifier])
+          capturedImage = try? store.unifiedContacts(
+            matching: predicate,
+            keysToFetch: photoKeys
+          ).first?.imageData
+        }
+
+        snapshots.append(
+          DeletedContactUndoSnapshot(
+            contact: contact,
+            imageData: capturedImage,
+            containerIdentifier: containerID,
+            groupIdentifiers: groupIDs
+          )
+        )
+      }
+
+      return snapshots
+    }.value
+  }
+
+  @discardableResult
+  func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+    return await Task.detached {
+      let store = CNContactStore()
+      switch operation {
+      case .restoreModifiedContacts(let snapshots):
+        return Self.restoreContacts(snapshots, in: store)
+      case .recreateDeletedContacts(let deletedSnapshots):
+        return Self.recreateContacts(deletedSnapshots, in: store)
+      case .revertDuplicateMerges(let merges):
+        return Self.revertMerges(merges, in: store)
+      }
+    }.value
+  }
+
+  private static func restoreContacts(
+    _ snapshots: [CNContact],
+    in store: CNContactStore
+  ) -> SaveOperationResult {
+    let keys = bulkEnumerationKeys()
+    var succeeded = 0
+    var failed = 0
+
+    for snapshot in snapshots {
+      let predicate = CNContact.predicateForContacts(withIdentifiers: [snapshot.identifier])
+      guard
+        let liveContact = try? store.unifiedContacts(matching: predicate, keysToFetch: keys).first,
+        let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
+        let snapshotMutable = snapshot.mutableCopy() as? CNMutableContact
+      else {
+        failed += 1
+        continue
+      }
+
+      copyBulkMergedFields(from: snapshotMutable, to: liveMutable)
+      let saveRequest = CNSaveRequest()
+      saveRequest.update(liveMutable)
+
+      do {
+        try store.execute(saveRequest)
+        succeeded += 1
+      } catch {
+        failed += 1
+      }
+    }
+
+    return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+  }
+
+  private static func recreateContacts(
+    _ snapshots: [DeletedContactUndoSnapshot],
+    in store: CNContactStore
+  ) -> SaveOperationResult {
+    let allGroups = (try? store.groups(matching: nil)) ?? []
+    var groupsByID: [String: CNGroup] = [:]
+    for group in allGroups {
+      groupsByID[group.identifier] = group
+    }
+
+    var succeeded = 0
+    var failed = 0
+
+    for item in snapshots {
+      let fresh = VCardBackupExporter.makeFreshMutableContact(
+        from: item.contact,
+        explicitImageData: item.imageData
+      )
+      let saveRequest = CNSaveRequest()
+      saveRequest.add(fresh, toContainerWithIdentifier: item.containerIdentifier)
+
+      do {
+        try store.execute(saveRequest)
+        succeeded += 1
+      } catch {
+        // Fall back to default container if the original container rejected or moved.
+        let fallbackRequest = CNSaveRequest()
+        fallbackRequest.add(fresh, toContainerWithIdentifier: nil)
+        do {
+          try store.execute(fallbackRequest)
+          succeeded += 1
+        } catch {
+          failed += 1
+          continue
+        }
+      }
+
+      for groupID in item.groupIdentifiers {
+        if let group = groupsByID[groupID] {
+          let groupRequest = CNSaveRequest()
+          groupRequest.addMember(fresh, to: group)
+          try? store.execute(groupRequest)
+        }
+      }
+    }
+
+    return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+  }
+
+  private static func revertMerges(
+    _ merges: [MergeGroupUndoSnapshot],
+    in store: CNContactStore
+  ) -> SaveOperationResult {
+    var succeeded = 0
+    var failed = 0
+
+    for merge in merges {
+      var fetchKeys = bulkEnumerationKeys()
+      if merge.photoWasDonated && !merge.survivorOriginallyHadPhoto {
+        fetchKeys.append(CNContactImageDataKey as any CNKeyDescriptor)
+      }
+
+      let predicate = CNContact.predicateForContacts(
+        withIdentifiers: [merge.originalSurvivor.identifier]
+      )
+      guard
+        let liveSurvivor = try? store.unifiedContacts(
+          matching: predicate,
+          keysToFetch: fetchKeys
+        ).first,
+        let liveMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
+        let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact
+      else {
+        failed += 1
+        continue
+      }
+
+      copyBulkMergedFields(from: originalMutable, to: liveMutable)
+      if merge.photoWasDonated && !merge.survivorOriginallyHadPhoto
+        && liveMutable.isKeyAvailable(CNContactImageDataKey)
+      {
+        liveMutable.imageData = nil
+      }
+
+      let survivorRequest = CNSaveRequest()
+      survivorRequest.update(liveMutable)
+      do {
+        try store.execute(survivorRequest)
+      } catch {
+        failed += 1
+        continue
+      }
+
+      let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: store)
+      if recreatedOutcome.failedCount == 0 {
+        succeeded += 1
+      } else {
+        failed += 1
+      }
+    }
+
+    return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+  }
+
   private static func prepareSurvivorForSave(
     operation: DuplicateMergeOperation,
     in store: CNContactStore
@@ -452,9 +763,7 @@ struct ContactStoreService: ContactStoreProviding {
 
     // If imageData key is already loaded in memory (e.g., synthesized CNMutableContact), assign directly.
     if operation.survivorMutableContact.isKeyAvailable(CNContactImageDataKey) {
-      if operation.survivorMutableContact.imageData != nil
-        && donorID == operation.survivorIdentifier
-      {
+      if operation.survivorMutableContact.imageData != nil && donorID == operation.survivorIdentifier {
         return operation.survivorMutableContact
       }
     }
@@ -496,7 +805,7 @@ struct ContactStoreService: ContactStoreProviding {
     return targetMutable
   }
 
-  private static func copyBulkMergedFields(
+  static func copyBulkMergedFields(
     from source: CNMutableContact,
     to target: CNMutableContact
   ) {

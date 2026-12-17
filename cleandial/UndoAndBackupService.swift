@@ -3,6 +3,55 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - In-Memory Session Undo Models
+
+/// Pre-deletion snapshot of a contact card along with its originating container and group IDs so
+/// session undo can recreate absorbed or removed cards without persisting PII to disk.
+struct DeletedContactUndoSnapshot: @unchecked Sendable {
+  let contact: CNContact
+  let imageData: Data?
+  let containerIdentifier: String?
+  let groupIdentifiers: [String]
+}
+
+/// Pre-edit snapshot of a survivor card prior to an atomic duplicate merge.
+struct MergeGroupUndoSnapshot: @unchecked Sendable {
+  let originalSurvivor: CNContact
+  let survivorOriginallyHadPhoto: Bool
+  let photoWasDonated: Bool
+  let absorbedSnapshots: [DeletedContactUndoSnapshot]
+}
+
+/// Reversible mutation payload held strictly in memory while Clean Dial is open.
+enum ContactUndoOperation: @unchecked Sendable {
+  case restoreModifiedContacts([CNContact])
+  case recreateDeletedContacts([DeletedContactUndoSnapshot])
+  case revertDuplicateMerges([MergeGroupUndoSnapshot])
+}
+
+/// User-facing entry in the in-memory session undo stack.
+struct CleanupUndoEntry: Identifiable, @unchecked Sendable {
+  let id: UUID
+  let title: String
+  let detail: String
+  let timestamp: Date
+  let operation: ContactUndoOperation
+
+  init(
+    id: UUID = UUID(),
+    title: String,
+    detail: String,
+    timestamp: Date = Date(),
+    operation: ContactUndoOperation
+  ) {
+    self.id = id
+    self.title = title
+    self.detail = detail
+    self.timestamp = timestamp
+    self.operation = operation
+  }
+}
+
 // MARK: - Privacy-Safe vCard Backup Serialization & FileDocument
 
 enum VCardBackupExporter {
@@ -221,5 +270,101 @@ struct VCardBackupDocument: FileDocument {
 
   func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
     return FileWrapper(regularFileWithContents: data)
+  }
+}
+
+// MARK: - Session Undo History Sheet
+
+struct UndoHistorySheet: View {
+  let entries: [CleanupUndoEntry]
+  let isBusy: Bool
+  let onUndoMostRecent: () -> Void
+
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if entries.isEmpty {
+          Section {
+            VStack(spacing: 10) {
+              Image(systemName: "arrow.uturn.backward.circle")
+                .font(.system(size: 38))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+              Text("No Recent Actions")
+                .font(.headline)
+
+              Text(
+                "Changes you apply during this session appear here so you can undo them step-by-step."
+              )
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+          }
+        } else {
+          Section {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+              HStack(spacing: 12) {
+                Image(systemName: "clock.arrow.circlepath")
+                  .font(.subheadline.weight(.semibold))
+                  .foregroundStyle(Color.accentColor)
+                  .frame(width: 28, height: 28)
+                  .background(Color.accentColor.opacity(0.14), in: Circle())
+                  .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(entry.title)
+                    .font(.subheadline.weight(.semibold))
+
+                  Text(entry.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 8)
+
+                if index == 0 {
+                  Button("Undo") {
+                    onUndoMostRecent()
+                    dismiss()
+                  }
+                  .font(.caption.weight(.semibold))
+                  .buttonStyle(.borderedProminent)
+                  .buttonBorderShape(.capsule)
+                  .disabled(isBusy)
+                } else {
+                  Text("Queued")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+              }
+              .padding(.vertical, 2)
+            }
+          } header: {
+            Text("Session History (\(entries.count))")
+              .monospacedDigit()
+          } footer: {
+            Text(
+              "Undo snapshots are kept strictly in memory while Clean Dial is open and are automatically cleared when the app closes."
+            )
+          }
+        }
+      }
+      .listStyle(.insetGrouped)
+      .navigationTitle("Session Undo")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Done") {
+            dismiss()
+          }
+        }
+      }
+    }
   }
 }

@@ -74,7 +74,10 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
   private(set) var lastRequestedContainerID: String?
   private(set) var savedBatches: [[Contact]] = []
   private(set) var savedPhoneUpdates: [[PhoneNumberUpdate]] = []
+  private(set) var savedModifiedBatches: [[CNMutableContact]] = []
+  private(set) var deletedContactBatches: [[CNContact]] = []
   private(set) var mergedOperationBatches: [[DuplicateMergeOperation]] = []
+  private(set) var appliedUndoOperations: [ContactUndoOperation] = []
 
   func authorizationStatus() -> CNAuthorizationStatus {
     lock.withLock { status }
@@ -223,6 +226,46 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
       }
 
       return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+    }
+  }
+
+  func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+    return lock.withLock {
+      savedModifiedBatches.append(contacts)
+      if let simulatedSaveResult {
+        return simulatedSaveResult
+      }
+
+      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    }
+  }
+
+  func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+    return lock.withLock {
+      deletedContactBatches.append(contacts)
+      if let simulatedSaveResult {
+        return simulatedSaveResult
+      }
+
+      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    }
+  }
+
+  func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+    return lock.withLock {
+      appliedUndoOperations.append(operation)
+      if let simulatedSaveResult {
+        return simulatedSaveResult
+      }
+
+      switch operation {
+      case .restoreModifiedContacts(let list):
+        return SaveOperationResult(succeededCount: list.count, failedCount: 0)
+      case .recreateDeletedContacts(let list):
+        return SaveOperationResult(succeededCount: list.count, failedCount: 0)
+      case .revertDuplicateMerges(let list):
+        return SaveOperationResult(succeededCount: list.count, failedCount: 0)
+      }
     }
   }
 }
