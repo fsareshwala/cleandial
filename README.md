@@ -86,12 +86,16 @@ The app is available on the App Store as
 
 Your contacts never leave your device.
 
-- **100% Local Contact Processing:** All phone number parsing, formatting, and contact updates
-  happen entirely on-device using Apple's `Contacts` framework and `PhoneNumberKit`. None of your
-  contacts, phone numbers, or address book details are ever uploaded, stored, or shared.
-- **Anonymous Diagnostics:** Clean Dial uses Firebase Analytics and Firebase Crashlytics only for
-  anonymous usage metrics (such as which format type was selected) and crash reports to improve
-  stability. Personal information or contact data never leaves your device.
+- **100% Local Contact Processing:** All contact scanning, phone number formatting, country-code
+  inference, and duplicate detection and merging happen entirely on-device using Apple's `Contacts`
+  framework and `PhoneNumberKit` (contact notes are never accessed). None of your contacts, phone
+  numbers, or address book details are ever uploaded to external servers or shared with third
+  parties, and only your selected default and pinned country preferences are stored locally in
+  `UserDefaults`.
+- **De-Identified Diagnostics:** Clean Dial uses Google Analytics for Firebase (without Advertising
+  ID / IDFA support) and Firebase Crashlytics in release builds only for pseudonymous feature-usage
+  metrics (such as default country code and aggregate formatting or merge counts) and crash
+  reports to improve stability. Contact data never leaves your device.
 - **Open Source:** Every line of code is publicly auditable in this repository.
 
 ## See Also

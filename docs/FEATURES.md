@@ -107,8 +107,10 @@ in `cleandialTests/cleandialTests.swift`.
 
 - Top-trailing `info.circle` opens `AboutView` (`Sheet.about`) as a single `Form`: hero card
   (`AppIconInApp`, `Clean Dial`, `ViewThatFits` `Util.appVersion()` + green `100% On-Device` badges);
-  `About` links (**Privacy Policy** → `PrivacyPolicyView`, **Share Clean Dial** `ShareLink`, **Report
-  a Bug**, **Source Code** via `AppLinks`, using `Color.primary` titles, accent icons, and
+  `About` links (**Privacy Policy** → `PrivacyPolicyView` disclosing full on-device contact field
+  scope excluding notes, local-only country preferences, de-identified non-IDFA Firebase telemetry,
+  and clickable GitHub/Google/Firebase links via `AppLinks`, **Share Clean Dial** `ShareLink`,
+  **Report a Bug**, **Source Code** via `AppLinks`, using `Color.primary` titles, accent icons, and
   `Color.secondary` subtitle); and `Other Apps from the Developer` via `ios-shared` `OtherAppsView`
   (excluding Clean Dial, listing `Forecash`; logs `.tapOtherApp(name: app.appName)`).
 - **Rationale:** Single `Form` scrolls cleanly at large Dynamic Type sizes; explicit

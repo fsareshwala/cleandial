@@ -1444,6 +1444,8 @@ struct SupportingTypesTests {
       AppLinks.appStore?.absoluteString
         == "https://apps.apple.com/us/app/clean-dial/id6745625133"
     )
+    #expect(URL(string: AppLinks.googlePrivacyPolicyURLString) != nil)
+    #expect(URL(string: AppLinks.firebasePrivacyURLString) != nil)
   }
 
   @Test func otherAppsExcludesCleanDialAndIncludesForecash() {
@@ -1464,7 +1466,16 @@ struct SupportingTypesTests {
   }
 
   @Test func privacyPolicyContainsGitHubURL() {
-    #expect(PrivacyPolicyView.policyText.contains(AppLinks.githubURLString))
+    let policy = PrivacyPolicyView.policyText
+    #expect(policy.contains(AppLinks.githubURLString))
+    #expect(policy.contains(AppLinks.githubIssuesURLString))
+    #expect(policy.contains(AppLinks.googlePrivacyPolicyURLString))
+    #expect(policy.contains(AppLinks.firebasePrivacyURLString))
+    #expect(policy.contains("country-code inference"))
+    #expect(policy.contains("duplicate"))
+    #expect(policy.contains("Contact notes are never accessed"))
+    #expect(policy.contains("Google Analytics for Firebase"))
+    #expect(policy.contains("Firebase Crashlytics"))
   }
 
   @Test func bundleInfoPlistDisablesDefaultTelemetryAndAdNetworkRegistration() {
