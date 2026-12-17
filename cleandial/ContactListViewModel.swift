@@ -91,7 +91,10 @@ final class ContactListViewModel {
   var duplicateGroups: [DuplicateGroup] = []
   var invalidContacts: [Contact] = []
   var selectedCategory: CleanupCategory = .formatNumbers
+  var searchText: String = ""
   var operationErrorMessage: String?
+  private(set) var availableContainers: [ContactAccountContainer] = []
+  private(set) var selectedContainerID: String?
   private(set) var defaultCountryRegionCode: String
   private(set) var pinnedCountryRegionCodes: [String]
   private(set) var countryProfile: AddressBookCountryProfile = .empty
@@ -160,10 +163,58 @@ final class ContactListViewModel {
     }
   }
 
+  // MARK: - Search & Container State
+
+  var isSearchActive: Bool {
+    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  func setSelectedContainerID(_ containerID: String?) {
+    guard selectedContainerID != containerID else {
+      return
+    }
+
+    selectedContainerID = containerID
+    let isFiltered: Bool
+    if containerID != nil {
+      isFiltered = true
+    } else {
+      isFiltered = false
+    }
+
+    analytics.log(.filterContainer(isFiltered: isFiltered))
+    Task {
+      await getContacts()
+    }
+  }
+
   // MARK: - Derived Health & Formatting State
 
   var contactsNeedingFormatting: [Contact] {
     return validContacts.filter { $0.needsFormatting() }
+  }
+
+  var filteredContactsNeedingFormatting: [Contact] {
+    let base = contactsNeedingFormatting
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { contact in
+      Self.matchesSearch(
+        query: searchText,
+        fields: [
+          contact.name,
+          contact.phoneNumber,
+          contact.formatPhoneNumber(),
+          contact.phoneNumberLabel,
+        ]
+      )
+    }
   }
 
   var pendingFormatCount: Int {
@@ -211,6 +262,24 @@ final class ContactListViewModel {
     countryCodeItems.filter { $0.isReadyToApply }
   }
 
+  var filteredNeedsReviewCountryCodeItems: [CountryCodeItem] {
+    let base = needsReviewCountryCodeItems
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { Self.countryItemMatchesSearch($0, query: searchText) }
+  }
+
+  var filteredReadyCountryCodeItems: [CountryCodeItem] {
+    let base = readyCountryCodeItems
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { Self.countryItemMatchesSearch($0, query: searchText) }
+  }
+
   var selectedCountryCodeCount: Int {
     var count = 0
     for item in countryCodeItems {
@@ -252,6 +321,42 @@ final class ContactListViewModel {
 
   var readyDuplicateGroups: [DuplicateGroup] {
     duplicateGroups.filter { $0.isReadyToMerge }
+  }
+
+  var filteredNeedsReviewDuplicateGroups: [DuplicateGroup] {
+    let base = needsReviewDuplicateGroups
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
+  }
+
+  var filteredReadyDuplicateGroups: [DuplicateGroup] {
+    let base = readyDuplicateGroups
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
+  }
+
+  var filteredInvalidContacts: [Contact] {
+    let base = invalidContacts
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { contact in
+      Self.matchesSearch(
+        query: searchText,
+        fields: [
+          contact.name,
+          contact.phoneNumber,
+          contact.phoneNumberLabel,
+        ]
+      )
+    }
   }
 
   var selectedDuplicateGroupCount: Int {
@@ -777,6 +882,7 @@ final class ContactListViewModel {
     countryCodeItems = []
     duplicateGroups = []
     invalidContacts = []
+    availableContainers = []
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
     countryProfile = .empty
@@ -815,8 +921,16 @@ final class ContactListViewModel {
     var uniqueDeviceContacts: [CNContact] = []
     var seenDeviceContactIDs: Set<String> = []
 
+    let containerFilter = selectedContainerID
+    let recordStream: AsyncStream<StreamedContactRecord>
+    if let containerFilter {
+      recordStream = contactStore.fetchContactRecords(inContainer: containerFilter)
+    } else {
+      recordStream = contactStore.fetchContactRecords()
+    }
+
     var recordBatch: [StreamedContactRecord] = []
-    for await record in contactStore.fetchContactRecords() {
+    for await record in recordStream {
       if Task.isCancelled {
         if streamProgressively {
           validContacts = []
@@ -868,6 +982,7 @@ final class ContactListViewModel {
     var resolvedItems: [CountryCodeItem] = []
     var unresolvedInvalids: [Contact] = []
     var detectedDuplicates: [DuplicateGroup] = []
+    var fetchedContainers: [ContactAccountContainer] = []
 
     while true {
       let defaultRegion = defaultCountryRegionCode
@@ -876,18 +991,21 @@ final class ContactListViewModel {
       let savedCountryChecks = userCountryChecksByID
       let savedDuplicateChecks = userDuplicateChecksByID
       let savedDuplicateCustomizations = duplicateCustomizationsByID
+      let storeRef = contactStore
 
       let resolutionTask = Task.detached(priority: .userInitiated) {
         () -> (
           AddressBookCountryProfile,
           [CountryCodeItem],
           [Contact],
-          [DuplicateGroup]
+          [DuplicateGroup],
+          [ContactAccountContainer]
         )? in
         if Task.isCancelled {
           return nil
         }
 
+        let containers = storeRef.fetchContainers()
         let builtProfile = AddressBookCountryProfile.build(
           from: allStreamedPhoneContacts,
           additionalDeviceContacts: uniqueDeviceContacts
@@ -924,7 +1042,7 @@ final class ContactListViewModel {
           return nil
         }
 
-        return (builtProfile, items, invalids, groups)
+        return (builtProfile, items, invalids, groups, containers)
       }
 
       let outcome = await withTaskCancellationHandler {
@@ -933,7 +1051,9 @@ final class ContactListViewModel {
         resolutionTask.cancel()
       }
 
-      guard !Task.isCancelled, let (profile, items, invalids, duplicates) = outcome else {
+      guard !Task.isCancelled,
+        let (profile, items, invalids, duplicates, containers) = outcome
+      else {
         if streamProgressively {
           validContacts = []
         }
@@ -949,7 +1069,16 @@ final class ContactListViewModel {
       resolvedItems = items
       unresolvedInvalids = invalids
       detectedDuplicates = duplicates
+      fetchedContainers = containers
       break
+    }
+
+    availableContainers = fetchedContainers
+    if let selectedID = selectedContainerID,
+      !fetchedContainers.isEmpty,
+      !fetchedContainers.contains(where: { $0.id == selectedID })
+    {
+      selectedContainerID = nil
     }
 
     applyLiveFormatChecks(to: &stagedValidContacts)
@@ -1329,6 +1458,82 @@ final class ContactListViewModel {
         groups[index].isChecked = previous.isChecked
       }
     }
+  }
+
+  nonisolated private static func matchesSearch(query rawQuery: String, fields: [String]) -> Bool {
+    let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !trimmed.isEmpty else {
+      return true
+    }
+
+    let queryDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: trimmed)
+    for field in fields {
+      if field.lowercased().contains(trimmed) {
+        return true
+      }
+
+      if queryDigits.count >= 3 {
+        let fieldDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: field)
+        if fieldDigits.contains(queryDigits) {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
+  nonisolated private static func countryItemMatchesSearch(
+    _ item: CountryCodeItem,
+    query: String
+  ) -> Bool {
+    let region = item.selectedCandidate.regionCode
+    let countryName = CountryCatalog.localizedName(for: region)
+    var fields: [String] = [
+      item.contact.name,
+      item.contact.phoneNumber,
+      item.formattedReplacement(),
+      item.contact.phoneNumberLabel,
+      region,
+      countryName,
+      "+\(item.selectedCandidate.callingCode)",
+      item.selectedCandidate.reason,
+    ]
+    for candidate in item.candidates {
+      fields.append(candidate.regionCode)
+      fields.append(CountryCatalog.localizedName(for: candidate.regionCode))
+      fields.append("+\(candidate.callingCode)")
+    }
+
+    return matchesSearch(query: query, fields: fields)
+  }
+
+  nonisolated private static func duplicateGroupMatchesSearch(
+    _ group: DuplicateGroup,
+    query: String
+  ) -> Bool {
+    var fields: [String] = [
+      group.mergedPreview.displayName,
+      group.mergedPreview.organizationSummary ?? "",
+      group.reason,
+    ]
+    for phone in group.mergedPreview.phones {
+      fields.append(phone.value)
+    }
+
+    for email in group.mergedPreview.emails {
+      fields.append(email.value)
+    }
+
+    for address in group.mergedPreview.addresses {
+      fields.append(address.value)
+    }
+
+    for source in group.sourceSummaries {
+      fields.append(source.displayName)
+    }
+
+    return matchesSearch(query: query, fields: fields)
   }
 
   nonisolated private static func localeNameOrder(_ lhs: Contact, _ rhs: Contact) -> Bool {

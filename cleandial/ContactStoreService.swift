@@ -8,6 +8,54 @@ struct PhoneNumberUpdate: Sendable {
   let replacementPhoneNumber: String
 }
 
+/// Metadata for an account container (such as iCloud, Gmail/CardDAV, Exchange, or On My iPhone).
+struct ContactAccountContainer: Equatable, Identifiable, Sendable {
+  let id: String
+  let name: String
+  let type: CNContainerType
+  let contactCount: Int
+
+  var displayName: String {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      return trimmed
+    }
+
+    switch type {
+    case .local:
+      return "On My Device"
+    case .exchange:
+      return "Exchange"
+    case .cardDAV:
+      return "CardDAV"
+    case .unassigned:
+      return "Contacts"
+    @unknown default:
+      return "Account"
+    }
+  }
+
+  var systemImage: String {
+    let lower = displayName.lowercased()
+    if lower.contains("icloud") {
+      return "icloud"
+    }
+
+    switch type {
+    case .local:
+      return "iphone"
+    case .exchange:
+      return "building.2"
+    case .cardDAV:
+      return "globe"
+    case .unassigned:
+      return "person.crop.rectangle.stack"
+    @unknown default:
+      return "person.crop.rectangle.stack"
+    }
+  }
+}
+
 /// Outcome summary for batch Contacts persistence operations so callers only record analytics for
 /// succeeded writes and can alert the user if any read-only or policy-restricted records failed.
 struct SaveOperationResult: Equatable, Sendable {
@@ -54,8 +102,10 @@ private final class CancellationFlag: @unchecked Sendable {
 protocol ContactStoreProviding: Sendable {
   func authorizationStatus() -> CNAuthorizationStatus
   func requestAccess() async throws -> Bool
+  func fetchContainers() -> [ContactAccountContainer]
   func fetchContacts() -> AsyncStream<Contact>
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord>
+  func fetchContactRecords(inContainer containerIdentifier: String?) -> AsyncStream<StreamedContactRecord>
   func fetchContactForDetailView(from fallback: CNContact) -> CNContact?
   @discardableResult
   func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult
@@ -66,7 +116,17 @@ protocol ContactStoreProviding: Sendable {
 }
 
 extension ContactStoreProviding {
+  func fetchContainers() -> [ContactAccountContainer] {
+    return []
+  }
+
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
+    return fetchContactRecords(inContainer: nil)
+  }
+
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?
+  ) -> AsyncStream<StreamedContactRecord> {
     let contactStream = fetchContacts()
     return AsyncStream { continuation in
       let worker = Task {
@@ -149,6 +209,45 @@ struct ContactStoreService: ContactStoreProviding {
     return try await CNContactStore().requestAccess(for: .contacts)
   }
 
+  func fetchContainers() -> [ContactAccountContainer] {
+    let store = CNContactStore()
+    guard let rawContainers = try? store.containers(matching: nil), !rawContainers.isEmpty else {
+      return []
+    }
+
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    var containers: [ContactAccountContainer] = []
+    containers.reserveCapacity(rawContainers.count)
+
+    for container in rawContainers {
+      let predicate = CNContact.predicateForContactsInContainer(withIdentifier: container.identifier)
+      let count = (try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).count) ?? 0
+      containers.append(
+        ContactAccountContainer(
+          id: container.identifier,
+          name: container.name,
+          type: container.type,
+          contactCount: count
+        )
+      )
+    }
+
+    containers.sort { lhs, rhs in
+      if lhs.contactCount != rhs.contactCount {
+        return lhs.contactCount > rhs.contactCount
+      }
+
+      let nameCmp = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
+      if nameCmp != .orderedSame {
+        return nameCmp == .orderedAscending
+      }
+
+      return lhs.id < rhs.id
+    }
+
+    return containers
+  }
+
   func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
     let requiredDescriptor = CNContactViewController.descriptorForRequiredKeys()
     if fallback.areKeysAvailable([requiredDescriptor]) {
@@ -170,7 +269,7 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   func fetchContacts() -> AsyncStream<Contact> {
-    let recordStream = fetchContactRecords()
+    let recordStream = fetchContactRecords(inContainer: nil)
     return AsyncStream { continuation in
       let worker = Task.detached(priority: .userInitiated) {
         for await record in recordStream {
@@ -193,12 +292,23 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
+    return fetchContactRecords(inContainer: nil)
+  }
+
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?
+  ) -> AsyncStream<StreamedContactRecord> {
     AsyncStream { continuation in
       let flag = CancellationFlag()
       let worker = Task.detached(priority: .userInitiated) {
         let store = CNContactStore()
         let keys = Self.bulkEnumerationKeys()
         let request = CNContactFetchRequest(keysToFetch: keys)
+        if let containerIdentifier {
+          request.predicate = CNContact.predicateForContactsInContainer(
+            withIdentifier: containerIdentifier
+          )
+        }
 
         do {
           try store.enumerateContacts(with: request) { contact, stop in

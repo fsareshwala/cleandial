@@ -49,6 +49,11 @@ struct ContactListView: View {
       .listSectionSpacing(.compact)
       .navigationTitle("Clean Dial")
       .navigationBarTitleDisplayMode(.large)
+      .searchable(
+        text: $viewModel.searchText,
+        placement: .navigationBarDrawer(displayMode: .automatic),
+        prompt: Text("Search \(viewModel.selectedCategory.sectionTitle)")
+      )
       .task {
         await viewModel.loadInitialContactsIfNeeded()
       }
@@ -144,7 +149,43 @@ struct ContactListView: View {
         }
       }
       .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          if !viewModel.availableContainers.isEmpty {
+            Menu {
+              Button {
+                viewModel.setSelectedContainerID(nil)
+              } label: {
+                if viewModel.selectedContainerID == nil {
+                  Label("All Accounts", systemImage: "checkmark")
+                } else {
+                  Text("All Accounts")
+                }
+              }
+
+              ForEach(viewModel.availableContainers) { container in
+                Button {
+                  viewModel.setSelectedContainerID(container.id)
+                } label: {
+                  if viewModel.selectedContainerID == container.id {
+                    Label(
+                      "\(container.displayName) (\(container.contactCount))",
+                      systemImage: "checkmark"
+                    )
+                  } else {
+                    Label(
+                      "\(container.displayName) (\(container.contactCount))",
+                      systemImage: container.systemImage
+                    )
+                  }
+                }
+              }
+            } label: {
+              Image(systemName: "line.3.horizontal.decrease.circle")
+            }
+            .disabled(isFormattingInProgress)
+            .accessibilityLabel("Filter by account")
+          }
+
           Button(action: {
             activeSheet = .about
             FirebaseAnalyticsLogger.shared.log(.viewAbout)
@@ -163,6 +204,16 @@ struct ContactListView: View {
   private var dashboardSection: some View {
     Section {
       VStack(spacing: 12) {
+        if viewModel.availableContainers.count > 1 || viewModel.selectedContainerID != nil {
+          AccountFilterBar(
+            containers: viewModel.availableContainers,
+            selectedContainerID: viewModel.selectedContainerID,
+            onSelectContainer: { containerID in
+              viewModel.setSelectedContainerID(containerID)
+            }
+          )
+        }
+
         HealthSummaryCard(
           health: viewModel.addressBookHealth,
           isLoading: viewModel.isLoading,
@@ -206,6 +257,7 @@ struct ContactListView: View {
   @ViewBuilder
   private var formatNumbersSections: some View {
     let pendingContacts = viewModel.contactsNeedingFormatting
+    let visiblePending = viewModel.filteredContactsNeedingFormatting
 
     Section {
       if pendingContacts.isEmpty {
@@ -220,8 +272,10 @@ struct ContactListView: View {
             iconColor: .green
           )
         }
+      } else if visiblePending.isEmpty {
+        noSearchResultsRow
       } else {
-        ForEach(pendingContacts) { contact in
+        ForEach(visiblePending) { contact in
           if let formatted = contact.formattedPhoneNumberIfNeeded() {
             ContactView(
               isChecked: contact.isChecked,
@@ -297,8 +351,15 @@ struct ContactListView: View {
       }
       .id("country-codes-empty")
     } else {
-      let reviewItems = viewModel.needsReviewCountryCodeItems
-      if !reviewItems.isEmpty {
+      let reviewItems = viewModel.filteredNeedsReviewCountryCodeItems
+      let readyItems = viewModel.filteredReadyCountryCodeItems
+
+      if reviewItems.isEmpty && readyItems.isEmpty {
+        Section {
+          noSearchResultsRow
+        }
+        .id("country-codes-no-search")
+      } else if !reviewItems.isEmpty {
         Section {
           ForEach(reviewItems) { item in
             NeedsReviewCountryCodeRowView(
@@ -325,10 +386,10 @@ struct ContactListView: View {
         .id("country-codes-review")
       }
 
-      let readyItems = viewModel.readyCountryCodeItems
-      if !readyItems.isEmpty {
+      let readyItemsFiltered = viewModel.filteredReadyCountryCodeItems
+      if !readyItemsFiltered.isEmpty {
         Section {
-          ForEach(readyItems) { item in
+          ForEach(readyItemsFiltered) { item in
             ReadyCountryCodeRowView(
               item: item,
               onToggleCheck: {
@@ -341,7 +402,7 @@ struct ContactListView: View {
           }
         } header: {
           HStack {
-            Text("Ready to Add (\(readyItems.count))")
+            Text("Ready to Add (\(readyItemsFiltered.count))")
               .monospacedDigit()
 
             Spacer()
@@ -385,8 +446,17 @@ struct ContactListView: View {
       }
       .id("duplicates-empty")
     } else {
-      let readyGroups = viewModel.readyDuplicateGroups
-      if !readyGroups.isEmpty {
+      let readyGroups = viewModel.filteredReadyDuplicateGroups
+      let reviewGroupsCheck = viewModel.filteredNeedsReviewDuplicateGroups
+
+      if readyGroups.isEmpty && reviewGroupsCheck.isEmpty {
+        Section {
+          noSearchResultsRow
+        } header: {
+          Text(CleanupCategory.duplicates.sectionTitle)
+        }
+        .id("duplicates-no-search")
+      } else if !readyGroups.isEmpty {
         Section {
           ForEach(readyGroups) { group in
             DuplicateGroupRowView(
@@ -425,7 +495,7 @@ struct ContactListView: View {
         .id("duplicates-ready")
       }
 
-      let reviewGroups = viewModel.needsReviewDuplicateGroups
+      let reviewGroups = viewModel.filteredNeedsReviewDuplicateGroups
       if !reviewGroups.isEmpty {
         Section {
           ForEach(reviewGroups) { group in
@@ -457,7 +527,9 @@ struct ContactListView: View {
   }
 
   private var invalidContactsSection: some View {
-    Section {
+    let visibleInvalids = viewModel.filteredInvalidContacts
+
+    return Section {
       if viewModel.invalidContacts.isEmpty {
         if isInitialScanInProgress {
           ScanningContactsRowView()
@@ -469,8 +541,10 @@ struct ContactListView: View {
             iconColor: .green
           )
         }
+      } else if visibleInvalids.isEmpty {
+        noSearchResultsRow
       } else {
-        ForEach(viewModel.invalidContacts) { contact in
+        ForEach(visibleInvalids) { contact in
           Button(action: {
             if let hydrated = viewModel.prepareContactForDetailView(contact) {
               selectedInvalidContact = HydratedDetailContact(
@@ -490,6 +564,16 @@ struct ContactListView: View {
       Text(invalidContactsFooterText)
     }
     .id("invalid-contacts")
+  }
+
+  private var noSearchResultsRow: some View {
+    EmptyStateRowView(
+      title: "No Matching Results",
+      description:
+        "No items in \(viewModel.selectedCategory.sectionTitle) match \"\(viewModel.searchText)\".",
+      systemImage: "magnifyingglass",
+      iconColor: .secondary
+    )
   }
 
   private var invalidContactsFooterText: String {

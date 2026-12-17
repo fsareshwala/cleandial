@@ -60,20 +60,28 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
 
   var status: CNAuthorizationStatus = .authorized
   var requestAccessResult: Result<Bool, Error> = .success(true)
+  var containersToReturn: [ContactAccountContainer] = []
   var contactsToStream: [Contact] = []
+  var contactsByContainerID: [String: [Contact]] = [:]
   var phonelessContactsToStream: [CNContact] = []
+  var phonelessByContainerID: [String: [CNContact]] = [:]
   var streamDelayNanoseconds: UInt64 = 0
   var simulatedSaveResult: SaveOperationResult?
   var simulateMissingDetailContact = false
 
   private(set) var requestAccessCallCount = 0
   private(set) var fetchCallCount = 0
+  private(set) var lastRequestedContainerID: String?
   private(set) var savedBatches: [[Contact]] = []
   private(set) var savedPhoneUpdates: [[PhoneNumberUpdate]] = []
   private(set) var mergedOperationBatches: [[DuplicateMergeOperation]] = []
 
   func authorizationStatus() -> CNAuthorizationStatus {
     lock.withLock { status }
+  }
+
+  func fetchContainers() -> [ContactAccountContainer] {
+    return lock.withLock { containersToReturn }
   }
 
   func requestAccess() async throws -> Bool {
@@ -119,8 +127,21 @@ private final class MockContactStore: ContactStoreProviding, @unchecked Sendable
   }
 
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
+    return fetchContactRecords(inContainer: nil)
+  }
+
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?
+  ) -> AsyncStream<StreamedContactRecord> {
     let (contacts, phoneless, delay) = lock.withLock {
       fetchCallCount += 1
+      lastRequestedContainerID = containerIdentifier
+      if let containerIdentifier {
+        let filteredContacts = contactsByContainerID[containerIdentifier] ?? []
+        let filteredPhoneless = phonelessByContainerID[containerIdentifier] ?? []
+        return (filteredContacts, filteredPhoneless, streamDelayNanoseconds)
+      }
+
       return (contactsToStream, phonelessContactsToStream, streamDelayNanoseconds)
     }
 

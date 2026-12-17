@@ -1,5 +1,108 @@
 import SwiftUI
 
+// MARK: - Account Container Filter Pill
+
+struct AccountFilterBar: View {
+  let containers: [ContactAccountContainer]
+  let selectedContainerID: String?
+  let onSelectContainer: (String?) -> Void
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Menu {
+        Button {
+          onSelectContainer(nil)
+        } label: {
+          if selectedContainerID == nil {
+            Label("All Accounts", systemImage: "checkmark")
+          } else {
+            Text("All Accounts")
+          }
+        }
+
+        ForEach(containers) { container in
+          Button {
+            onSelectContainer(container.id)
+          } label: {
+            if selectedContainerID == container.id {
+              Label(
+                "\(container.displayName) (\(container.contactCount))",
+                systemImage: "checkmark"
+              )
+            } else {
+              Label(
+                "\(container.displayName) (\(container.contactCount))",
+                systemImage: container.systemImage
+              )
+            }
+          }
+        }
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: activeIconName)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.accentColor)
+
+          Text(activeTitle)
+            .font(.caption.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(Color.primary)
+            .lineLimit(1)
+
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(Color.secondary)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(
+          Color(uiColor: .secondarySystemGroupedBackground),
+          in: Capsule()
+        )
+      }
+
+      if selectedContainerID != nil {
+        Button {
+          onSelectContainer(nil)
+        } label: {
+          Label("Clear Filter", systemImage: "xmark.circle.fill")
+            .labelStyle(.iconOnly)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show all accounts")
+      }
+
+      Spacer(minLength: 0)
+    }
+  }
+
+  private var selectedContainer: ContactAccountContainer? {
+    guard let selectedContainerID else {
+      return nil
+    }
+
+    return containers.first { $0.id == selectedContainerID }
+  }
+
+  private var activeTitle: String {
+    if let selectedContainer {
+      return "\(selectedContainer.displayName) (\(selectedContainer.contactCount))"
+    }
+
+    return "All Accounts (\(containers.count))"
+  }
+
+  private var activeIconName: String {
+    if let selectedContainer {
+      return selectedContainer.systemImage
+    }
+
+    return "person.crop.rectangle.stack"
+  }
+}
+
 // MARK: - Address Book Health Banner
 
 struct HealthSummaryCard: View {
@@ -50,7 +153,7 @@ struct HealthSummaryCard: View {
 
   private var subtitleText: String {
     if isInitialScan {
-      return "Checking phone numbers on-device"
+      return "Checking contacts on-device"
     } else {
       return health.summaryText
     }

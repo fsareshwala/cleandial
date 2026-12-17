@@ -22,12 +22,15 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`,
   `cleandial.xcodeproj/project.xcproj`.
 
-### 2. Contacts Health Hub, Inline Smart Tiles & International Standard
+### 2. Contacts Health Hub, Inline Smart Tiles, Search & International Standard
 
-- Header renders `HealthSummaryCard` (circular `AddressBookHealth` ring over
+- Header renders optional `AccountFilterBar` (when multiple `CNContainer`s exist or an account
+  filter is active), `HealthSummaryCard` (circular `AddressBookHealth` ring over
   `max(totalContacts, totalContactCards, issueCount)`, capped at 99% while issues remain,
   initial-scan spinner, monospaced summary) above a 2×2 `SmartTileGrid` for `CleanupCategory`
-  (`Format Numbers` [**Default**], `Country Codes`, `Duplicates`, `Invalid`).
+  (`Format Numbers` [**Default**], `Country Codes`, `Duplicates`, `Invalid`), plus `.searchable`
+  filtering across active-category rows by name, raw or punctuation-stripped digits, label, country,
+  or reason.
 - Tile taps swap the active section and floating `safeAreaInset` CTA in-place (`.selection` haptics,
   no push navigation). `Format Numbers` formats explicit-`+` numbers to
   `PhoneNumberFormat.international` (preserving extensions); ITU E.164 is internal-only for
@@ -115,10 +118,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - `AppDelegate` disables `Info.plist` collection and ad-network registration by default so `DEBUG`
   never starts telemetry during `FirebaseApp.configure()`, enabling Analytics and Crashlytics only
   in Release (`AGENTS.md §2`–`§3`).
-- `FirebaseAnalyticsLogger` logs 14 typed `AnalyticsEvent` cases across formatting
+- `FirebaseAnalyticsLogger` logs 15 typed `AnalyticsEvent` cases across formatting
   (`format_contacts`, `AnalyticsEventSelectItem` / `select_item`), country-code
   save/default/override, duplicate merge/preview (`merge_duplicates`, `view_duplicate_preview`),
-  invalid detail, refresh, About/Privacy/Other Apps, authorization, and settings.
+  invalid detail, account filtering (`filter_container`), refresh, About/Privacy/Other Apps,
+  authorization, and settings.
 - `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`,
   `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences`), and unlinked
   non-tracking `ProductInteraction`, `CrashData`, `OtherDiagnosticData`, `DeviceID`,

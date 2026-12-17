@@ -50,6 +50,112 @@ private func makeTestCNContact(
   return mutable.copy() as! CNContact
 }
 
+private final class EnhancementDefaultsCleanup: @unchecked Sendable {
+  static let shared = EnhancementDefaultsCleanup()
+  private let lock = NSLock()
+  private var suiteNames: [String] = []
+
+  func register(_ name: String) {
+    lock.withLock {
+      suiteNames.append(name)
+    }
+  }
+
+  deinit {
+    for name in suiteNames {
+      UserDefaults.standard.removePersistentDomain(forName: name)
+    }
+  }
+}
+
+private func makeIsolatedDefaults() -> UserDefaults {
+  let suiteName = "cleandial.enhancements.\(UUID().uuidString)"
+  UserDefaults.standard.removePersistentDomain(forName: suiteName)
+  EnhancementDefaultsCleanup.shared.register(suiteName)
+  return UserDefaults(suiteName: suiteName)!
+}
+
+private func makePhoneContacts(from cnContact: CNContact) -> [Contact] {
+  return cnContact.phoneNumbers.map { labeled in
+    Contact(deviceContact: cnContact, devicePhoneNumber: labeled)
+  }
+}
+
+private final class EnhancementMockStore: ContactStoreProviding, @unchecked Sendable {
+  private let lock = NSLock()
+  var containers: [ContactAccountContainer] = []
+  var allRecords: [StreamedContactRecord] = []
+  var recordsByContainer: [String: [StreamedContactRecord]] = [:]
+
+  func authorizationStatus() -> CNAuthorizationStatus {
+    return .authorized
+  }
+
+  func requestAccess() async throws -> Bool {
+    return true
+  }
+
+  func fetchContainers() -> [ContactAccountContainer] {
+    return lock.withLock { containers }
+  }
+
+  func fetchContacts() -> AsyncStream<Contact> {
+    let records = lock.withLock { allRecords }
+    return AsyncStream { continuation in
+      for record in records {
+        if case .phoneEntry(let contact) = record {
+          continuation.yield(contact)
+        }
+      }
+
+      continuation.finish()
+    }
+  }
+
+  func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
+    return fetchContactRecords(inContainer: nil)
+  }
+
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?
+  ) -> AsyncStream<StreamedContactRecord> {
+    let records: [StreamedContactRecord] = lock.withLock {
+      if let containerIdentifier {
+        return recordsByContainer[containerIdentifier] ?? []
+      }
+
+      return allRecords
+    }
+
+    return AsyncStream { continuation in
+      for record in records {
+        continuation.yield(record)
+      }
+
+      continuation.finish()
+    }
+  }
+
+  func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+    return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+  }
+
+  func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+    return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
+  }
+}
+
+private final class EnhancementMockAnalytics: AnalyticsLogging, @unchecked Sendable {
+  private let lock = NSLock()
+  private(set) var events: [AnalyticsEvent] = []
+
+  func log(_ event: AnalyticsEvent) {
+    lock.withLock {
+      events.append(event)
+    }
+  }
+}
+
 // MARK: - Feature Enhancement Suites
 
 @Suite("Cleanup Enhancements Tests")
@@ -147,5 +253,60 @@ struct CleanupEnhancementsTests {
       safeguarded.mergeOperation.survivorMutableContact.phoneNumbers.count
       + safeguarded.mergeOperation.survivorMutableContact.emailAddresses.count
     #expect(remainingPoints >= 1)
+  }
+
+  @MainActor
+  @Test func liveSearchAndAccountContainerFilterScopeVisibleContacts() async {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let icloudCard = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Cloud",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550111")]
+    )
+    let workCard = makeTestCNContact(
+      givenName: "Work",
+      familyName: "Colleague",
+      phones: [(label: CNLabelWork, value: "+1 650-555-0199")]
+    )
+
+    let icloudRecords = makePhoneContacts(from: icloudCard).map(StreamedContactRecord.phoneEntry)
+    let workRecords = makePhoneContacts(from: workCard).map(StreamedContactRecord.phoneEntry)
+
+    store.containers = [
+      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 1),
+      ContactAccountContainer(id: "work", name: "Exchange", type: .exchange, contactCount: 1),
+    ]
+    store.allRecords = icloudRecords + workRecords
+    store.recordsByContainer = [
+      "icloud": icloudRecords,
+      "work": workRecords,
+    ]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+    #expect(viewModel.availableContainers.count == 2)
+
+    viewModel.searchText = "415-555"
+    #expect(viewModel.filteredContactsNeedingFormatting.count == 1)
+    viewModel.searchText = "nonexistent"
+    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
+    viewModel.searchText = ""
+
+    viewModel.setSelectedContainerID("work")
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    await viewModel.getContacts()
+    #expect(viewModel.addressBookHealth.isAllClean)
+    #expect(analytics.events.contains(.filterContainer(isFiltered: true)))
   }
 }

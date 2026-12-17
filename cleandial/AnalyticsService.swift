@@ -10,6 +10,7 @@ enum AnalyticsEvent: Equatable, Sendable {
   case mergeDuplicates(groupCount: Int)
   case viewDuplicatePreview
   case viewInvalidContactDetail
+  case filterContainer(isFiltered: Bool)
   case refreshContacts
   case viewAbout
   case requestAuthorization
@@ -35,6 +36,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       "view_duplicate_preview"
     case .viewInvalidContactDetail:
       "view_invalid_contact_detail"
+    case .filterContainer:
+      "filter_container"
     case .refreshContacts:
       "refresh_contacts"
     case .viewAbout:
@@ -66,6 +69,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       ["region": regionCode]
     case .mergeDuplicates(let groupCount):
       ["groups": groupCount]
+    case .filterContainer(let isFiltered):
+      ["filtered": isFiltered]
     case .tapOtherApp(let name):
       ["app_name": name]
     case .countryCodeOverridden,
