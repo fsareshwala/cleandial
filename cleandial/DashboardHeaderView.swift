@@ -200,18 +200,37 @@ struct HealthSummaryCard: View {
 // MARK: - Inline-Switching Smart Tile Grid
 
 struct SmartTileGrid: View {
+  let categories: [CleanupCategory]
   let selectedCategory: CleanupCategory
   let countForCategory: (CleanupCategory) -> Int
   let onSelect: (CleanupCategory) -> Void
 
-  private let columns = [
-    GridItem(.flexible(), spacing: 12),
-    GridItem(.flexible(), spacing: 12),
-  ]
+  init(
+    categories: [CleanupCategory] = CleanupCategory.allCases,
+    selectedCategory: CleanupCategory,
+    countForCategory: @escaping (CleanupCategory) -> Int,
+    onSelect: @escaping (CleanupCategory) -> Void
+  ) {
+    self.categories = categories
+    self.selectedCategory = selectedCategory
+    self.countForCategory = countForCategory
+    self.onSelect = onSelect
+  }
+
+  private var gridColumns: [GridItem] {
+    if categories.count == 1 {
+      return [GridItem(.flexible(), spacing: 12)]
+    } else {
+      return [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+      ]
+    }
+  }
 
   var body: some View {
-    LazyVGrid(columns: columns, spacing: 12) {
-      ForEach(CleanupCategory.allCases) { category in
+    LazyVGrid(columns: gridColumns, spacing: 12) {
+      ForEach(categories) { category in
         SmartTileButton(
           category: category,
           count: countForCategory(category),

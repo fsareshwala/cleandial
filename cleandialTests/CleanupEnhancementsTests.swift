@@ -675,4 +675,63 @@ struct CleanupEnhancementsTests {
     )
     #expect(UIImage(systemName: "ellipsis.rectangle") != nil)
   }
+
+  @MainActor
+  @Test func zeroCountTilesAreHiddenAndSelectedCategoryAutoAdvancesToActionableTiles() async {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+
+    // Format Numbers = 0 (already formatted), Invalid = 1 ("611"), Incomplete = 1 (blank ghost).
+    let alreadyCleanCard = makeTestCNContact(
+      givenName: "Clean",
+      familyName: "Contact",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0199")]
+    )
+    let shortCodeCard = makeTestCNContact(
+      givenName: "Carrier",
+      familyName: "Help",
+      phones: [(label: CNLabelPhoneNumberMain, value: "611")]
+    )
+    let ghostCard = makeTestCNContact()
+
+    store.allRecords =
+      makePhoneContacts(from: alreadyCleanCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: shortCodeCard).map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(ghostCard)]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+
+    #expect(viewModel.selectedCategory == .formatNumbers)
+    await viewModel.getContacts()
+
+    // Only categories with > 0 actionable items appear, and selectedCategory auto-advances from 0-count .formatNumbers.
+    #expect(viewModel.actionableCategories == [.invalidContacts, .incompleteCards])
+    #expect(viewModel.selectedCategory == .invalidContacts)
+
+    viewModel.searchText = "611"
+    let invalidItem = try! #require(viewModel.invalidNumberItems.first)
+    viewModel.ignoreInvalidItem(invalidItem)
+
+    // Ignoring the last invalid item hides .invalidContacts, clears stale search text, and advances to .incompleteCards.
+    #expect(viewModel.actionableCategories == [.incompleteCards])
+    #expect(viewModel.selectedCategory == .incompleteCards)
+    #expect(!viewModel.isSearchActive)
+
+    let ghostItem = try! #require(viewModel.incompleteCardItems.first)
+    viewModel.ignoreIncompleteCardItem(ghostItem)
+
+    // Once all categories reach 0, no tiles remain visible and AddressBookHealth reaches 100%.
+    #expect(viewModel.actionableCategories.isEmpty)
+    #expect(viewModel.addressBookHealth.isAllClean)
+    #expect(viewModel.addressBookHealth.percentage == 100)
+  }
 }

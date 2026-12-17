@@ -616,6 +616,31 @@ final class ContactListViewModel {
     }
   }
 
+  /// Non-empty cleanup categories with at least one actionable item to display in the tile grid.
+  var actionableCategories: [CleanupCategory] {
+    return CleanupCategory.allCases.filter { category in
+      if count(for: category) > 0 {
+        return true
+      } else {
+        return false
+      }
+    }
+  }
+
+  private func normalizeSelectedCategoryIfNeeded() {
+    let actionable = actionableCategories
+    guard let firstActionable = actionable.first else {
+      return
+    }
+
+    if !actionable.contains(selectedCategory) {
+      selectedCategory = firstActionable
+      if isSearchActive {
+        searchText = ""
+      }
+    }
+  }
+
   func anyContactNeedsFormatting() -> Bool {
     if contactsNeedingFormatting.isEmpty {
       return false
@@ -676,6 +701,7 @@ final class ContactListViewModel {
       )
     )
     analytics.log(.ignoreSuggestion(category: CleanupCategory.formatNumbers.rawValue))
+    normalizeSelectedCategoryIfNeeded()
   }
 
   func ignoreCountryCodeItem(_ item: CountryCodeItem) {
@@ -695,6 +721,7 @@ final class ContactListViewModel {
       )
     )
     analytics.log(.ignoreSuggestion(category: CleanupCategory.countryCodes.rawValue))
+    normalizeSelectedCategoryIfNeeded()
   }
 
   func ignoreDuplicateGroup(_ group: DuplicateGroup) {
@@ -714,6 +741,7 @@ final class ContactListViewModel {
       )
     )
     analytics.log(.ignoreSuggestion(category: CleanupCategory.duplicates.rawValue))
+    normalizeSelectedCategoryIfNeeded()
   }
 
   func ignoreInvalidItem(_ item: InvalidNumberItem) {
@@ -738,6 +766,8 @@ final class ContactListViewModel {
     } else {
       analytics.log(.ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue))
     }
+
+    normalizeSelectedCategoryIfNeeded()
   }
 
   func ignoreCardPolishItem(_ item: CardPolishItem) {
@@ -757,6 +787,7 @@ final class ContactListViewModel {
       )
     )
     analytics.log(.ignoreSuggestion(category: CleanupCategory.cardPolish.rawValue))
+    normalizeSelectedCategoryIfNeeded()
   }
 
   func ignoreIncompleteCardItem(_ item: IncompleteCardItem) {
@@ -776,6 +807,7 @@ final class ContactListViewModel {
       )
     )
     analytics.log(.ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue))
+    normalizeSelectedCategoryIfNeeded()
   }
 
   func restoreIgnoredSuggestion(digest: String) {
@@ -2001,6 +2033,7 @@ final class ContactListViewModel {
 
     incompleteCardItems = visibleIncomplete
     activeIgnoredItems = matchedIgnored
+    normalizeSelectedCategoryIfNeeded()
   }
 
   private func pruneSavedUserSelections(

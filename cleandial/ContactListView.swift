@@ -67,7 +67,7 @@ struct ContactListView: View {
       .searchable(
         text: $viewModel.searchText,
         placement: .navigationBarDrawer(displayMode: .automatic),
-        prompt: Text("Search \(viewModel.selectedCategory.sectionTitle)")
+        prompt: Text(searchPromptText)
       )
       .task {
         await viewModel.loadInitialContactsIfNeeded()
@@ -295,6 +295,20 @@ struct ContactListView: View {
       Divider()
 
       Button {
+        countryPickerTarget = .defaultCountry
+      } label: {
+        Label("Default Country (\(viewModel.defaultCountryRegionCode))", systemImage: "flag")
+      }
+
+      Button {
+        countryPickerTarget = .activeCountries
+      } label: {
+        Label("Active Countries", systemImage: "globe")
+      }
+
+      Divider()
+
+      Button {
         activeSheet = .about
         FirebaseAnalyticsLogger.shared.log(.viewAbout)
       } label: {
@@ -332,17 +346,21 @@ struct ContactListView: View {
           undoBannerView(title: bannerTitle)
         }
 
-        SmartTileGrid(
-          selectedCategory: viewModel.selectedCategory,
-          countForCategory: { category in
-            viewModel.count(for: category)
-          },
-          onSelect: { category in
-            withAnimation(.snappy(duration: 0.25)) {
-              viewModel.selectedCategory = category
+        let visibleCategories = viewModel.actionableCategories
+        if !visibleCategories.isEmpty {
+          SmartTileGrid(
+            categories: visibleCategories,
+            selectedCategory: viewModel.selectedCategory,
+            countForCategory: { category in
+              viewModel.count(for: category)
+            },
+            onSelect: { category in
+              withAnimation(.snappy(duration: 0.25)) {
+                viewModel.selectedCategory = category
+              }
             }
-          }
-        )
+          )
+        }
       }
       .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
       .listRowBackground(Color.clear)
@@ -388,33 +406,78 @@ struct ContactListView: View {
     )
   }
 
+  private var searchPromptText: String {
+    if viewModel.actionableCategories.isEmpty {
+      return "Search Contacts"
+    } else {
+      return "Search \(viewModel.selectedCategory.sectionTitle)"
+    }
+  }
+
   @ViewBuilder
   private var ignoredFooterSectionIfNeeded: some View {
-    let categoryIgnoredCount = viewModel.ignoredItemsCount(for: viewModel.selectedCategory)
-    if categoryIgnoredCount > 0 {
-      Section {
-        Button {
-          showingIgnoredItemsSheet = true
-        } label: {
-          HStack(spacing: 8) {
-            Image(systemName: "eye.slash")
-              .font(.footnote)
-              .foregroundStyle(.secondary)
+    if viewModel.actionableCategories.isEmpty {
+      let totalActiveIgnored = viewModel.activeIgnoredItems.count
+      if totalActiveIgnored > 0 {
+        Section {
+          Button {
+            showingIgnoredItemsSheet = true
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: "eye.slash")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
 
-            Text("\(categoryIgnoredCount) ignored in \(viewModel.selectedCategory.title)")
-              .font(.footnote)
-              .monospacedDigit()
-              .foregroundStyle(.secondary)
+              Text(ignoredAllCleanSummary(count: totalActiveIgnored))
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
 
-            Spacer()
+              Spacer()
 
-            Text("Manage")
-              .font(.footnote.weight(.semibold))
-              .foregroundStyle(Color.accentColor)
+              Text("Manage")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+            }
           }
         }
+        .id("ignored-footer-all-clean")
       }
-      .id("ignored-footer-\(viewModel.selectedCategory.rawValue)")
+    } else {
+      let categoryIgnoredCount = viewModel.ignoredItemsCount(for: viewModel.selectedCategory)
+      if categoryIgnoredCount > 0 {
+        Section {
+          Button {
+            showingIgnoredItemsSheet = true
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: "eye.slash")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+              Text("\(categoryIgnoredCount) ignored in \(viewModel.selectedCategory.title)")
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+
+              Spacer()
+
+              Text("Manage")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+            }
+          }
+        }
+        .id("ignored-footer-\(viewModel.selectedCategory.rawValue)")
+      }
+    }
+  }
+
+  private func ignoredAllCleanSummary(count: Int) -> String {
+    if count == 1 {
+      return "1 ignored suggestion"
+    } else {
+      return "\(count) ignored suggestions"
     }
   }
 
@@ -422,19 +485,45 @@ struct ContactListView: View {
 
   @ViewBuilder
   private var activeCategorySections: some View {
-    switch viewModel.selectedCategory {
-    case .formatNumbers:
-      formatNumbersSections
-    case .countryCodes:
-      countryCodesSections
-    case .duplicates:
-      duplicatesSections
-    case .invalidContacts:
-      invalidContactsSection
-    case .cardPolish:
-      cardPolishSections
-    case .incompleteCards:
-      incompleteCardsSections
+    if viewModel.actionableCategories.isEmpty {
+      Section {
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else if viewModel.addressBookHealth.totalContacts == 0
+          && viewModel.addressBookHealth.totalContactCards == 0
+        {
+          EmptyStateRowView(
+            title: "No Contacts Found",
+            description: "Your address book doesn't contain any contacts yet.",
+            systemImage: "person.crop.circle.badge.checkmark",
+            iconColor: .secondary
+          )
+        } else {
+          EmptyStateRowView(
+            title: "All Clean",
+            description:
+              "Every phone number and contact card in your address book looks great.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
+      }
+      .id("all-clean-overview")
+    } else {
+      switch viewModel.selectedCategory {
+      case .formatNumbers:
+        formatNumbersSections
+      case .countryCodes:
+        countryCodesSections
+      case .duplicates:
+        duplicatesSections
+      case .invalidContacts:
+        invalidContactsSection
+      case .cardPolish:
+        cardPolishSections
+      case .incompleteCards:
+        incompleteCardsSections
+      }
     }
   }
 

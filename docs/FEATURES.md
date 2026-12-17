@@ -19,20 +19,25 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`,
   `cleandial.xcodeproj/project.xcproj`.
 
-### 2. Contacts Health Hub, 3×2 Smart Tiles, Search & International Standard
+### 2. Contacts Health Hub, Dynamic Actionable Smart Tiles, Search & International Standard
 
 - Header renders optional `AccountFilterBar` (`§13`), `HealthSummaryCard` (circular
   `AddressBookHealth` ring over `max(totalContacts, totalContactCards, issueCount)`, capped at 99%
   while unignored issues remain, initial-scan spinner, monospaced summary), post-action **Undo**
-  banner (`§13`), and a 3×2 `SmartTileGrid` for `CleanupCategory` (`Format Numbers` [**Default**],
-  `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`).
-- `.searchable` filters active rows by name, raw or punctuation-stripped digits, label,
-  country/calling code, diagnosis, or badge (`"No Matching Results"` when empty). Tile taps swap
-  sections and floating `safeAreaInset` CTAs in-place (`.selection` haptics). `Format Numbers`
-  formats explicit-`+` numbers to `PhoneNumberFormat.international` (preserving extensions); E.164
-  is internal-only for canonical comparison, and bare numbers route only to `Country Codes` (`§9`).
-- **Rationale:** Symmetric 3×2 tiles separate non-destructive edits from merges/deletions without
-  drill-downs; `International`-only output stays readable, extension-safe, and roaming-dialable.
+  banner (`§13`), and a dynamic `SmartTileGrid` showing only `actionableCategories` (`count > 0`
+  among `Format Numbers` [**Default**], `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`,
+  `Incomplete`; single remaining tile spans full width, and 0-issue tiles hide completely).
+- When the active category reaches 0 items, `selectedCategory` auto-advances to the next actionable
+  tile (clearing stale search text), or hides the grid entirely to display a unified `"All Clean"`
+  state when zero issues remain. `.searchable` filters active rows by name, raw or
+  punctuation-stripped digits, label, country/calling code, diagnosis, or badge (`"No Matching
+  Results"` when empty). Tile taps swap sections and floating `safeAreaInset` CTAs in-place
+  (`.selection` haptics). `Format Numbers` formats explicit-`+` numbers to
+  `PhoneNumberFormat.international` (preserving extensions); E.164 is internal-only for canonical
+  comparison, and bare numbers route only to `Country Codes` (`§9`).
+- **Rationale:** Hiding 0-count tiles eliminates dashboard clutter and auto-guides users through
+  only the categories needing attention; `International`-only output stays readable, extension-safe,
+  and roaming-dialable.
 - **Files:** `DashboardHeaderView.swift`, `CleanupCategory.swift`, `AddressBookHealth.swift`,
   `Contact.swift`, `ContactListViewModel.swift`, `ContactListView.swift`.
 
@@ -140,10 +145,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 
 ### 9. Global Country Code Detection, Heuristics & Inline Review
 
-- `Country Codes` pairs **Default Country** (`CountryCodePreferences`) and **Active Countries**
+- `Country Codes` (and the top-trailing `ellipsis.rectangle` menu when the tile is hidden at 0
+  items) pairs **Default Country** (`CountryCodePreferences`) and **Active Countries**
   (auto-detected + pinned `CountryCatalog` regions across ~240 ISO territories; swipe-unpin; search
-  by name, ISO, or `+callingCode` including bare `+`) above resolved rows or "All Country Codes
-  Present".
+  by name, ISO, or `+callingCode` including bare `+`) above resolved rows.
 - Using `§3` parsing, `CountryCodeResolver` evaluates the candidate pool (default + address-book
   `+CC`/postal + pinned + contact hints), `00` / `011` IDD prefixes, and embedded calling codes,
   rejecting area-code-less local numbers before foreign matching, enforcing territory ownership,
