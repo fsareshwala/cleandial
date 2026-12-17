@@ -1568,6 +1568,7 @@ struct SupportingTypesTests {
         .duplicates,
         .invalidContacts,
         .cardPolish,
+        .incompleteCards,
       ]
     )
     #expect(CleanupCategory.formatNumbers.title == "Format Numbers")
@@ -1575,6 +1576,7 @@ struct SupportingTypesTests {
     #expect(CleanupCategory.duplicates.title == "Duplicates")
     #expect(CleanupCategory.invalidContacts.title == "Invalid")
     #expect(CleanupCategory.cardPolish.title == "Card Polish")
+    #expect(CleanupCategory.incompleteCards.title == "Incomplete")
   }
 }
 

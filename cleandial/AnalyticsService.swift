@@ -12,6 +12,7 @@ enum AnalyticsEvent: Equatable, Sendable {
   case viewInvalidContactDetail
   case repairInvalidContact(kind: String)
   case polishCards(count: Int)
+  case removeIncompleteCards(count: Int)
   case ignoreSuggestion(category: String)
   case undoCleanup
   case exportVCardBackup
@@ -45,6 +46,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       "repair_invalid_contact"
     case .polishCards:
       "polish_cards"
+    case .removeIncompleteCards:
+      "remove_incomplete_cards"
     case .ignoreSuggestion:
       "ignore_suggestion"
     case .undoCleanup:
@@ -87,6 +90,8 @@ enum AnalyticsEvent: Equatable, Sendable {
     case .repairInvalidContact(let kind):
       ["repair_kind": kind]
     case .polishCards(let count):
+      ["count": count]
+    case .removeIncompleteCards(let count):
       ["count": count]
     case .ignoreSuggestion(let category):
       ["category": category]

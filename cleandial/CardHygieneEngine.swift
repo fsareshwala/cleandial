@@ -50,6 +50,46 @@ struct CardPolishItem: Identifiable, @unchecked Sendable {
   }
 }
 
+// MARK: - Incomplete & Ghost Card Models
+
+enum IncompleteCardKind: String, Equatable, Sendable {
+  case blankGhost
+  case namelessContact
+  case unreachableNameOnly
+
+  var badgeTitle: String {
+    switch self {
+    case .blankGhost:
+      "Empty Ghost Card"
+    case .namelessContact:
+      "Missing Name"
+    case .unreachableNameOnly:
+      "No Phone or Email"
+    }
+  }
+
+  var isReadyToRemoveByDefault: Bool {
+    switch self {
+    case .blankGhost:
+      return true
+    case .namelessContact, .unreachableNameOnly:
+      return false
+    }
+  }
+}
+
+struct IncompleteCardItem: Identifiable, @unchecked Sendable {
+  let id: String
+  let contact: CNContact
+  let kind: IncompleteCardKind
+  let displayTitle: String
+  let detailSummary: String
+  let initials: String
+  let avatarColorIndex: Int
+  let stateSignature: String
+  var isChecked: Bool
+}
+
 // MARK: - Card Polish Engine
 
 enum CardPolishEngine {
@@ -987,5 +1027,264 @@ enum CardPolishEngine {
     }
 
     return "Unknown name"
+  }
+}
+
+// MARK: - Incomplete & Ghost Cards Engine
+
+enum IncompleteCardsEngine {
+  static func detectItems(from contacts: [CNContact]) -> [IncompleteCardItem] {
+    var items: [IncompleteCardItem] = []
+
+    for contact in contacts {
+      if let item = classifyContact(contact) {
+        items.append(item)
+      }
+    }
+
+    items.sort { lhs, rhs in
+      if lhs.kind != rhs.kind {
+        return sortOrder(for: lhs.kind) < sortOrder(for: rhs.kind)
+      }
+
+      let cmp = lhs.displayTitle.localizedCaseInsensitiveCompare(rhs.displayTitle)
+      if cmp != .orderedSame {
+        return cmp == .orderedAscending
+      }
+
+      return lhs.id < rhs.id
+    }
+
+    return items
+  }
+
+  private static func sortOrder(for kind: IncompleteCardKind) -> Int {
+    switch kind {
+    case .blankGhost:
+      0
+    case .namelessContact:
+      1
+    case .unreachableNameOnly:
+      2
+    }
+  }
+
+  private static func classifyContact(_ contact: CNContact) -> IncompleteCardItem? {
+    let hasPersonName = hasAnyPersonName(contact)
+    let hasOrganization = hasAnyOrganizationInfo(contact)
+    let nonEmptyPhones = extractNonEmptyPhones(contact)
+    let nonEmptyEmails = extractNonEmptyEmails(contact)
+    let hasPostal = hasAnyNonEmptyPostalAddress(contact)
+    let hasOnlineProfile = hasAnyURLSocialOrIM(contact)
+    let hasPersonalMetadata = hasAnyBirthdayDateRelationOrPhoto(contact)
+
+    let hasAnyIdentity = hasPersonName || hasOrganization
+    let hasAnyReachability =
+      !nonEmptyPhones.isEmpty || !nonEmptyEmails.isEmpty || hasPostal || hasOnlineProfile
+
+    // 1. Completely blank ghost card (zero name, zero contact points, zero metadata).
+    if !hasAnyIdentity && !hasAnyReachability && !hasPersonalMetadata {
+      return IncompleteCardItem(
+        id: contact.identifier,
+        contact: contact,
+        kind: .blankGhost,
+        displayTitle: "Empty Contact Card",
+        detailSummary: "No name, phone, email, or details",
+        initials: "?",
+        avatarColorIndex: 0,
+        stateSignature: "ghost",
+        isChecked: true
+      )
+    }
+
+    // 2. Nameless card (has phone/email/address, zero person or company name).
+    if !hasAnyIdentity && hasAnyReachability {
+      let primaryPoint = nonEmptyPhones.first ?? nonEmptyEmails.first ?? "Unnamed Contact"
+      var extraCount = (nonEmptyPhones.count + nonEmptyEmails.count) - 1
+      if extraCount < 0 {
+        extraCount = 0
+      }
+
+      let summary: String
+      if extraCount > 0 {
+        summary = "No name • +\(extraCount) more field(s)"
+      } else {
+        summary = "Tap Edit to add a name, or select to remove"
+      }
+
+      return IncompleteCardItem(
+        id: contact.identifier,
+        contact: contact,
+        kind: .namelessContact,
+        displayTitle: primaryPoint,
+        detailSummary: summary,
+        initials: "#",
+        avatarColorIndex: Contact.makeAvatarColorIndex(for: primaryPoint),
+        stateSignature: "nameless|\(primaryPoint)",
+        isChecked: false
+      )
+    }
+
+    // 3. Name-only unreachable placeholder (has name/org, zero phones/emails/addresses/URLs/IM/social,
+    // and no birthday/anniversary/family relation metadata that users intentionally keep for Calendar).
+    if hasAnyIdentity && !hasAnyReachability && !hasPersonalMetadata {
+      let title = CardPolishEngine.displayTitle(for: contact)
+      return IncompleteCardItem(
+        id: contact.identifier,
+        contact: contact,
+        kind: .unreachableNameOnly,
+        displayTitle: title,
+        detailSummary: "Name only — no phone, email, or address",
+        initials: Contact.makeInitials(from: title),
+        avatarColorIndex: Contact.makeAvatarColorIndex(for: title),
+        stateSignature: "unreachable|\(title)",
+        isChecked: false
+      )
+    }
+
+    return nil
+  }
+
+  private static func hasAnyPersonName(_ contact: CNContact) -> Bool {
+    let keysAndExtractors: [(String, (CNContact) -> String)] = [
+      (CNContactGivenNameKey, { $0.givenName }),
+      (CNContactMiddleNameKey, { $0.middleName }),
+      (CNContactFamilyNameKey, { $0.familyName }),
+      (CNContactNicknameKey, { $0.nickname }),
+      (CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
+    ]
+
+    for (key, extractor) in keysAndExtractors {
+      if contact.isKeyAvailable(key) {
+        if !extractor(contact).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
+  private static func hasAnyOrganizationInfo(_ contact: CNContact) -> Bool {
+    let keysAndExtractors: [(String, (CNContact) -> String)] = [
+      (CNContactOrganizationNameKey, { $0.organizationName }),
+      (CNContactDepartmentNameKey, { $0.departmentName }),
+      (CNContactJobTitleKey, { $0.jobTitle }),
+    ]
+
+    for (key, extractor) in keysAndExtractors {
+      if contact.isKeyAvailable(key) {
+        if !extractor(contact).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
+  private static func extractNonEmptyPhones(_ contact: CNContact) -> [String] {
+    guard contact.isKeyAvailable(CNContactPhoneNumbersKey) else {
+      return []
+    }
+
+    return contact.phoneNumbers.compactMap { entry in
+      let trimmed = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        return nil
+      }
+
+      return trimmed
+    }
+  }
+
+  private static func extractNonEmptyEmails(_ contact: CNContact) -> [String] {
+    guard contact.isKeyAvailable(CNContactEmailAddressesKey) else {
+      return []
+    }
+
+    return contact.emailAddresses.compactMap { entry in
+      let trimmed = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        return nil
+      }
+
+      return trimmed
+    }
+  }
+
+  private static func hasAnyNonEmptyPostalAddress(_ contact: CNContact) -> Bool {
+    guard contact.isKeyAvailable(CNContactPostalAddressesKey) else {
+      return false
+    }
+
+    for entry in contact.postalAddresses {
+      let addr = entry.value
+      let fields = [
+        addr.street, addr.subLocality, addr.city, addr.subAdministrativeArea,
+        addr.state, addr.postalCode, addr.country, addr.isoCountryCode,
+      ]
+      for field in fields {
+        if !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
+  private static func hasAnyURLSocialOrIM(_ contact: CNContact) -> Bool {
+    if contact.isKeyAvailable(CNContactUrlAddressesKey) {
+      for entry in contact.urlAddresses {
+        if !String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          return true
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactSocialProfilesKey) && !contact.socialProfiles.isEmpty {
+      return true
+    }
+
+    if contact.isKeyAvailable(CNContactInstantMessageAddressesKey)
+      && !contact.instantMessageAddresses.isEmpty
+    {
+      return true
+    }
+
+    return false
+  }
+
+  private static func hasAnyBirthdayDateRelationOrPhoto(_ contact: CNContact) -> Bool {
+    if contact.isKeyAvailable(CNContactBirthdayKey) && contact.birthday != nil {
+      return true
+    }
+
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey)
+      && contact.nonGregorianBirthday != nil
+    {
+      return true
+    }
+
+    if contact.isKeyAvailable(CNContactDatesKey) && !contact.dates.isEmpty {
+      return true
+    }
+
+    if contact.isKeyAvailable(CNContactRelationsKey) && !contact.contactRelations.isEmpty {
+      return true
+    }
+
+    if contact.isKeyAvailable(CNContactImageDataAvailableKey) && contact.imageDataAvailable {
+      return true
+    }
+
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey)
+      && contact.thumbnailImageData != nil
+    {
+      return true
+    }
+
+    return false
   }
 }

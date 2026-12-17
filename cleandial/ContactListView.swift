@@ -28,22 +28,28 @@ private struct DuplicatePreviewTarget: Identifiable, Equatable {
   let id: String
 }
 
+private enum OverlayActivityKind {
+  case primaryCategoryAction
+  case repairingInvalid
+  case undoing
+  case preparingBackup
+}
+
 struct ContactListView: View {
   @State private var viewModel = ContactListViewModel()
   @State private var activeSheet: Sheet?
-  @State private var isFormattingInProgress: Bool = false
-  @State private var selectedInvalidContact: HydratedDetailContact?
+  @State private var isOperationInProgress: Bool = false
+  @State private var overlayActivity: OverlayActivityKind = .primaryCategoryAction
+  @State private var selectedDetailContact: HydratedDetailContact?
   @State private var countryPickerTarget: CountryPickerTarget?
   @State private var duplicatePreviewTarget: DuplicatePreviewTarget?
   @State private var pendingSingleMergeGroupID: String?
   @State private var showingMergeConfirmation: Bool = false
+  @State private var showingIncompleteRemovalConfirmation: Bool = false
   @State private var showingIgnoredItemsSheet: Bool = false
   @State private var showingUndoHistorySheet: Bool = false
   @State private var backupDocumentToExport: VCardBackupDocument?
   @State private var showingBackupExporter: Bool = false
-  @State private var isPreparingBackup: Bool = false
-  @State private var isUndoingInProgress: Bool = false
-  @State private var isRepairingInvalid: Bool = false
 
   @Environment(\.scenePhase) private var scenePhase
 
@@ -84,7 +90,7 @@ struct ContactListView: View {
         }
       }
       .sheet(
-        item: $selectedInvalidContact,
+        item: $selectedDetailContact,
         onDismiss: {
           Task {
             await viewModel.reloadContactsAfterChange()
@@ -135,7 +141,7 @@ struct ContactListView: View {
       .sheet(isPresented: $showingUndoHistorySheet) {
         UndoHistorySheet(
           entries: viewModel.undoStack,
-          isBusy: isFormattingInProgress,
+          isBusy: isOperationInProgress,
           onUndoMostRecent: {
             executeUndoLastAction()
           }
@@ -153,7 +159,7 @@ struct ContactListView: View {
         }
       }
       .alert(
-        "Couldn't Save All Changes",
+        "Notice",
         isPresented: operationErrorBinding
       ) {
         Button("OK", role: .cancel) {
@@ -175,13 +181,29 @@ struct ContactListView: View {
         }
       } message: {
         Text(
-          "All unique phone numbers, emails, addresses, photos, and accessible details will be combined onto the primary contact per group, and redundant cards will be deleted. Notes on each primary card are preserved."
+          "Selected phone numbers, emails, addresses, photos, and accessible details will be combined onto the primary contact per group, and redundant cards will be deleted. Notes on each primary card are preserved."
         )
       }
-      .disabled(isFormattingInProgress)
+      .confirmationDialog(
+        incompleteRemovalConfirmationTitle,
+        isPresented: $showingIncompleteRemovalConfirmation,
+        titleVisibility: .visible
+      ) {
+        Button("Remove Contacts", role: .destructive) {
+          executeBatchIncompleteRemoval()
+        }
+
+        Button("Cancel", role: .cancel) {
+        }
+      } message: {
+        Text(
+          "Selected contact cards will be removed from your Contacts database. You can undo this during the current app session. Note that iOS restricts reading contact notes, so verify before removing cards you use solely for notes."
+        )
+      }
+      .disabled(isOperationInProgress)
       .overlay {
-        if isFormattingInProgress {
-          formattingOverlay
+        if isOperationInProgress {
+          operationOverlay
         }
       }
       .safeAreaInset(edge: .bottom) {
@@ -197,79 +219,13 @@ struct ContactListView: View {
             }) {
               Label("Undo", systemImage: "arrow.uturn.backward")
             }
-            .disabled(isFormattingInProgress)
+            .disabled(isOperationInProgress)
             .accessibilityLabel("Undo last cleanup")
           }
         }
 
         ToolbarItemGroup(placement: .topBarTrailing) {
-          Menu {
-            Button {
-              startVCardBackupExport()
-            } label: {
-              Label("Export Contacts Backup (.vcf)", systemImage: "square.and.arrow.up")
-            }
-            .disabled(
-              viewModel.addressBookHealth.totalContactCards == 0
-                && viewModel.validContacts.isEmpty
-            )
-
-            Button {
-              showingUndoHistorySheet = true
-            } label: {
-              Label(
-                "Session Undo (\(viewModel.undoStack.count))",
-                systemImage: "clock.arrow.circlepath"
-              )
-            }
-
-            Button {
-              showingIgnoredItemsSheet = true
-            } label: {
-              Label(
-                "Ignored Suggestions (\(viewModel.totalStoredIgnoredCount))",
-                systemImage: "eye.slash"
-              )
-            }
-
-            if !viewModel.availableContainers.isEmpty {
-              Menu {
-                Button {
-                  viewModel.setSelectedContainerID(nil)
-                } label: {
-                  if viewModel.selectedContainerID == nil {
-                    Label("All Accounts", systemImage: "checkmark")
-                  } else {
-                    Text("All Accounts")
-                  }
-                }
-
-                ForEach(viewModel.availableContainers) { container in
-                  Button {
-                    viewModel.setSelectedContainerID(container.id)
-                  } label: {
-                    if viewModel.selectedContainerID == container.id {
-                      Label(
-                        "\(container.displayName) (\(container.contactCount))",
-                        systemImage: "checkmark"
-                      )
-                    } else {
-                      Label(
-                        "\(container.displayName) (\(container.contactCount))",
-                        systemImage: container.systemImage
-                      )
-                    }
-                  }
-                }
-              } label: {
-                Label("Filter by Account", systemImage: "person.crop.rectangle.stack")
-              }
-            }
-          } label: {
-            Image(systemName: "ellipsis.circle")
-          }
-          .disabled(isFormattingInProgress)
-          .accessibilityLabel("Cleanup tools")
+          toolsMenuButton
 
           Button(action: {
             activeSheet = .about
@@ -277,11 +233,78 @@ struct ContactListView: View {
           }) {
             Image(systemName: "info.circle")
           }
-          .disabled(isFormattingInProgress)
+          .disabled(isOperationInProgress)
           .accessibilityLabel("About Clean Dial")
         }
       }
     }
+  }
+
+  private var toolsMenuButton: some View {
+    Menu {
+      Button {
+        startVCardBackupExport()
+      } label: {
+        Label("Export Contacts Backup (.vcf)", systemImage: "square.and.arrow.up")
+      }
+      .disabled(viewModel.addressBookHealth.totalContactCards == 0 && viewModel.validContacts.isEmpty)
+
+      Button {
+        showingUndoHistorySheet = true
+      } label: {
+        Label(
+          "Session Undo (\(viewModel.undoStack.count))",
+          systemImage: "clock.arrow.circlepath"
+        )
+      }
+
+      Button {
+        showingIgnoredItemsSheet = true
+      } label: {
+        Label(
+          "Ignored Suggestions (\(viewModel.totalStoredIgnoredCount))",
+          systemImage: "eye.slash"
+        )
+      }
+
+      if !viewModel.availableContainers.isEmpty {
+        Menu {
+          Button {
+            viewModel.setSelectedContainerID(nil)
+          } label: {
+            if viewModel.selectedContainerID == nil {
+              Label("All Accounts", systemImage: "checkmark")
+            } else {
+              Text("All Accounts")
+            }
+          }
+
+          ForEach(viewModel.availableContainers) { container in
+            Button {
+              viewModel.setSelectedContainerID(container.id)
+            } label: {
+              if viewModel.selectedContainerID == container.id {
+                Label(
+                  "\(container.displayName) (\(container.contactCount))",
+                  systemImage: "checkmark"
+                )
+              } else {
+                Label(
+                  "\(container.displayName) (\(container.contactCount))",
+                  systemImage: container.systemImage
+                )
+              }
+            }
+          }
+        } label: {
+          Label("Filter by Account", systemImage: "person.crop.rectangle.stack")
+        }
+      }
+    } label: {
+      Image(systemName: "ellipsis.circle")
+    }
+    .disabled(isOperationInProgress)
+    .accessibilityLabel("Cleanup tools and backup")
   }
 
   // MARK: - Dashboard Header Section
@@ -410,16 +433,18 @@ struct ContactListView: View {
       invalidContactsSection
     case .cardPolish:
       cardPolishSections
+    case .incompleteCards:
+      incompleteCardsSections
     }
   }
 
   @ViewBuilder
   private var formatNumbersSections: some View {
-    let pendingContacts = viewModel.contactsNeedingFormatting
+    let allPending = viewModel.contactsNeedingFormatting
     let visiblePending = viewModel.filteredContactsNeedingFormatting
 
     Section {
-      if pendingContacts.isEmpty {
+      if allPending.isEmpty {
         if isInitialScanInProgress {
           ScanningContactsRowView()
         } else {
@@ -465,7 +490,7 @@ struct ContactListView: View {
 
         Spacer()
 
-        if !pendingContacts.isEmpty {
+        if !allPending.isEmpty {
           Button(selectAllFormatButtonTitle) {
             let nextCheckedState: Bool
             if viewModel.allPendingContactsSelected {
@@ -526,86 +551,87 @@ struct ContactListView: View {
           noSearchResultsRow
         }
         .id("country-codes-no-search")
-      } else if !reviewItems.isEmpty {
-        Section {
-          ForEach(reviewItems) { item in
-            NeedsReviewCountryCodeRowView(
-              item: item,
-              onSelectCountry: { regionCode in
-                viewModel.selectCountryCode(regionCode, for: item.id)
-              },
-              onTapMoreCountries: {
-                openOverridePicker(for: item)
+      } else {
+        if !reviewItems.isEmpty {
+          Section {
+            ForEach(reviewItems) { item in
+              NeedsReviewCountryCodeRowView(
+                item: item,
+                onSelectCountry: { regionCode in
+                  viewModel.selectCountryCode(regionCode, for: item.id)
+                },
+                onTapMoreCountries: {
+                  openOverridePicker(for: item)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreCountryCodeItem(item)
+                } label: {
+                  Label("Keep As-Is", systemImage: "eye.slash")
+                }
+                .tint(.gray)
               }
-            )
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-              Button {
-                viewModel.ignoreCountryCodeItem(item)
-              } label: {
-                Label("Keep As-Is", systemImage: "eye.slash")
-              }
-              .tint(.gray)
+            }
+          } header: {
+            HStack {
+              Text("Needs Review (\(reviewItems.count))")
+                .monospacedDigit()
+              Spacer()
+              Text("Tap a country to select")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textCase(nil)
             }
           }
-        } header: {
-          HStack {
-            Text("Needs Review (\(reviewItems.count))")
-              .monospacedDigit()
-            Spacer()
-            Text("Tap a country to select")
-              .font(.caption)
-              .foregroundStyle(.secondary)
+          .id("country-codes-review")
+        }
+
+        if !readyItems.isEmpty {
+          Section {
+            ForEach(readyItems) { item in
+              ReadyCountryCodeRowView(
+                item: item,
+                onToggleCheck: {
+                  viewModel.toggleCountryCodeSelection(for: item.id)
+                },
+                onTapOverrideCountry: {
+                  openOverridePicker(for: item)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreCountryCodeItem(item)
+                } label: {
+                  Label("Keep As-Is", systemImage: "eye.slash")
+                }
+                .tint(.gray)
+              }
+            }
+          } header: {
+            HStack {
+              Text("Ready to Add (\(readyItems.count))")
+                .monospacedDigit()
+
+              Spacer()
+
+              Button(selectAllReadyCountryCodesTitle) {
+                let nextState: Bool
+                if viewModel.allReadyCountryCodeItemsSelected {
+                  nextState = false
+                } else {
+                  nextState = true
+                }
+
+                viewModel.setAllReadyCountryCodesChecked(nextState)
+              }
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(.teal)
               .textCase(nil)
-          }
-        }
-        .id("country-codes-review")
-      }
-
-      let readyItemsFiltered = viewModel.filteredReadyCountryCodeItems
-      if !readyItemsFiltered.isEmpty {
-        Section {
-          ForEach(readyItemsFiltered) { item in
-            ReadyCountryCodeRowView(
-              item: item,
-              onToggleCheck: {
-                viewModel.toggleCountryCodeSelection(for: item.id)
-              },
-              onTapOverrideCountry: {
-                openOverridePicker(for: item)
-              }
-            )
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-              Button {
-                viewModel.ignoreCountryCodeItem(item)
-              } label: {
-                Label("Keep As-Is", systemImage: "eye.slash")
-              }
-              .tint(.gray)
             }
           }
-        } header: {
-          HStack {
-            Text("Ready to Add (\(readyItemsFiltered.count))")
-              .monospacedDigit()
-
-            Spacer()
-
-            Button(selectAllReadyCountryCodesTitle) {
-              let nextState: Bool
-              if viewModel.allReadyCountryCodeItemsSelected {
-                nextState = false
-              } else {
-                nextState = true
-              }
-
-              viewModel.setAllReadyCountryCodesChecked(nextState)
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.teal)
-            .textCase(nil)
-          }
+          .id("country-codes-ready")
         }
-        .id("country-codes-ready")
       }
     }
   }
@@ -630,97 +656,98 @@ struct ContactListView: View {
       .id("duplicates-empty")
     } else {
       let readyGroups = viewModel.filteredReadyDuplicateGroups
-      let reviewGroupsCheck = viewModel.filteredNeedsReviewDuplicateGroups
+      let reviewGroups = viewModel.filteredNeedsReviewDuplicateGroups
 
-      if readyGroups.isEmpty && reviewGroupsCheck.isEmpty {
+      if readyGroups.isEmpty && reviewGroups.isEmpty {
         Section {
           noSearchResultsRow
         } header: {
           Text(CleanupCategory.duplicates.sectionTitle)
         }
         .id("duplicates-no-search")
-      } else if !readyGroups.isEmpty {
-        Section {
-          ForEach(readyGroups) { group in
-            DuplicateGroupRowView(
-              group: group,
-              onToggleCheck: {
-                viewModel.toggleDuplicateGroupSelection(for: group.id)
-              },
-              onTapPreview: {
-                FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
-                duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
+      } else {
+        if !readyGroups.isEmpty {
+          Section {
+            ForEach(readyGroups) { group in
+              DuplicateGroupRowView(
+                group: group,
+                onToggleCheck: {
+                  viewModel.toggleDuplicateGroupSelection(for: group.id)
+                },
+                onTapPreview: {
+                  FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
+                  duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreDuplicateGroup(group)
+                } label: {
+                  Label("Keep Separate", systemImage: "eye.slash")
+                }
+                .tint(.gray)
               }
-            )
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-              Button {
-                viewModel.ignoreDuplicateGroup(group)
-              } label: {
-                Label("Keep Separate", systemImage: "eye.slash")
-              }
-              .tint(.gray)
             }
-          }
-        } header: {
-          HStack {
-            Text("Ready to Merge (\(readyGroups.count))")
-              .monospacedDigit()
+          } header: {
+            HStack {
+              Text("Ready to Merge (\(readyGroups.count))")
+                .monospacedDigit()
 
-            Spacer()
+              Spacer()
 
-            Button(selectAllReadyDuplicatesTitle) {
-              let nextState: Bool
-              if viewModel.allReadyDuplicateGroupsSelected {
-                nextState = false
-              } else {
-                nextState = true
+              Button(selectAllReadyDuplicatesTitle) {
+                let nextState: Bool
+                if viewModel.allReadyDuplicateGroupsSelected {
+                  nextState = false
+                } else {
+                  nextState = true
+                }
+
+                viewModel.setAllReadyDuplicateGroupsChecked(nextState)
               }
-
-              viewModel.setAllReadyDuplicateGroupsChecked(nextState)
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.purple)
-            .textCase(nil)
-          }
-        }
-        .id("duplicates-ready")
-      }
-
-      let reviewGroups = viewModel.filteredNeedsReviewDuplicateGroups
-      if !reviewGroups.isEmpty {
-        Section {
-          ForEach(reviewGroups) { group in
-            DuplicateGroupRowView(
-              group: group,
-              onToggleCheck: {
-                viewModel.toggleDuplicateGroupSelection(for: group.id)
-              },
-              onTapPreview: {
-                FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
-                duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
-              }
-            )
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-              Button {
-                viewModel.ignoreDuplicateGroup(group)
-              } label: {
-                Label("Keep Separate", systemImage: "eye.slash")
-              }
-              .tint(.gray)
-            }
-          }
-        } header: {
-          HStack {
-            Text("Needs Review (\(reviewGroups.count))")
-              .monospacedDigit()
-            Spacer()
-            Text("Verify same person")
-              .font(.caption)
-              .foregroundStyle(.secondary)
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(.purple)
               .textCase(nil)
+            }
           }
+          .id("duplicates-ready")
         }
-        .id("duplicates-review")
+
+        if !reviewGroups.isEmpty {
+          Section {
+            ForEach(reviewGroups) { group in
+              DuplicateGroupRowView(
+                group: group,
+                onToggleCheck: {
+                  viewModel.toggleDuplicateGroupSelection(for: group.id)
+                },
+                onTapPreview: {
+                  FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
+                  duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreDuplicateGroup(group)
+                } label: {
+                  Label("Keep Separate", systemImage: "eye.slash")
+                }
+                .tint(.gray)
+              }
+            }
+          } header: {
+            HStack {
+              Text("Needs Review (\(reviewGroups.count))")
+                .monospacedDigit()
+              Spacer()
+              Text("Verify same person")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+            }
+          }
+          .id("duplicates-review")
+        }
       }
     }
   }
@@ -755,7 +782,7 @@ struct ContactListView: View {
             },
             onEditDetail: {
               if let hydrated = viewModel.prepareContactForDetailView(item.contact) {
-                selectedInvalidContact = HydratedDetailContact(
+                selectedDetailContact = HydratedDetailContact(
                   id: item.id,
                   contact: hydrated
                 )
@@ -889,6 +916,120 @@ struct ContactListView: View {
     }
   }
 
+  @ViewBuilder
+  private var incompleteCardsSections: some View {
+    if viewModel.incompleteCardItems.isEmpty {
+      Section {
+        if isInitialScanInProgress {
+          ScanningContactsRowView()
+        } else {
+          EmptyStateRowView(
+            title: "No Incomplete Cards",
+            description: "Every contact card has both a name and reachable contact details.",
+            systemImage: "checkmark.circle.fill",
+            iconColor: .green
+          )
+        }
+      } header: {
+        Text(CleanupCategory.incompleteCards.sectionTitle)
+      }
+      .id("incomplete-cards-empty")
+    } else {
+      let readyGhostItems = viewModel.filteredReadyIncompleteCardItems
+      let reviewItems = viewModel.filteredNeedsReviewIncompleteCardItems
+
+      if readyGhostItems.isEmpty && reviewItems.isEmpty {
+        Section {
+          noSearchResultsRow
+        } header: {
+          Text(CleanupCategory.incompleteCards.sectionTitle)
+        }
+        .id("incomplete-cards-no-search")
+      } else {
+        if !readyGhostItems.isEmpty {
+          Section {
+            ForEach(readyGhostItems) { item in
+              IncompleteCardRowView(
+                item: item,
+                onToggle: {
+                  viewModel.toggleIncompleteCardSelection(for: item.id)
+                },
+                onEditDetail: {
+                  openDetailView(for: item.contact, id: item.id)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreIncompleteCardItem(item)
+                } label: {
+                  Label("Keep Card", systemImage: "eye.slash")
+                }
+                .tint(.gray)
+              }
+            }
+          } header: {
+            HStack {
+              Text("Empty Ghost Cards (\(readyGhostItems.count))")
+                .monospacedDigit()
+
+              Spacer()
+
+              Button(selectAllReadyIncompleteTitle) {
+                let nextState: Bool
+                if viewModel.allReadyIncompleteCardsSelected {
+                  nextState = false
+                } else {
+                  nextState = true
+                }
+
+                viewModel.setAllReadyIncompleteCardsChecked(nextState)
+              }
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(.pink)
+              .textCase(nil)
+            }
+          }
+          .id("incomplete-cards-ready")
+        }
+
+        if !reviewItems.isEmpty {
+          Section {
+            ForEach(reviewItems) { item in
+              IncompleteCardRowView(
+                item: item,
+                onToggle: {
+                  viewModel.toggleIncompleteCardSelection(for: item.id)
+                },
+                onEditDetail: {
+                  openDetailView(for: item.contact, id: item.id)
+                }
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                  viewModel.ignoreIncompleteCardItem(item)
+                } label: {
+                  Label("Keep Card", systemImage: "eye.slash")
+                }
+                .tint(.gray)
+              }
+            }
+          } header: {
+            HStack {
+              Text("Needs Review (\(reviewItems.count))")
+                .monospacedDigit()
+              Spacer()
+              Text("Edit to complete, or select to remove")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+            }
+          }
+          .id("incomplete-cards-review")
+        }
+      }
+    }
+  }
+
   private var noSearchResultsRow: some View {
     EmptyStateRowView(
       title: "No Matching Results",
@@ -902,10 +1043,19 @@ struct ContactListView: View {
   private var invalidContactsFooterText: String {
     if viewModel.invalidContacts.isEmpty {
       return
-        "Invalid contacts are those with phone numbers that Clean Dial cannot parse and will not format."
+        "Invalid contacts are those with phone numbers that Clean Dial cannot parse automatically."
     } else {
       return
-        "Invalid contacts are those with phone numbers that Clean Dial cannot parse and will not format. Tap a contact to update it with a valid phone number."
+        "Use one-tap fixes for multi-number fields, vanity numbers, misplaced emails, or carrier short codes, or tap Edit to open the contact card."
+    }
+  }
+
+  private func openDetailView(for deviceContact: CNContact, id: String) {
+    if let hydrated = viewModel.prepareCNContactForDetailView(deviceContact) {
+      selectedDetailContact = HydratedDetailContact(
+        id: id,
+        contact: hydrated
+      )
     }
   }
 
@@ -977,6 +1127,8 @@ struct ContactListView: View {
       return false
     case .cardPolish:
       return viewModel.anyCardPolishItems()
+    case .incompleteCards:
+      return viewModel.anyIncompleteCardItems()
     }
   }
 
@@ -1012,12 +1164,29 @@ struct ContactListView: View {
     }
   }
 
+  private var selectAllReadyIncompleteTitle: String {
+    if viewModel.allReadyIncompleteCardsSelected {
+      return "Deselect All"
+    } else {
+      return "Select All"
+    }
+  }
+
   private var mergeConfirmationTitle: String {
     let count = viewModel.selectedDuplicateGroupCount
     if count == 1 {
       return "Merge 1 Duplicate Group?"
     } else {
       return "Merge \(count) Duplicate Groups?"
+    }
+  }
+
+  private var incompleteRemovalConfirmationTitle: String {
+    let count = viewModel.selectedIncompleteCardCount
+    if count == 1 {
+      return "Remove 1 Incomplete Contact?"
+    } else {
+      return "Remove \(count) Incomplete Contacts?"
     }
   }
 
@@ -1061,6 +1230,15 @@ struct ContactListView: View {
       } else {
         return "Polish \(count) Contacts"
       }
+    case .incompleteCards:
+      let count = viewModel.selectedIncompleteCardCount
+      if count == 0 {
+        return "Select Cards to Remove"
+      } else if count == 1 {
+        return "Remove 1 Contact"
+      } else {
+        return "Remove \(count) Contacts"
+      }
     }
   }
 
@@ -1076,6 +1254,8 @@ struct ContactListView: View {
       return "checkmark.circle"
     case .cardPolish:
       return "sparkles"
+    case .incompleteCards:
+      return "trash"
     }
   }
 
@@ -1091,6 +1271,8 @@ struct ContactListView: View {
       return 0
     case .cardPolish:
       return viewModel.selectedCardPolishCount
+    case .incompleteCards:
+      return viewModel.selectedIncompleteCardCount
     }
   }
 
@@ -1113,7 +1295,7 @@ struct ContactListView: View {
       .frame(maxWidth: .infinity, minHeight: 28)
     }
     .tint(bottomActionTint)
-    .disabled(selectedCount == 0 || isFormattingInProgress)
+    .disabled(selectedCount == 0 || isOperationInProgress)
 
     Group {
       if #available(iOS 26.0, *) {
@@ -1141,32 +1323,31 @@ struct ContactListView: View {
     }
   }
 
-  // MARK: - Formatting Overlay & Actions
+  // MARK: - Operation Overlay & Actions
 
   private var overlayProgressText: String {
-    if isUndoingInProgress {
+    switch overlayActivity {
+    case .undoing:
       return "Undoing..."
-    }
-
-    if isPreparingBackup {
+    case .preparingBackup:
       return "Preparing Backup..."
-    }
-
-    if isRepairingInvalid {
+    case .repairingInvalid:
       return "Repairing Contact..."
-    }
-
-    switch viewModel.selectedCategory {
-    case .formatNumbers:
-      return "Formatting..."
-    case .countryCodes:
-      return "Adding Country Codes..."
-    case .duplicates:
-      return "Merging Contacts..."
-    case .invalidContacts:
-      return "Updating..."
-    case .cardPolish:
-      return "Polishing Contacts..."
+    case .primaryCategoryAction:
+      switch viewModel.selectedCategory {
+      case .formatNumbers:
+        return "Formatting..."
+      case .countryCodes:
+        return "Adding Country Codes..."
+      case .duplicates:
+        return "Merging Contacts..."
+      case .invalidContacts:
+        return "Updating..."
+      case .cardPolish:
+        return "Polishing Contacts..."
+      case .incompleteCards:
+        return "Removing Contacts..."
+      }
     }
   }
 
@@ -1195,7 +1376,7 @@ struct ContactListView: View {
     )
   }
 
-  private var formattingOverlay: some View {
+  private var operationOverlay: some View {
     ZStack {
       Color.black.opacity(0.18)
         .ignoresSafeArea()
@@ -1213,96 +1394,107 @@ struct ContactListView: View {
   }
 
   private func performPrimaryAction() {
-    guard !isFormattingInProgress else {
+    guard !isOperationInProgress else {
       return
     }
 
+    overlayActivity = .primaryCategoryAction
     switch viewModel.selectedCategory {
     case .formatNumbers:
       FirebaseAnalyticsLogger.shared.log(.formatContacts)
-      isFormattingInProgress = true
+      isOperationInProgress = true
       Task {
         await viewModel.saveContacts()
-        isFormattingInProgress = false
+        isOperationInProgress = false
       }
     case .countryCodes:
-      isFormattingInProgress = true
+      isOperationInProgress = true
       Task {
         await viewModel.saveCountryCodes()
-        isFormattingInProgress = false
+        isOperationInProgress = false
       }
     case .duplicates:
       showingMergeConfirmation = true
     case .invalidContacts:
       break
     case .cardPolish:
-      isFormattingInProgress = true
+      isOperationInProgress = true
       Task {
         await viewModel.saveCardPolish()
-        isFormattingInProgress = false
+        isOperationInProgress = false
       }
+    case .incompleteCards:
+      showingIncompleteRemovalConfirmation = true
     }
   }
 
   private func executeBatchDuplicateMerge() {
-    isFormattingInProgress = true
+    overlayActivity = .primaryCategoryAction
+    isOperationInProgress = true
     Task {
       await viewModel.mergeSelectedDuplicates()
-      isFormattingInProgress = false
+      isOperationInProgress = false
     }
   }
 
   private func mergeSingleGroup(id groupID: String) {
-    isFormattingInProgress = true
+    overlayActivity = .primaryCategoryAction
+    isOperationInProgress = true
     Task {
       await viewModel.mergeSingleDuplicateGroup(id: groupID)
-      isFormattingInProgress = false
+      isOperationInProgress = false
     }
   }
 
-  private func startVCardBackupExport() {
-    guard !isFormattingInProgress else {
-      return
-    }
-
-    isPreparingBackup = true
-    isFormattingInProgress = true
+  private func executeBatchIncompleteRemoval() {
+    overlayActivity = .primaryCategoryAction
+    isOperationInProgress = true
     Task {
-      let document = await viewModel.prepareVCardBackupDocument()
-      isFormattingInProgress = false
-      isPreparingBackup = false
-      if let document {
-        backupDocumentToExport = document
-        showingBackupExporter = true
-      }
-    }
-  }
-
-  private func executeUndoLastAction() {
-    guard !isFormattingInProgress else {
-      return
-    }
-
-    isUndoingInProgress = true
-    isFormattingInProgress = true
-    Task {
-      await viewModel.undoLastAction()
-      isFormattingInProgress = false
-      isUndoingInProgress = false
+      await viewModel.removeSelectedIncompleteCards()
+      isOperationInProgress = false
     }
   }
 
   private func executeInvalidSmartRepair(itemID: String) {
-    guard !isFormattingInProgress else {
+    guard !isOperationInProgress else {
       return
     }
 
-    isRepairingInvalid = true
-    isFormattingInProgress = true
+    overlayActivity = .repairingInvalid
+    isOperationInProgress = true
     Task {
       await viewModel.applyInvalidRepair(for: itemID)
-      isFormattingInProgress = false
-      isRepairingInvalid = false
+      isOperationInProgress = false
+    }
+  }
+
+  private func executeUndoLastAction() {
+    guard !isOperationInProgress else {
+      return
+    }
+
+    overlayActivity = .undoing
+    isOperationInProgress = true
+    Task {
+      await viewModel.undoLastAction()
+      isOperationInProgress = false
+    }
+  }
+
+  private func startVCardBackupExport() {
+    guard !isOperationInProgress else {
+      return
+    }
+
+    overlayActivity = .preparingBackup
+    isOperationInProgress = true
+    Task {
+      let document = await viewModel.prepareVCardBackupDocument()
+      isOperationInProgress = false
+      if let document {
+        backupDocumentToExport = document
+        showingBackupExporter = true
+      }
     }
   }
 }

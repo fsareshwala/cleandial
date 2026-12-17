@@ -4,7 +4,9 @@
 
 **Clean Dial** (`cleandial`) is a privacy-first, open-source iOS Contacts Health Hub (inspired by
 Android's Twitch 2) that formats numbers to `International` standard, infers missing country codes,
-merges duplicates losslessly, and repairs invalid numbers with previews and selective checkboxes.
+merges duplicates losslessly, repairs invalid numbers inline, polishes card fields/labels/casing,
+and cleans ghost/incomplete cards with reversible session undo, `.vcf` backups, previews, and
+selective checkboxes.
 
 ## 2. Project Identifiers, Targets & Dependencies
 
@@ -51,7 +53,7 @@ merges duplicates losslessly, and repairs invalid numbers with previews and sele
   (`ContactStoreService`, pure `ContactStoreService.makeUpdatedContact(from:replacing:with:)` /
   `makeUpdatedContacts(from:)`) and analytics behind typed `AnalyticsEvent` + `AnalyticsLogging`
   (`FirebaseAnalyticsLogger.shared`; no raw `Analytics.logEvent` in views), tested via mocks in
-  `cleandialTests/cleandialTests.swift`.
+  `cleandialTests/cleandialTests.swift` and `cleandialTests/CleanupEnhancementsTests.swift`.
 
 ## 4. Feature Provenance & Living Documentation Rule (MANDATORY)
 

@@ -7,6 +7,31 @@ import Testing
 
 // MARK: - Isolated Test Helpers
 
+private final class EnhancementDefaultsCleanup: @unchecked Sendable {
+  static let shared = EnhancementDefaultsCleanup()
+  private let lock = NSLock()
+  private var suiteNames: [String] = []
+
+  func register(_ name: String) {
+    lock.withLock {
+      suiteNames.append(name)
+    }
+  }
+
+  deinit {
+    for name in suiteNames {
+      UserDefaults.standard.removePersistentDomain(forName: name)
+    }
+  }
+}
+
+private func makeIsolatedDefaults() -> UserDefaults {
+  let suiteName = "cleandial.enhancements.\(UUID().uuidString)"
+  UserDefaults.standard.removePersistentDomain(forName: suiteName)
+  EnhancementDefaultsCleanup.shared.register(suiteName)
+  return UserDefaults(suiteName: suiteName)!
+}
+
 private func makeTestCNContact(
   givenName: String = "",
   middleName: String = "",
@@ -50,31 +75,6 @@ private func makeTestCNContact(
   return mutable.copy() as! CNContact
 }
 
-private final class EnhancementDefaultsCleanup: @unchecked Sendable {
-  static let shared = EnhancementDefaultsCleanup()
-  private let lock = NSLock()
-  private var suiteNames: [String] = []
-
-  func register(_ name: String) {
-    lock.withLock {
-      suiteNames.append(name)
-    }
-  }
-
-  deinit {
-    for name in suiteNames {
-      UserDefaults.standard.removePersistentDomain(forName: name)
-    }
-  }
-}
-
-private func makeIsolatedDefaults() -> UserDefaults {
-  let suiteName = "cleandial.enhancements.\(UUID().uuidString)"
-  UserDefaults.standard.removePersistentDomain(forName: suiteName)
-  EnhancementDefaultsCleanup.shared.register(suiteName)
-  return UserDefaults(suiteName: suiteName)!
-}
-
 private func makePhoneContacts(from cnContact: CNContact) -> [Contact] {
   return cnContact.phoneNumbers.map { labeled in
     Contact(deviceContact: cnContact, devicePhoneNumber: labeled)
@@ -86,7 +86,10 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var containers: [ContactAccountContainer] = []
   var allRecords: [StreamedContactRecord] = []
   var recordsByContainer: [String: [StreamedContactRecord]] = [:]
+  private(set) var savedModifiedBatches: [[CNMutableContact]] = []
+  private(set) var deletedBatches: [[CNContact]] = []
   private(set) var savedFormattedBatches: [[Contact]] = []
+  private(set) var mergedBatches: [[DuplicateMergeOperation]] = []
   private(set) var undoOperations: [ContactUndoOperation] = []
 
   func authorizationStatus() -> CNAuthorizationStatus {
@@ -147,6 +150,27 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
 
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
     return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
+  }
+
+  func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+    return lock.withLock {
+      savedModifiedBatches.append(contacts)
+      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    }
+  }
+
+  func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+    return lock.withLock {
+      deletedBatches.append(contacts)
+      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    }
+  }
+
+  func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult {
+    return lock.withLock {
+      mergedBatches.append(operations)
+      return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+    }
   }
 
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
@@ -231,6 +255,202 @@ struct CleanupEnhancementsTests {
     #expect(resultingPhones[1].value.stringValue == "+1 415-555-0142 ext. 204")
   }
 
+  @Test func invalidNumberAnalyzerSplitsMultiNumbersConvertsVanityMovesEmailAndFlagsShortCodes() {
+    let multiCard = makeTestCNContact(
+      givenName: "Front",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0100 / 415-555-0101")]
+    )
+    let multiContact = Contact(deviceContact: multiCard, devicePhoneNumber: multiCard.phoneNumbers[0])
+    let multiItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: multiContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(
+      multiItem.repairAction == .splitNumbers(["+1 415-555-0100", "+1 415-555-0101"])
+    )
+    let splitMutable = InvalidNumberAnalyzer.makeRepairedContact(for: multiItem)
+    #expect(splitMutable?.phoneNumbers.map(\.value.stringValue) == [
+      "+1 415-555-0100",
+      "+1 415-555-0101",
+    ])
+    #expect(splitMutable?.phoneNumbers[0].identifier == multiCard.phoneNumbers[0].identifier)
+
+    let vanityCard = makeTestCNContact(
+      givenName: "Apple",
+      familyName: "Store",
+      phones: [(label: CNLabelPhoneNumberMain, value: "1-800-MY-APPLE")]
+    )
+    let vanityContact = Contact(
+      deviceContact: vanityCard,
+      devicePhoneNumber: vanityCard.phoneNumbers[0]
+    )
+    let vanityItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: vanityContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(vanityItem.repairAction == .convertVanity(formatted: "+1 800-692-7753"))
+    let vanityMutable = InvalidNumberAnalyzer.makeRepairedContact(for: vanityItem)
+    #expect(vanityMutable?.phoneNumbers.first?.value.stringValue == "+1 800-692-7753")
+
+    // Plain words without a numeric prefix are never converted into bogus vanity numbers.
+    let plainWordCard = makeTestCNContact(
+      givenName: "Call",
+      familyName: "Office",
+      phones: [(label: CNLabelWork, value: "Receptionist")]
+    )
+    let plainWordItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: plainWordCard, devicePhoneNumber: plainWordCard.phoneNumbers[0]),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(plainWordItem.repairAction == nil)
+
+    // Misplaced email in phone field moves to emailAddresses.
+    let emailInPhoneCard = makeTestCNContact(
+      givenName: "Dana",
+      familyName: "Lee",
+      phones: [(label: CNLabelWork, value: "Dana@Studio.io")]
+    )
+    let emailInPhoneItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(
+        deviceContact: emailInPhoneCard,
+        devicePhoneNumber: emailInPhoneCard.phoneNumbers[0]
+      ),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(emailInPhoneItem.repairAction == .moveToEmail(email: "dana@studio.io"))
+    let movedEmailMutable = InvalidNumberAnalyzer.makeRepairedContact(for: emailInPhoneItem)
+    #expect(movedEmailMutable?.phoneNumbers.isEmpty == true)
+    #expect(
+      movedEmailMutable?.emailAddresses.map { String($0.value) } == ["dana@studio.io"]
+    )
+
+    // Carrier short codes are classified for 1-tap Keep Code.
+    let voicemailCard = makeTestCNContact(
+      givenName: "Voicemail",
+      phones: [(label: CNLabelPhoneNumberMain, value: "*86")]
+    )
+    let voicemailItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: voicemailCard, devicePhoneNumber: voicemailCard.phoneNumbers[0]),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(voicemailItem.repairAction == .keepShortCode)
+  }
+
+  @Test func cardPolishCollapsesSameCardDuplicatesUpgradesLabelsAndNormalizesNamesSafely() {
+    // 1. Same-card duplicate phones + UK mobile label upgrade + duplicate/ALL-CAPS emails + ALL-CAPS name
+    let messyCard = makeTestCNContact(
+      givenName: "MARIE-CLAIRE",
+      familyName: "O'CONNOR",
+      phones: [
+        (label: nil, value: "+44 7911 123456"),
+        (label: "CELL", value: "+447911123456"),
+      ],
+      emails: [
+        (label: nil, value: "  MARIE@EXAMPLE.CO.UK "),
+        (label: CNLabelWork, value: "marie@example.co.uk"),
+      ]
+    )
+
+    // 2. Two-letter initials like "DJ" and US NANP .fixedLineOrMobile "other" label must NOT churn!
+    let cleanInitialsCard = makeTestCNContact(
+      givenName: "DJ",
+      familyName: "Smith",
+      phones: [(label: CNLabelOther, value: "+1 415-555-0199")]
+    )
+
+    // 3. Two-word single-field person name splits automatically; 3-word requires review.
+    let twoWordSingleField = makeTestCNContact(
+      givenName: "julian alvarez",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0122")]
+    )
+    let threeWordSingleField = makeTestCNContact(
+      givenName: "John Paul Jones",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0123")]
+    )
+
+    let items = CardPolishEngine.detectItems(
+      from: [messyCard, cleanInitialsCard, twoWordSingleField, threeWordSingleField],
+      defaultRegionCode: "US"
+    )
+
+    #expect(items.count == 3)
+    #expect(!items.contains(where: { $0.id == cleanInitialsCard.identifier }))
+
+    let marie = try! #require(items.first(where: { $0.id == messyCard.identifier }))
+    #expect(marie.isChecked)
+    #expect(marie.updatedMutableContact.givenName == "Marie-Claire")
+    #expect(marie.updatedMutableContact.familyName == "O'Connor")
+    #expect(marie.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(marie.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberMobile)
+    #expect(marie.updatedMutableContact.emailAddresses.count == 1)
+    #expect(String(marie.updatedMutableContact.emailAddresses[0].value) == "marie@example.co.uk")
+    #expect(marie.updatedMutableContact.emailAddresses[0].label == CNLabelWork)
+
+    let julian = try! #require(items.first(where: { $0.id == twoWordSingleField.identifier }))
+    #expect(julian.isReadyToApply)
+    #expect(julian.isChecked)
+    #expect(julian.updatedMutableContact.givenName == "Julian")
+    #expect(julian.updatedMutableContact.familyName == "Alvarez")
+
+    let jpj = try! #require(items.first(where: { $0.id == threeWordSingleField.identifier }))
+    #expect(jpj.needsReview)
+    #expect(!jpj.isChecked)
+    #expect(jpj.updatedMutableContact.givenName == "John")
+    #expect(jpj.updatedMutableContact.middleName == "Paul")
+    #expect(jpj.updatedMutableContact.familyName == "Jones")
+  }
+
+  @Test func incompleteCardsEngineFlagsGhostsAndPlaceholdersWhileProtectingBirthdayCards() {
+    let blankGhost = makeTestCNContact()
+    let namelessPhone = makeTestCNContact(
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0177")]
+    )
+    let unreachableNameOnly = makeTestCNContact(givenName: "Old", familyName: "Acquaintance")
+    let toddlerBirthdayCard = makeTestCNContact(
+      givenName: "Leo",
+      familyName: "Sareshwala",
+      birthdayMonthDay: (8, 14)
+    )
+    let completeCard = makeTestCNContact(
+      givenName: "Nora",
+      familyName: "Lin",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0188")]
+    )
+
+    let detected = IncompleteCardsEngine.detectItems(
+      from: [blankGhost, namelessPhone, unreachableNameOnly, toddlerBirthdayCard, completeCard]
+    )
+
+    #expect(detected.count == 3)
+    #expect(!detected.contains(where: { $0.id == toddlerBirthdayCard.identifier }))
+    #expect(!detected.contains(where: { $0.id == completeCard.identifier }))
+
+    let ghostItem = try! #require(detected.first(where: { $0.id == blankGhost.identifier }))
+    #expect(ghostItem.kind == .blankGhost)
+    #expect(ghostItem.isChecked)
+
+    let namelessItem = try! #require(detected.first(where: { $0.id == namelessPhone.identifier }))
+    #expect(namelessItem.kind == .namelessContact)
+    #expect(!namelessItem.isChecked)
+
+    let unreachableItem = try! #require(
+      detected.first(where: { $0.id == unreachableNameOnly.identifier })
+    )
+    #expect(unreachableItem.kind == .unreachableNameOnly)
+    #expect(!unreachableItem.isChecked)
+  }
+
   @Test func interactiveMergeCustomizationSelectsPrimaryNamePhotoAndExcludesFieldsSafely() {
     let cardA = makeTestCNContact(
       givenName: "Robert",
@@ -299,68 +519,6 @@ struct CleanupEnhancementsTests {
     #expect(remainingPoints >= 1)
   }
 
-  @MainActor
-  @Test func liveSearchAndAccountContainerFilterScopeVisibleContacts() async {
-    let defaults = makeIsolatedDefaults()
-    let prefs = CountryCodePreferences(userDefaults: defaults)
-    prefs.saveDefaultRegionCode("US")
-    let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
-
-    let icloudCard = makeTestCNContact(
-      givenName: "Alice",
-      familyName: "Cloud",
-      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550111")]
-    )
-    let workCard = makeTestCNContact(
-      givenName: "Work",
-      familyName: "Colleague",
-      phones: [(label: CNLabelWork, value: "+1 650-555-0199")]
-    )
-
-    let icloudRecords = makePhoneContacts(from: icloudCard).map(StreamedContactRecord.phoneEntry)
-    let workRecords = makePhoneContacts(from: workCard).map(StreamedContactRecord.phoneEntry)
-
-    store.containers = [
-      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 1),
-      ContactAccountContainer(id: "work", name: "Exchange", type: .exchange, contactCount: 1),
-    ]
-    store.allRecords = icloudRecords + workRecords
-    store.recordsByContainer = [
-      "icloud": icloudRecords,
-      "work": workRecords,
-    ]
-
-    let viewModel = ContactListViewModel(
-      contactStore: store,
-      analytics: analytics,
-      preferences: prefs,
-      loadOnInit: false
-    )
-
-    await viewModel.getContacts()
-    #expect(viewModel.availableContainers.count == 2)
-
-    viewModel.searchText = "415-555"
-    #expect(viewModel.filteredContactsNeedingFormatting.count == 1)
-    viewModel.searchText = "nonexistent"
-    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
-    viewModel.searchText = ""
-
-    await viewModel.saveContacts()
-    #expect(store.savedFormattedBatches.count == 1)
-    #expect(viewModel.canUndo)
-    await viewModel.undoLastAction()
-    #expect(store.undoOperations.count == 1)
-    #expect(analytics.events.contains(.undoCleanup))
-
-    viewModel.setSelectedContainerID("work")
-    try? await Task.sleep(nanoseconds: 50_000_000)
-    await viewModel.getContacts()
-    #expect(viewModel.addressBookHealth.isAllClean)
-    #expect(analytics.events.contains(.filterContainer(isFiltered: true)))
-  }
-
   @Test func vCardBackupExporterSerializesSanitizedChunksWithoutNoteKeyExceptions() throws {
     let contact1 = makeTestCNContact(
       givenName: "Priya",
@@ -384,151 +542,135 @@ struct CleanupEnhancementsTests {
     #expect(VCardBackupExporter.defaultFilename().hasSuffix(".vcf"))
   }
 
-  @Test func invalidNumberAnalyzerSplitsMultiNumbersConvertsVanityMovesEmailAndFlagsShortCodes() {
-    let multiCard = makeTestCNContact(
-      givenName: "Front",
-      familyName: "Desk",
-      phones: [(label: CNLabelWork, value: "415-555-0100 / 415-555-0101")]
+  @MainActor
+  @Test func viewModelEndToEndIgnoreReaches100PercentSearchContainerUndoAndBackupWork() async {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let icloudCard = makeTestCNContact(
+      givenName: "JOHN",
+      familyName: "DOE",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550111")]
     )
-    let multiContact = Contact(deviceContact: multiCard, devicePhoneNumber: multiCard.phoneNumbers[0])
-    let multiItem = InvalidNumberAnalyzer.analyzeSingle(
-      contact: multiContact,
-      defaultRegionCode: "US",
-      pinnedRegionCodes: [],
-      countryProfile: .empty
+    let shortCodeCard = makeTestCNContact(
+      givenName: "Carrier",
+      familyName: "Care",
+      phones: [(label: CNLabelPhoneNumberMain, value: "611")]
     )
+    let workCard = makeTestCNContact(
+      givenName: "Work",
+      familyName: "Colleague",
+      phones: [(label: CNLabelWork, value: "+1 650-555-0199")]
+    )
+    let ghostCard = makeTestCNContact()
+
+    let icloudRecords: [StreamedContactRecord] =
+      makePhoneContacts(from: icloudCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: shortCodeCard).map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(ghostCard)]
+    let workRecords: [StreamedContactRecord] =
+      makePhoneContacts(from: workCard).map(StreamedContactRecord.phoneEntry)
+
+    store.containers = [
+      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 3),
+      ContactAccountContainer(id: "work", name: "Exchange", type: .exchange, contactCount: 1),
+    ]
+    store.allRecords = icloudRecords + workRecords
+    store.recordsByContainer = [
+      "icloud": icloudRecords,
+      "work": workRecords,
+    ]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+
+    #expect(viewModel.availableContainers.count == 2)
+    #expect(viewModel.count(for: .formatNumbers) == 1)
+    #expect(viewModel.count(for: .invalidContacts) == 1)
+    #expect(viewModel.count(for: .cardPolish) == 1)
+    #expect(viewModel.count(for: .incompleteCards) == 1)
+    #expect(viewModel.addressBookHealth.percentage < 100)
+
+    // Digit-only search query matches formatted/unformatted numbers cleanly.
+    viewModel.searchText = "415-555"
+    #expect(viewModel.filteredContactsNeedingFormatting.count == 1)
+    viewModel.searchText = "nonexistent-query"
+    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
+    viewModel.searchText = ""
+
+    // 1-tap Keep Short Code on "611" ignores it and logs .repairInvalidContact("keep_short_code").
+    let shortCodeItem = try! #require(viewModel.invalidNumberItems.first)
+    await viewModel.applyInvalidRepair(for: shortCodeItem.id)
+    #expect(viewModel.count(for: .invalidContacts) == 0)
     #expect(
-      multiItem.repairAction == .splitNumbers(["+1 415-555-0100", "+1 415-555-0101"])
-    )
-    let splitMutable = InvalidNumberAnalyzer.makeRepairedContact(for: multiItem)
-    #expect(splitMutable?.phoneNumbers.map(\.value.stringValue) == [
-      "+1 415-555-0100",
-      "+1 415-555-0101",
-    ])
-    #expect(splitMutable?.phoneNumbers[0].identifier == multiCard.phoneNumbers[0].identifier)
-
-    let vanityCard = makeTestCNContact(
-      givenName: "Apple",
-      familyName: "Store",
-      phones: [(label: CNLabelPhoneNumberMain, value: "1-800-MY-APPLE")]
-    )
-    let vanityContact = Contact(
-      deviceContact: vanityCard,
-      devicePhoneNumber: vanityCard.phoneNumbers[0]
-    )
-    let vanityItem = InvalidNumberAnalyzer.analyzeSingle(
-      contact: vanityContact,
-      defaultRegionCode: "US",
-      pinnedRegionCodes: [],
-      countryProfile: .empty
-    )
-    #expect(vanityItem.repairAction == .convertVanity(formatted: "+1 800-692-7753"))
-    let vanityMutable = InvalidNumberAnalyzer.makeRepairedContact(for: vanityItem)
-    #expect(vanityMutable?.phoneNumbers.first?.value.stringValue == "+1 800-692-7753")
-
-    let plainWordCard = makeTestCNContact(
-      givenName: "Call",
-      familyName: "Office",
-      phones: [(label: CNLabelWork, value: "Receptionist")]
-    )
-    let plainWordItem = InvalidNumberAnalyzer.analyzeSingle(
-      contact: Contact(deviceContact: plainWordCard, devicePhoneNumber: plainWordCard.phoneNumbers[0]),
-      defaultRegionCode: "US",
-      pinnedRegionCodes: [],
-      countryProfile: .empty
-    )
-    #expect(plainWordItem.repairAction == nil)
-
-    let emailInPhoneCard = makeTestCNContact(
-      givenName: "Dana",
-      familyName: "Lee",
-      phones: [(label: CNLabelWork, value: "Dana@Studio.io")]
-    )
-    let emailInPhoneItem = InvalidNumberAnalyzer.analyzeSingle(
-      contact: Contact(
-        deviceContact: emailInPhoneCard,
-        devicePhoneNumber: emailInPhoneCard.phoneNumbers[0]
-      ),
-      defaultRegionCode: "US",
-      pinnedRegionCodes: [],
-      countryProfile: .empty
-    )
-    #expect(emailInPhoneItem.repairAction == .moveToEmail(email: "dana@studio.io"))
-    let movedEmailMutable = InvalidNumberAnalyzer.makeRepairedContact(for: emailInPhoneItem)
-    #expect(movedEmailMutable?.phoneNumbers.isEmpty == true)
-    #expect(
-      movedEmailMutable?.emailAddresses.map { String($0.value) } == ["dana@studio.io"]
+      analytics.events.contains(
+        .repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind)
+      )
     )
 
-    let voicemailCard = makeTestCNContact(
-      givenName: "Voicemail",
-      phones: [(label: CNLabelPhoneNumberMain, value: "*86")]
-    )
-    let voicemailItem = InvalidNumberAnalyzer.analyzeSingle(
-      contact: Contact(deviceContact: voicemailCard, devicePhoneNumber: voicemailCard.phoneNumbers[0]),
-      defaultRegionCode: "US",
-      pinnedRegionCodes: [],
-      countryProfile: .empty
-    )
-    #expect(voicemailItem.repairAction == .keepShortCode)
+    // Format, Polish, and Remove Ghost Card -> records 3 session undo steps!
+    await viewModel.saveContacts()
+    await viewModel.saveCardPolish()
+    await viewModel.removeSelectedIncompleteCards()
+
+    #expect(store.savedFormattedBatches.count == 1)
+    #expect(store.savedModifiedBatches.count == 1)
+    #expect(store.deletedBatches.count == 1)
+    #expect(viewModel.undoStack.count == 3)
+    #expect(viewModel.canUndo)
+
+    // Undo most recent action -> executes .recreateDeletedContacts and logs .undoCleanup.
+    await viewModel.undoLastAction()
+    #expect(store.undoOperations.count == 1)
+    #expect(viewModel.undoStack.count == 2)
+    #expect(analytics.events.contains(.undoCleanup))
+
+    // Export vCard backup -> builds non-empty VCardBackupDocument and logs .exportVCardBackup.
+    let backupDoc = await viewModel.prepareVCardBackupDocument()
+    #expect(backupDoc != nil)
+    #expect(backupDoc?.data.isEmpty == false)
+    #expect(analytics.events.contains(.exportVCardBackup))
+
+    // Filter to "work" container -> only the clean work colleague card is visible -> 100% Health!
+    viewModel.setSelectedContainerID("work")
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    await viewModel.getContacts()
+    #expect(viewModel.addressBookHealth.isAllClean)
+    #expect(viewModel.addressBookHealth.percentage == 100)
+    #expect(analytics.events.contains(.filterContainer(isFiltered: true)))
+
+    // Restore all ignored suggestions clears the SHA-256 ignore store.
+    viewModel.restoreAllIgnoredSuggestions()
+    #expect(viewModel.totalStoredIgnoredCount == 0)
   }
 
-  @Test func cardPolishCollapsesSameCardDuplicatesUpgradesLabelsAndNormalizesNamesSafely() {
-    let messyCard = makeTestCNContact(
-      givenName: "MARIE-CLAIRE",
-      familyName: "O'CONNOR",
-      phones: [
-        (label: nil, value: "+44 7911 123456"),
-        (label: "CELL", value: "+447911123456"),
-      ],
-      emails: [
-        (label: nil, value: "  MARIE@EXAMPLE.CO.UK "),
-        (label: CNLabelWork, value: "marie@example.co.uk"),
-      ]
+  @Test func newAnalyticsEventsMatchExpectedSchema() {
+    #expect(AnalyticsEvent.undoCleanup.name == "undo_cleanup")
+    #expect(AnalyticsEvent.undoCleanup.parameters == nil)
+    #expect(AnalyticsEvent.exportVCardBackup.name == "export_vcard_backup")
+    #expect(AnalyticsEvent.exportVCardBackup.parameters == nil)
+    #expect(AnalyticsEvent.polishCards(count: 4).name == "polish_cards")
+    #expect(AnalyticsEvent.polishCards(count: 4).parameters?["count"] as? Int == 4)
+    #expect(AnalyticsEvent.removeIncompleteCards(count: 2).name == "remove_incomplete_cards")
+    #expect(AnalyticsEvent.removeIncompleteCards(count: 2).parameters?["count"] as? Int == 2)
+    #expect(AnalyticsEvent.ignoreSuggestion(category: "invalidContacts").name == "ignore_suggestion")
+    #expect(
+      AnalyticsEvent.repairInvalidContact(kind: "split_numbers").parameters?["repair_kind"]
+        as? String == "split_numbers"
     )
-    let cleanInitialsCard = makeTestCNContact(
-      givenName: "DJ",
-      familyName: "Smith",
-      phones: [(label: CNLabelOther, value: "+1 415-555-0199")]
+    #expect(
+      AnalyticsEvent.filterContainer(isFiltered: true).parameters?["filtered"] as? Bool == true
     )
-    let twoWordSingleField = makeTestCNContact(
-      givenName: "julian alvarez",
-      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0122")]
-    )
-    let threeWordSingleField = makeTestCNContact(
-      givenName: "John Paul Jones",
-      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0123")]
-    )
-
-    let items = CardPolishEngine.detectItems(
-      from: [messyCard, cleanInitialsCard, twoWordSingleField, threeWordSingleField],
-      defaultRegionCode: "US"
-    )
-
-    #expect(items.count == 3)
-    #expect(!items.contains(where: { $0.id == cleanInitialsCard.identifier }))
-
-    let marie = try! #require(items.first(where: { $0.id == messyCard.identifier }))
-    #expect(marie.isChecked)
-    #expect(marie.updatedMutableContact.givenName == "Marie-Claire")
-    #expect(marie.updatedMutableContact.familyName == "O'Connor")
-    #expect(marie.updatedMutableContact.phoneNumbers.count == 1)
-    #expect(marie.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberMobile)
-    #expect(marie.updatedMutableContact.emailAddresses.count == 1)
-    #expect(String(marie.updatedMutableContact.emailAddresses[0].value) == "marie@example.co.uk")
-    #expect(marie.updatedMutableContact.emailAddresses[0].label == CNLabelWork)
-
-    let julian = try! #require(items.first(where: { $0.id == twoWordSingleField.identifier }))
-    #expect(julian.isReadyToApply)
-    #expect(julian.isChecked)
-    #expect(julian.updatedMutableContact.givenName == "Julian")
-    #expect(julian.updatedMutableContact.familyName == "Alvarez")
-
-    let jpj = try! #require(items.first(where: { $0.id == threeWordSingleField.identifier }))
-    #expect(jpj.needsReview)
-    #expect(!jpj.isChecked)
-    #expect(jpj.updatedMutableContact.givenName == "John")
-    #expect(jpj.updatedMutableContact.middleName == "Paul")
-    #expect(jpj.updatedMutableContact.familyName == "Jones")
   }
 }

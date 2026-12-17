@@ -202,3 +202,90 @@ struct CardPolishRowView: View {
     }
   }
 }
+
+// MARK: - Incomplete & Ghost Card Row View
+
+struct IncompleteCardRowView: View {
+  let item: IncompleteCardItem
+  let onToggle: () -> Void
+  let onEditDetail: () -> Void
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 12) {
+      ContactAvatarView(
+        initials: item.initials,
+        colorIndex: item.avatarColorIndex,
+        overrideColor: .pink
+      )
+
+      VStack(alignment: .leading, spacing: 4) {
+        Button(action: onToggle) {
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+              Text(item.displayTitle)
+                .font(.body.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+              Text(item.kind.badgeTitle)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.pink)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.pink.opacity(0.14), in: Capsule())
+                .lineLimit(1)
+            }
+
+            Text(item.detailSummary)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+
+        if item.kind != .blankGhost {
+          Button(action: onEditDetail) {
+            Label("Edit Contact", systemImage: "pencil")
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(.pink)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(Color.pink.opacity(0.14), in: Capsule())
+          }
+          .buttonStyle(.borderless)
+        }
+      }
+
+      Spacer(minLength: 4)
+
+      Button(action: onToggle) {
+        SelectionIndicatorView(isSelected: item.isChecked)
+      }
+      .buttonStyle(.borderless)
+      .accessibilityLabel("Toggle \(item.displayTitle)")
+      .accessibilityValue(selectionAccessibilityValue)
+      .accessibilityAddTraits(selectionAccessibilityTraits)
+    }
+    .padding(.vertical, 3)
+  }
+
+  private var selectionAccessibilityValue: String {
+    if item.isChecked {
+      return "Selected"
+    } else {
+      return "Not selected"
+    }
+  }
+
+  private var selectionAccessibilityTraits: AccessibilityTraits {
+    if item.isChecked {
+      return .isSelected
+    } else {
+      return []
+    }
+  }
+}

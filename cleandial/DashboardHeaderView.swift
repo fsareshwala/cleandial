@@ -312,6 +312,8 @@ private struct SmartTileButton: View {
           return 5
         case .cardPolish:
           return 9
+        case .incompleteCards:
+          return 2
         }
       },
       onSelect: { _ in }

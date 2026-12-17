@@ -91,14 +91,17 @@ final class ContactListViewModel {
   var duplicateGroups: [DuplicateGroup] = []
   var invalidContacts: [Contact] = []
   var cardPolishItems: [CardPolishItem] = []
+  var incompleteCardItems: [IncompleteCardItem] = []
   var selectedCategory: CleanupCategory = .formatNumbers
   var searchText: String = ""
   var operationErrorMessage: String?
+
   private(set) var availableContainers: [ContactAccountContainer] = []
   private(set) var selectedContainerID: String?
   private(set) var activeIgnoredItems: [IgnoredCleanupItem] = []
   private(set) var undoStack: [CleanupUndoEntry] = []
   var latestUndoBannerTitle: String?
+
   private(set) var defaultCountryRegionCode: String
   private(set) var pinnedCountryRegionCodes: [String]
   private(set) var countryProfile: AddressBookCountryProfile = .empty
@@ -112,6 +115,7 @@ final class ContactListViewModel {
   private var ignoredDigests: Set<String>
   private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:]
   private var streamedTotalPhoneCount = 0
+
   private var hasStartedInitialLoad = false
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
@@ -145,15 +149,15 @@ final class ContactListViewModel {
     let wasNeedsReview: Bool
   }
 
-  // Preserves explicit user checkbox toggles and manual country overrides across foreground refreshes
-  // and candidate country pool changes, keyed by deterministic Contact.id / DuplicateGroup.id and
-  // validated against the raw phone string so external edits never reuse stale parsed numbers.
+  // Preserves explicit user checkbox toggles, manual country overrides, and duplicate merge
+  // customizations across foreground refreshes and candidate country pool changes.
   private var userFormatChecksByID: [String: SavedPhoneCheck] = [:]
   private var userCountryChecksByID: [String: SavedPhoneCheck] = [:]
   private var manualCountryOverridesByID: [String: SavedCountryOverride] = [:]
   private var userDuplicateChecksByID: [String: SavedDuplicateCheck] = [:]
   private var duplicateCustomizationsByID: [String: DuplicateMergeCustomization] = [:]
   private var userCardPolishChecksByID: [String: SavedCardCheck] = [:]
+  private var userIncompleteChecksByID: [String: SavedCardCheck] = [:]
 
   init(
     contactStore: any ContactStoreProviding = ContactStoreService.shared,
@@ -385,6 +389,31 @@ final class ContactListViewModel {
     return base.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
   }
 
+  var selectedDuplicateGroupCount: Int {
+    var count = 0
+    for group in duplicateGroups {
+      if group.isChecked {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  var allReadyDuplicateGroupsSelected: Bool {
+    let readyGroups = readyDuplicateGroups
+    guard !readyGroups.isEmpty else {
+      return false
+    }
+
+    let checkedReady = readyGroups.filter { $0.isChecked }.count
+    if checkedReady == readyGroups.count {
+      return true
+    } else {
+      return false
+    }
+  }
+
   // MARK: - Derived Invalid Number Smart Repair State
 
   var invalidNumberItems: [InvalidNumberItem] {
@@ -424,60 +453,7 @@ final class ContactListViewModel {
     }
   }
 
-  var selectedDuplicateGroupCount: Int {
-    var count = 0
-    for group in duplicateGroups {
-      if group.isChecked {
-        count += 1
-      }
-    }
-
-    return count
-  }
-
-  var allReadyDuplicateGroupsSelected: Bool {
-    let readyGroups = readyDuplicateGroups
-    guard !readyGroups.isEmpty else {
-      return false
-    }
-
-    let checkedReady = readyGroups.filter { $0.isChecked }.count
-    if checkedReady == readyGroups.count {
-      return true
-    } else {
-      return false
-    }
-  }
-
-  var addressBookHealth: AddressBookHealth {
-    let visiblePhoneRowCount =
-      validContacts.count + countryCodeItems.count + invalidContacts.count
-    let totalPhones = max(streamedTotalPhoneCount, visiblePhoneRowCount)
-    return AddressBookHealth(
-      totalContacts: totalPhones,
-      totalContactCards: allUniqueDeviceContactsCache.count,
-      pendingFormatCount: pendingFormatCount,
-      missingCountryCodeCount: countryCodeItems.count,
-      duplicateGroupCount: duplicateGroups.count,
-      invalidCount: invalidContacts.count,
-      cardPolishCount: cardPolishItems.count
-    )
-  }
-
-  func count(for category: CleanupCategory) -> Int {
-    switch category {
-    case .formatNumbers:
-      return pendingFormatCount
-    case .countryCodes:
-      return countryCodeItems.count
-    case .duplicates:
-      return duplicateGroups.count
-    case .invalidContacts:
-      return invalidContacts.count
-    case .cardPolish:
-      return cardPolishItems.count
-    }
-  }
+  // MARK: - Derived Card Polish State
 
   var readyCardPolishItems: [CardPolishItem] {
     cardPolishItems.filter { $0.isReadyToApply }
@@ -538,6 +514,108 @@ final class ContactListViewModel {
     }
   }
 
+  // MARK: - Derived Incomplete & Ghost Cards State
+
+  var readyIncompleteCardItems: [IncompleteCardItem] {
+    incompleteCardItems.filter { $0.kind.isReadyToRemoveByDefault }
+  }
+
+  var needsReviewIncompleteCardItems: [IncompleteCardItem] {
+    incompleteCardItems.filter { item in
+      if item.kind.isReadyToRemoveByDefault {
+        return false
+      } else {
+        return true
+      }
+    }
+  }
+
+  var filteredReadyIncompleteCardItems: [IncompleteCardItem] {
+    let base = readyIncompleteCardItems
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { Self.incompleteItemMatchesSearch($0, query: searchText) }
+  }
+
+  var filteredNeedsReviewIncompleteCardItems: [IncompleteCardItem] {
+    let base = needsReviewIncompleteCardItems
+    guard isSearchActive else {
+      return base
+    }
+
+    return base.filter { Self.incompleteItemMatchesSearch($0, query: searchText) }
+  }
+
+  var selectedIncompleteCardCount: Int {
+    var count = 0
+    for item in incompleteCardItems {
+      if item.isChecked {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  var allReadyIncompleteCardsSelected: Bool {
+    let ready = readyIncompleteCardItems
+    guard !ready.isEmpty else {
+      return false
+    }
+
+    let checkedCount = ready.filter(\.isChecked).count
+    if checkedCount == ready.count {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  func anyIncompleteCardItems() -> Bool {
+    if incompleteCardItems.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  // MARK: - Overall Health & Counts
+
+  var addressBookHealth: AddressBookHealth {
+    let visiblePhoneRowCount =
+      validContacts.count + countryCodeItems.count + invalidContacts.count
+    let totalPhones = max(streamedTotalPhoneCount, visiblePhoneRowCount)
+    return AddressBookHealth(
+      totalContacts: totalPhones,
+      totalContactCards: allUniqueDeviceContactsCache.count,
+      pendingFormatCount: pendingFormatCount,
+      missingCountryCodeCount: countryCodeItems.count,
+      duplicateGroupCount: duplicateGroups.count,
+      invalidCount: invalidContacts.count,
+      cardPolishCount: cardPolishItems.count,
+      incompleteCardCount: incompleteCardItems.count
+    )
+  }
+
+  func count(for category: CleanupCategory) -> Int {
+    switch category {
+    case .formatNumbers:
+      return pendingFormatCount
+    case .countryCodes:
+      return countryCodeItems.count
+    case .duplicates:
+      return duplicateGroups.count
+    case .invalidContacts:
+      return invalidContacts.count
+    case .cardPolish:
+      return cardPolishItems.count
+    case .incompleteCards:
+      return incompleteCardItems.count
+    }
+  }
+
   func anyContactNeedsFormatting() -> Bool {
     if contactsNeedingFormatting.isEmpty {
       return false
@@ -563,7 +641,11 @@ final class ContactListViewModel {
   }
 
   func prepareContactForDetailView(_ contact: Contact) -> CNContact? {
-    if let hydrated = contactStore.fetchContactForDetailView(from: contact.deviceContact) {
+    return prepareCNContactForDetailView(contact.deviceContact)
+  }
+
+  func prepareCNContactForDetailView(_ deviceContact: CNContact) -> CNContact? {
+    if let hydrated = contactStore.fetchContactForDetailView(from: deviceContact) {
       analytics.log(.viewInvalidContactDetail)
       return hydrated
     }
@@ -658,37 +740,6 @@ final class ContactListViewModel {
     }
   }
 
-  func applyInvalidRepair(for itemID: String) async {
-    guard let item = invalidNumberItems.first(where: { $0.id == itemID }),
-      let action = item.repairAction
-    else {
-      return
-    }
-
-    if action == .keepShortCode {
-      ignoreInvalidItem(item)
-      return
-    }
-
-    guard let repairedMutable = InvalidNumberAnalyzer.makeRepairedContact(for: item) else {
-      return
-    }
-
-    let originalContact = item.contact.deviceContact
-    let result = await contactStore.saveModifiedContacts([repairedMutable])
-    if result.succeededCount > 0 {
-      pushUndoEntry(
-        title: "Repaired \(item.contact.name)",
-        detail: "\(item.contact.phoneNumber) → \(item.proposedPreview ?? "Updated")",
-        operation: .restoreModifiedContacts([originalContact])
-      )
-      analytics.log(.repairInvalidContact(kind: action.analyticsKind))
-    }
-
-    recordSaveErrorIfNeeded(result: result, itemLabel: "invalid number")
-    await reloadContactsAfterChange()
-  }
-
   func ignoreCardPolishItem(_ item: CardPolishItem) {
     let digest = Self.makeIgnoreDigest(
       category: .cardPolish,
@@ -708,72 +759,23 @@ final class ContactListViewModel {
     analytics.log(.ignoreSuggestion(category: CleanupCategory.cardPolish.rawValue))
   }
 
-  func toggleCardPolishSelection(for itemID: String) {
-    guard let index = cardPolishItems.firstIndex(where: { $0.id == itemID }) else {
-      return
-    }
-
-    cardPolishItems[index].isChecked.toggle()
-    userCardPolishChecksByID[itemID] = SavedCardCheck(
-      signature: cardPolishItems[index].changeSignature,
-      isChecked: cardPolishItems[index].isChecked,
-      wasNeedsReview: cardPolishItems[index].needsReview
+  func ignoreIncompleteCardItem(_ item: IncompleteCardItem) {
+    let digest = Self.makeIgnoreDigest(
+      category: .incompleteCards,
+      targetID: item.id,
+      signature: item.stateSignature
     )
-  }
-
-  func setAllReadyCardPolishChecked(_ isChecked: Bool) {
-    for index in cardPolishItems.indices {
-      if cardPolishItems[index].isReadyToApply {
-        cardPolishItems[index].isChecked = isChecked
-        userCardPolishChecksByID[cardPolishItems[index].id] = SavedCardCheck(
-          signature: cardPolishItems[index].changeSignature,
-          isChecked: isChecked,
-          wasNeedsReview: false
-        )
-      } else if !isChecked && cardPolishItems[index].isChecked {
-        cardPolishItems[index].isChecked = false
-        userCardPolishChecksByID[cardPolishItems[index].id] = SavedCardCheck(
-          signature: cardPolishItems[index].changeSignature,
-          isChecked: false,
-          wasNeedsReview: true
-        )
-      }
-    }
-  }
-
-  func saveCardPolish() async {
-    let selectedItems = cardPolishItems.filter(\.isChecked)
-    guard !selectedItems.isEmpty else {
-      return
-    }
-
-    let originalContacts = selectedItems.map(\.sourceContact)
-    let mutables = selectedItems.map(\.updatedMutableContact)
-    let result = await contactStore.saveModifiedContacts(mutables)
-    if result.succeededCount > 0 {
-      if result.failedCount == 0 {
-        for item in selectedItems {
-          userCardPolishChecksByID.removeValue(forKey: item.id)
-        }
-      }
-
-      let cardWord: String
-      if result.succeededCount == 1 {
-        cardWord = "contact"
-      } else {
-        cardWord = "contacts"
-      }
-
-      pushUndoEntry(
-        title: "Polished \(result.succeededCount) \(cardWord)",
-        detail: "Reverts card field, label, and name changes",
-        operation: .restoreModifiedContacts(originalContacts)
+    ignoredDigests = ignoredStore.addDigest(digest)
+    incompleteCardItems.removeAll { $0.id == item.id }
+    activeIgnoredItems.append(
+      IgnoredCleanupItem(
+        digest: digest,
+        category: .incompleteCards,
+        title: item.displayTitle,
+        subtitle: item.kind.badgeTitle
       )
-      analytics.log(.polishCards(count: result.succeededCount))
-    }
-
-    recordSaveErrorIfNeeded(result: result, itemLabel: "contact")
-    await reloadContactsAfterChange()
+    )
+    analytics.log(.ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue))
   }
 
   func restoreIgnoredSuggestion(digest: String) {
@@ -996,7 +998,7 @@ final class ContactListViewModel {
     }
 
     analytics.log(.defaultCountrySelected(regionCode: normalized))
-    scheduleCachedCountryCodesAndDuplicatesReevaluation()
+    scheduleCachedReevaluation()
   }
 
   func isCountryPinned(_ regionCode: String) -> Bool {
@@ -1016,10 +1018,10 @@ final class ContactListViewModel {
     }
 
     preferences.savePinnedRegionCodes(pinnedCountryRegionCodes)
-    scheduleCachedCountryCodesAndDuplicatesReevaluation()
+    scheduleCachedReevaluation()
   }
 
-  // MARK: - Duplicate Selection & Merge Actions
+  // MARK: - Duplicate Selection, Customization & Merge Actions
 
   func toggleDuplicateGroupSelection(for groupID: String) {
     guard let index = duplicateGroups.firstIndex(where: { $0.id == groupID }) else {
@@ -1163,6 +1165,179 @@ final class ContactListViewModel {
     await reloadContactsAfterChange()
   }
 
+  // MARK: - Inline Invalid Number Repair Actions
+
+  func applyInvalidRepair(for itemID: String) async {
+    guard let item = invalidNumberItems.first(where: { $0.id == itemID }),
+      let action = item.repairAction
+    else {
+      return
+    }
+
+    if action == .keepShortCode {
+      ignoreInvalidItem(item)
+      return
+    }
+
+    guard let repairedMutable = InvalidNumberAnalyzer.makeRepairedContact(for: item) else {
+      return
+    }
+
+    let originalContact = item.contact.deviceContact
+    let result = await contactStore.saveModifiedContacts([repairedMutable])
+    if result.succeededCount > 0 {
+      pushUndoEntry(
+        title: "Repaired \(item.contact.name)",
+        detail: "\(item.contact.phoneNumber) → \(item.proposedPreview ?? "Updated")",
+        operation: .restoreModifiedContacts([originalContact])
+      )
+      analytics.log(.repairInvalidContact(kind: action.analyticsKind))
+    }
+
+    recordSaveErrorIfNeeded(result: result, itemLabel: "invalid number")
+    await reloadContactsAfterChange()
+  }
+
+  // MARK: - Card Polish Selection & Save Actions
+
+  func toggleCardPolishSelection(for itemID: String) {
+    guard let index = cardPolishItems.firstIndex(where: { $0.id == itemID }) else {
+      return
+    }
+
+    cardPolishItems[index].isChecked.toggle()
+    userCardPolishChecksByID[itemID] = SavedCardCheck(
+      signature: cardPolishItems[index].changeSignature,
+      isChecked: cardPolishItems[index].isChecked,
+      wasNeedsReview: cardPolishItems[index].needsReview
+    )
+  }
+
+  func setAllReadyCardPolishChecked(_ isChecked: Bool) {
+    for index in cardPolishItems.indices {
+      if cardPolishItems[index].isReadyToApply {
+        cardPolishItems[index].isChecked = isChecked
+        userCardPolishChecksByID[cardPolishItems[index].id] = SavedCardCheck(
+          signature: cardPolishItems[index].changeSignature,
+          isChecked: isChecked,
+          wasNeedsReview: false
+        )
+      } else if !isChecked && cardPolishItems[index].isChecked {
+        cardPolishItems[index].isChecked = false
+        userCardPolishChecksByID[cardPolishItems[index].id] = SavedCardCheck(
+          signature: cardPolishItems[index].changeSignature,
+          isChecked: false,
+          wasNeedsReview: true
+        )
+      }
+    }
+  }
+
+  func saveCardPolish() async {
+    let selectedItems = cardPolishItems.filter(\.isChecked)
+    guard !selectedItems.isEmpty else {
+      return
+    }
+
+    let originalContacts = selectedItems.map(\.sourceContact)
+    let mutables = selectedItems.map(\.updatedMutableContact)
+    let result = await contactStore.saveModifiedContacts(mutables)
+    if result.succeededCount > 0 {
+      if result.failedCount == 0 {
+        for item in selectedItems {
+          userCardPolishChecksByID.removeValue(forKey: item.id)
+        }
+      }
+
+      let cardWord: String
+      if result.succeededCount == 1 {
+        cardWord = "contact"
+      } else {
+        cardWord = "contacts"
+      }
+
+      pushUndoEntry(
+        title: "Polished \(result.succeededCount) \(cardWord)",
+        detail: "Reverts card field, label, and name changes",
+        operation: .restoreModifiedContacts(originalContacts)
+      )
+      analytics.log(.polishCards(count: result.succeededCount))
+    }
+
+    recordSaveErrorIfNeeded(result: result, itemLabel: "contact")
+    await reloadContactsAfterChange()
+  }
+
+  // MARK: - Incomplete & Ghost Cards Selection & Removal Actions
+
+  func toggleIncompleteCardSelection(for itemID: String) {
+    guard let index = incompleteCardItems.firstIndex(where: { $0.id == itemID }) else {
+      return
+    }
+
+    incompleteCardItems[index].isChecked.toggle()
+    userIncompleteChecksByID[itemID] = SavedCardCheck(
+      signature: incompleteCardItems[index].stateSignature,
+      isChecked: incompleteCardItems[index].isChecked,
+      wasNeedsReview: !incompleteCardItems[index].kind.isReadyToRemoveByDefault
+    )
+  }
+
+  func setAllReadyIncompleteCardsChecked(_ isChecked: Bool) {
+    for index in incompleteCardItems.indices {
+      if incompleteCardItems[index].kind.isReadyToRemoveByDefault {
+        incompleteCardItems[index].isChecked = isChecked
+        userIncompleteChecksByID[incompleteCardItems[index].id] = SavedCardCheck(
+          signature: incompleteCardItems[index].stateSignature,
+          isChecked: isChecked,
+          wasNeedsReview: false
+        )
+      } else if !isChecked && incompleteCardItems[index].isChecked {
+        incompleteCardItems[index].isChecked = false
+        userIncompleteChecksByID[incompleteCardItems[index].id] = SavedCardCheck(
+          signature: incompleteCardItems[index].stateSignature,
+          isChecked: false,
+          wasNeedsReview: true
+        )
+      }
+    }
+  }
+
+  func removeSelectedIncompleteCards() async {
+    let selectedItems = incompleteCardItems.filter(\.isChecked)
+    guard !selectedItems.isEmpty else {
+      return
+    }
+
+    let targets = selectedItems.map(\.contact)
+    let undoSnapshots = await contactStore.captureDeletedSnapshots(for: targets)
+    let result = await contactStore.deleteContacts(targets)
+    if result.succeededCount > 0 {
+      if result.failedCount == 0 {
+        for item in selectedItems {
+          userIncompleteChecksByID.removeValue(forKey: item.id)
+        }
+      }
+
+      let cardWord: String
+      if result.succeededCount == 1 {
+        cardWord = "incomplete card"
+      } else {
+        cardWord = "incomplete cards"
+      }
+
+      pushUndoEntry(
+        title: "Removed \(result.succeededCount) \(cardWord)",
+        detail: "Recreates deleted contact cards",
+        operation: .recreateDeletedContacts(undoSnapshots)
+      )
+      analytics.log(.removeIncompleteCards(count: result.succeededCount))
+    }
+
+    recordSaveErrorIfNeeded(result: result, itemLabel: "contact")
+    await reloadContactsAfterChange()
+  }
+
   // MARK: - Contact Loading & Saving
 
   func saveContacts() async {
@@ -1171,7 +1346,6 @@ final class ContactListViewModel {
     }
 
     let contactsToFormat = contactsNeedingFormatting.filter { $0.isChecked }
-
     guard !contactsToFormat.isEmpty else {
       return
     }
@@ -1259,7 +1433,7 @@ final class ContactListViewModel {
     }
 
     operationErrorMessage =
-      "\(result.failedCount) \(itemLabel)\(pluralSuffix) could not be saved (for example, contacts stored in a read-only account)."
+      "\(result.failedCount) \(itemLabel)\(pluralSuffix) could not be saved (for example, contacts stored in a read-only Exchange or directory account)."
   }
 
   func reloadContactsAfterChange() async {
@@ -1374,6 +1548,7 @@ final class ContactListViewModel {
     duplicateGroups = []
     invalidContacts = []
     cardPolishItems = []
+    incompleteCardItems = []
     availableContainers = []
     activeIgnoredItems = []
     precomputedInvalidItemsByID = [:]
@@ -1389,6 +1564,7 @@ final class ContactListViewModel {
     userDuplicateChecksByID = [:]
     duplicateCustomizationsByID = [:]
     userCardPolishChecksByID = [:]
+    userIncompleteChecksByID = [:]
     undoStack = []
     latestUndoBannerTitle = nil
   }
@@ -1403,6 +1579,17 @@ final class ContactListViewModel {
     }
   }
 
+  private struct BackgroundResolutionResult: @unchecked Sendable {
+    let profile: AddressBookCountryProfile
+    let countryItems: [CountryCodeItem]
+    let unresolvedInvalids: [Contact]
+    let analyzedInvalids: [InvalidNumberItem]
+    let duplicateGroups: [DuplicateGroup]
+    let cardPolishItems: [CardPolishItem]
+    let incompleteItems: [IncompleteCardItem]
+    let containers: [ContactAccountContainer]
+  }
+
   private func fetchContacts() async {
     let streamProgressively = !hasCompletedInitialLoad
     if streamProgressively {
@@ -1411,6 +1598,7 @@ final class ContactListViewModel {
       duplicateGroups = []
       invalidContacts = []
       cardPolishItems = []
+      incompleteCardItems = []
       nonExplicitContactsCache = []
       allUniqueDeviceContactsCache = []
     }
@@ -1479,13 +1667,7 @@ final class ContactListViewModel {
 
     stagedValidContacts.sort(by: Self.localeNameOrder)
 
-    var resolvedProfile: AddressBookCountryProfile = .empty
-    var resolvedItems: [CountryCodeItem] = []
-    var unresolvedInvalids: [Contact] = []
-    var analyzedInvalidsResult: [InvalidNumberItem] = []
-    var detectedDuplicates: [DuplicateGroup] = []
-    var detectedPolish: [CardPolishItem] = []
-    var fetchedContainers: [ContactAccountContainer] = []
+    var resolved: BackgroundResolutionResult?
 
     while true {
       let defaultRegion = defaultCountryRegionCode
@@ -1495,18 +1677,11 @@ final class ContactListViewModel {
       let savedDuplicateChecks = userDuplicateChecksByID
       let savedDuplicateCustomizations = duplicateCustomizationsByID
       let savedPolishChecks = userCardPolishChecksByID
+      let savedIncompleteChecks = userIncompleteChecksByID
       let storeRef = contactStore
 
       let resolutionTask = Task.detached(priority: .userInitiated) {
-        () -> (
-          AddressBookCountryProfile,
-          [CountryCodeItem],
-          [Contact],
-          [InvalidNumberItem],
-          [DuplicateGroup],
-          [CardPolishItem],
-          [ContactAccountContainer]
-        )? in
+        () -> BackgroundResolutionResult? in
         if Task.isCancelled {
           return nil
         }
@@ -1544,6 +1719,10 @@ final class ContactListViewModel {
           to: &groups
         )
 
+        if Task.isCancelled {
+          return nil
+        }
+
         var polish = CardPolishEngine.detectItems(
           from: uniqueDeviceContacts,
           defaultRegionCode: defaultRegion,
@@ -1551,6 +1730,9 @@ final class ContactListViewModel {
           countryProfile: builtProfile
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
+
+        var incomplete = IncompleteCardsEngine.detectItems(from: uniqueDeviceContacts)
+        Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
         let combinedRawInvalids = explicitInvalidContacts + invalids
         let analyzedInvalids = InvalidNumberAnalyzer.analyze(
@@ -1564,7 +1746,16 @@ final class ContactListViewModel {
           return nil
         }
 
-        return (builtProfile, items, invalids, analyzedInvalids, groups, polish, containers)
+        return BackgroundResolutionResult(
+          profile: builtProfile,
+          countryItems: items,
+          unresolvedInvalids: invalids,
+          analyzedInvalids: analyzedInvalids,
+          duplicateGroups: groups,
+          cardPolishItems: polish,
+          incompleteItems: incomplete,
+          containers: containers
+        )
       }
 
       let outcome = await withTaskCancellationHandler {
@@ -1573,9 +1764,7 @@ final class ContactListViewModel {
         resolutionTask.cancel()
       }
 
-      guard !Task.isCancelled,
-        let (profile, items, invalids, analyzedInvalids, duplicates, polish, containers) = outcome
-      else {
+      guard !Task.isCancelled, let unwrapped = outcome else {
         if streamProgressively {
           validContacts = []
         }
@@ -1587,23 +1776,19 @@ final class ContactListViewModel {
         continue
       }
 
-      resolvedProfile = profile
-      resolvedItems = items
-      unresolvedInvalids = invalids
-      analyzedInvalidsResult = analyzedInvalids
-      detectedDuplicates = duplicates
-      detectedPolish = polish
-      fetchedContainers = containers
+      resolved = unwrapped
       break
     }
 
-    availableContainers = fetchedContainers
-    if let selectedID = selectedContainerID,
-      !fetchedContainers.isEmpty,
-      !fetchedContainers.contains(where: { $0.id == selectedID })
-    {
-      selectedContainerID = nil
+    guard let resolved else {
+      return
     }
+
+    var resolvedItems = resolved.countryItems
+    var unresolvedInvalids = resolved.unresolvedInvalids
+    var detectedDuplicates = resolved.duplicateGroups
+    var detectedPolish = resolved.cardPolishItems
+    var detectedIncomplete = resolved.incompleteItems
 
     applyLiveFormatChecks(to: &stagedValidContacts)
     applyLiveCountryOverridesAndChecks(
@@ -1615,23 +1800,32 @@ final class ContactListViewModel {
       savedChecks: userDuplicateChecksByID,
       defaultRegionCode: defaultCountryRegionCode,
       pinnedRegionCodes: pinnedCountryRegionCodes,
-      countryProfile: resolvedProfile,
+      countryProfile: resolved.profile,
       to: &detectedDuplicates
     )
-
     Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &detectedPolish)
+    Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &detectedIncomplete)
+
+    availableContainers = resolved.containers
+    if let selectedID = selectedContainerID,
+      !resolved.containers.isEmpty,
+      !resolved.containers.contains(where: { $0.id == selectedID })
+    {
+      selectedContainerID = nil
+    }
 
     allValidContactsCache = stagedValidContacts
     explicitInvalidContactsCache = explicitInvalidContacts
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
     streamedTotalPhoneCount = allStreamedPhoneContacts.count
-    countryProfile = resolvedProfile
+    countryProfile = resolved.profile
 
     var combinedInvalid = explicitInvalidContacts + unresolvedInvalids
     combinedInvalid.sort(by: Self.localeNameOrder)
+
     var precomputedMap: [String: InvalidNumberItem] = [:]
-    for analyzed in analyzedInvalidsResult {
+    for analyzed in resolved.analyzedInvalids {
       precomputedMap[analyzed.id] = analyzed
     }
 
@@ -1641,13 +1835,16 @@ final class ContactListViewModel {
       duplicates: detectedDuplicates,
       invalids: combinedInvalid,
       precomputedInvalidMap: precomputedMap,
-      polishItems: detectedPolish
+      polishItems: detectedPolish,
+      incompleteItems: detectedIncomplete
     )
+
     pruneSavedUserSelections(
       validContacts: stagedValidContacts,
       nonExplicitContacts: pendingNonExplicit,
       duplicateGroups: detectedDuplicates,
-      polishItems: detectedPolish
+      polishItems: detectedPolish,
+      incompleteItems: detectedIncomplete
     )
     hasCompletedInitialLoad = true
   }
@@ -1657,8 +1854,9 @@ final class ContactListViewModel {
     countryItems: [CountryCodeItem],
     duplicates: [DuplicateGroup],
     invalids: [Contact],
-    precomputedInvalidMap: [String: InvalidNumberItem] = [:],
-    polishItems: [CardPolishItem] = []
+    precomputedInvalidMap: [String: InvalidNumberItem],
+    polishItems: [CardPolishItem],
+    incompleteItems: [IncompleteCardItem]
   ) {
     var matchedIgnored: [IgnoredCleanupItem] = []
 
@@ -1779,6 +1977,29 @@ final class ContactListViewModel {
     }
 
     cardPolishItems = visiblePolish
+
+    var visibleIncomplete: [IncompleteCardItem] = []
+    for item in incompleteItems {
+      let digest = Self.makeIgnoreDigest(
+        category: .incompleteCards,
+        targetID: item.id,
+        signature: item.stateSignature
+      )
+      if ignoredDigests.contains(digest) {
+        matchedIgnored.append(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .incompleteCards,
+            title: item.displayTitle,
+            subtitle: item.kind.badgeTitle
+          )
+        )
+      } else {
+        visibleIncomplete.append(item)
+      }
+    }
+
+    incompleteCardItems = visibleIncomplete
     activeIgnoredItems = matchedIgnored
   }
 
@@ -1786,7 +2007,8 @@ final class ContactListViewModel {
     validContacts: [Contact],
     nonExplicitContacts: [Contact],
     duplicateGroups: [DuplicateGroup],
-    polishItems: [CardPolishItem] = []
+    polishItems: [CardPolishItem],
+    incompleteItems: [IncompleteCardItem]
   ) {
     let validPhoneByID = Dictionary(
       uniqueKeysWithValues: validContacts.map { ($0.id, $0.phoneNumber) }
@@ -1818,6 +2040,13 @@ final class ContactListViewModel {
     )
     userCardPolishChecksByID = userCardPolishChecksByID.filter { id, saved in
       return polishSigByID[id] == saved.signature
+    }
+
+    let incompleteSigByID = Dictionary(
+      uniqueKeysWithValues: incompleteItems.map { ($0.id, $0.stateSignature) }
+    )
+    userIncompleteChecksByID = userIncompleteChecksByID.filter { id, saved in
+      return incompleteSigByID[id] == saved.signature
     }
   }
 
@@ -1868,15 +2097,17 @@ final class ContactListViewModel {
     }
   }
 
-  private func scheduleCachedCountryCodesAndDuplicatesReevaluation() {
+  private func scheduleCachedReevaluation() {
     reevaluationTask?.cancel()
     if isFetchingContacts {
       return
     }
 
+    let cachedValid = allValidContactsCache
+    let cachedExplicitInvalids = explicitInvalidContactsCache
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
-    guard !cachedNonExplicit.isEmpty || cachedDeviceContacts.count >= 2 else {
+    guard !cachedNonExplicit.isEmpty || !cachedDeviceContacts.isEmpty else {
       return
     }
 
@@ -1887,10 +2118,19 @@ final class ContactListViewModel {
     let savedCountryChecks = userCountryChecksByID
     let savedDuplicateChecks = userDuplicateChecksByID
     let savedDuplicateCustomizations = duplicateCustomizationsByID
+    let savedPolishChecks = userCardPolishChecksByID
+    let savedIncompleteChecks = userIncompleteChecksByID
 
     reevaluationTask = Task { @MainActor in
       let worker = Task.detached(priority: .userInitiated) {
-        () -> ([CountryCodeItem], [Contact], [DuplicateGroup]?)? in
+        () -> (
+          [CountryCodeItem],
+          [Contact],
+          [InvalidNumberItem],
+          [DuplicateGroup],
+          [CardPolishItem],
+          [IncompleteCardItem]
+        )? in
         if Task.isCancelled {
           return nil
         }
@@ -1908,30 +2148,45 @@ final class ContactListViewModel {
           return nil
         }
 
-        var refreshedGroups: [DuplicateGroup]?
-        if cachedDeviceContacts.count >= 2 {
-          var groups = DuplicateDetector.detectGroups(
-            from: cachedDeviceContacts,
-            defaultRegionCode: defaultRegion,
-            pinnedRegionCodes: pinnedRegions,
-            countryProfile: profile
-          )
-          Self.applySavedDuplicateCustomizationsAndChecks(
-            customizations: savedDuplicateCustomizations,
-            savedChecks: savedDuplicateChecks,
-            defaultRegionCode: defaultRegion,
-            pinnedRegionCodes: pinnedRegions,
-            countryProfile: profile,
-            to: &groups
-          )
-          refreshedGroups = groups
-        }
+        var groups = DuplicateDetector.detectGroups(
+          from: cachedDeviceContacts,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: profile
+        )
+        Self.applySavedDuplicateCustomizationsAndChecks(
+          customizations: savedDuplicateCustomizations,
+          savedChecks: savedDuplicateChecks,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: profile,
+          to: &groups
+        )
+
+        var polish = CardPolishEngine.detectItems(
+          from: cachedDeviceContacts,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: profile
+        )
+        Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
+
+        var incomplete = IncompleteCardsEngine.detectItems(from: cachedDeviceContacts)
+        Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
+
+        let combinedRawInvalids = cachedExplicitInvalids + unresolvedInvalids
+        let analyzedInvalids = InvalidNumberAnalyzer.analyze(
+          contacts: combinedRawInvalids,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: profile
+        )
 
         if Task.isCancelled {
           return nil
         }
 
-        return (newItems, unresolvedInvalids, refreshedGroups)
+        return (newItems, unresolvedInvalids, analyzedInvalids, groups, polish, incomplete)
       }
 
       let outcome = await withTaskCancellationHandler {
@@ -1942,7 +2197,14 @@ final class ContactListViewModel {
 
       guard
         !Task.isCancelled,
-        let (rawNewItems, rawUnresolvedInvalids, rawRefreshedGroups) = outcome
+        let (
+          rawNewItems,
+          rawUnresolvedInvalids,
+          analyzedInvalids,
+          rawRefreshedGroups,
+          rawPolish,
+          rawIncomplete
+        ) = outcome
       else {
         return
       }
@@ -1953,10 +2215,10 @@ final class ContactListViewModel {
         to: &newItems,
         unresolvedInvalids: &unresolvedInvalids
       )
-      var combinedInvalid = explicitInvalidContactsCache + unresolvedInvalids
+      var combinedInvalid = cachedExplicitInvalids + unresolvedInvalids
       combinedInvalid.sort(by: Self.localeNameOrder)
 
-      var refreshedGroups = rawRefreshedGroups ?? duplicateGroups
+      var refreshedGroups = rawRefreshedGroups
       Self.applySavedDuplicateCustomizationsAndChecks(
         customizations: duplicateCustomizationsByID,
         savedChecks: userDuplicateChecksByID,
@@ -1966,12 +2228,25 @@ final class ContactListViewModel {
         to: &refreshedGroups
       )
 
+      var refreshedPolish = rawPolish
+      Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &refreshedPolish)
+
+      var refreshedIncomplete = rawIncomplete
+      Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &refreshedIncomplete)
+
+      var invalidMap: [String: InvalidNumberItem] = [:]
+      for entry in analyzedInvalids {
+        invalidMap[entry.id] = entry
+      }
+
       publishFilteredResults(
-        stagedValid: allValidContactsCache,
+        stagedValid: cachedValid,
         countryItems: newItems,
         duplicates: refreshedGroups,
         invalids: combinedInvalid,
-        polishItems: cardPolishItems
+        precomputedInvalidMap: invalidMap,
+        polishItems: refreshedPolish,
+        incompleteItems: refreshedIncomplete
       )
     }
   }
@@ -2028,7 +2303,7 @@ final class ContactListViewModel {
     unresolvedInvalids = remainingInvalids
   }
 
-  // MARK: - Nonisolated Resolution & Sorting Helpers
+  // MARK: - Nonisolated Resolution, Filtering & Sorting Helpers
 
   nonisolated private static func makeIgnoreDigest(
     category: CleanupCategory,
@@ -2137,7 +2412,6 @@ final class ContactListViewModel {
         continue
       }
 
-      // Never carry a checked state from an auto-ready group onto a group that downgraded to Needs Review.
       if groups[index].needsReview && !previous.wasNeedsReview && previous.isChecked {
         groups[index].isChecked = false
       } else {
@@ -2165,21 +2439,24 @@ final class ContactListViewModel {
     }
   }
 
-  nonisolated private static func cardPolishItemMatchesSearch(
-    _ item: CardPolishItem,
-    query: String
-  ) -> Bool {
-    var fields: [String] = [
-      item.displayName,
-      item.proposedDisplayName,
-    ]
-    for change in item.changes {
-      fields.append(change.badge)
-      fields.append(change.beforeSummary)
-      fields.append(change.afterSummary)
-    }
+  nonisolated private static func applySavedIncompleteChecks(
+    _ savedChecks: [String: SavedCardCheck],
+    to items: inout [IncompleteCardItem]
+  ) {
+    for index in items.indices {
+      guard let previous = savedChecks[items[index].id],
+        previous.signature == items[index].stateSignature
+      else {
+        continue
+      }
 
-    return matchesSearch(query: query, fields: fields)
+      let isNeedsReview = !items[index].kind.isReadyToRemoveByDefault
+      if isNeedsReview && !previous.wasNeedsReview && previous.isChecked {
+        items[index].isChecked = false
+      } else {
+        items[index].isChecked = previous.isChecked
+      }
+    }
   }
 
   nonisolated private static func matchesSearch(query rawQuery: String, fields: [String]) -> Bool {
@@ -2256,6 +2533,37 @@ final class ContactListViewModel {
     }
 
     return matchesSearch(query: query, fields: fields)
+  }
+
+  nonisolated private static func cardPolishItemMatchesSearch(
+    _ item: CardPolishItem,
+    query: String
+  ) -> Bool {
+    var fields: [String] = [
+      item.displayName,
+      item.proposedDisplayName,
+    ]
+    for change in item.changes {
+      fields.append(change.badge)
+      fields.append(change.beforeSummary)
+      fields.append(change.afterSummary)
+    }
+
+    return matchesSearch(query: query, fields: fields)
+  }
+
+  nonisolated private static func incompleteItemMatchesSearch(
+    _ item: IncompleteCardItem,
+    query: String
+  ) -> Bool {
+    return matchesSearch(
+      query: query,
+      fields: [
+        item.displayTitle,
+        item.detailSummary,
+        item.kind.badgeTitle,
+      ]
+    )
   }
 
   nonisolated private static func localeNameOrder(_ lhs: Contact, _ rhs: Contact) -> Bool {
