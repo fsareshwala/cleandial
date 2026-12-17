@@ -224,17 +224,8 @@ struct ContactListView: View {
           }
         }
 
-        ToolbarItemGroup(placement: .topBarTrailing) {
+        ToolbarItem(placement: .topBarTrailing) {
           toolsMenuButton
-
-          Button(action: {
-            activeSheet = .about
-            FirebaseAnalyticsLogger.shared.log(.viewAbout)
-          }) {
-            Image(systemName: "info.circle")
-          }
-          .disabled(isOperationInProgress)
-          .accessibilityLabel("About Clean Dial")
         }
       }
     }
@@ -300,11 +291,20 @@ struct ContactListView: View {
           Label("Filter by Account", systemImage: "person.crop.rectangle.stack")
         }
       }
+
+      Divider()
+
+      Button {
+        activeSheet = .about
+        FirebaseAnalyticsLogger.shared.log(.viewAbout)
+      } label: {
+        Label("About Clean Dial", systemImage: "info.circle")
+      }
     } label: {
-      Image(systemName: "ellipsis.circle")
+      Image(systemName: "ellipsis.rectangle")
     }
     .disabled(isOperationInProgress)
-    .accessibilityLabel("Cleanup tools and backup")
+    .accessibilityLabel("More options")
   }
 
   // MARK: - Dashboard Header Section

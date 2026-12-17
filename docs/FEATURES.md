@@ -97,7 +97,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 
 ### 6. Modernized About Sheet, Privacy Policy & Other Apps
 
-- Top-trailing `info.circle` presents `AboutView` (`Sheet.about`) in one `Form`: hero card
+- Top-trailing `ellipsis.rectangle` menu (**About Clean Dial**) presents `AboutView` (`Sheet.about`)
+  in one `Form`: hero card
   (`AppIconInApp`, `Clean Dial`, `Util.appVersion()` + `100% On-Device` badges); `About` rows
   (**Privacy Policy** → `PrivacyPolicyView` covering non-note contact/container scope, in-memory
   contact/undo state, local country preferences, SHA-256 ignore hashes, user-initiated `.vcf`
@@ -105,8 +106,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   Bug**; **Source Code**); and `Other Apps from the Developer` (`OtherAppsView`, listing `Forecash`
   and logging `.tapOtherApp(name: app.appName)`).
 - **Rationale:** Scales with Dynamic Type while keeping privacy disclosures aligned with storage.
-- **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `Util.swift`, `Sheet.swift`, `ios-shared`
-  (`OtherApps`).
+- **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `ContactListView.swift`, `Util.swift`,
+  `Sheet.swift`, `ios-shared` (`OtherApps`).
 
 ### 7. De-Identified Usage Analytics, Crash Reporting & Privacy Manifest
 

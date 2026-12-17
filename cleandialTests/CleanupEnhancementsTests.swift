@@ -2,6 +2,7 @@ import Contacts
 import Foundation
 import PhoneNumberKit
 import Testing
+import UIKit
 
 @testable import cleandial
 
@@ -672,5 +673,6 @@ struct CleanupEnhancementsTests {
     #expect(
       AnalyticsEvent.filterContainer(isFiltered: true).parameters?["filtered"] as? Bool == true
     )
+    #expect(UIImage(systemName: "ellipsis.rectangle") != nil)
   }
 }
