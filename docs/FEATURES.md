@@ -25,10 +25,10 @@ in `cleandialTests/cleandialTests.swift`.
 
 ### 2. Contacts Health Hub, Inline Smart Tiles & Format Selection
 
-- Top `ContactListView` header renders `HealthSummaryCard` (circular `AddressBookHealth` ring capped
-  at 99% while issues remain, initial-scan spinner, monospaced summary) above a 2×2 `SmartTileGrid`
-  driven by `CleanupCategory` (`Format Numbers` [**Default**], `Country Codes`, `Duplicates`,
-  `Invalid`).
+- Top `ContactListView` header renders `HealthSummaryCard` (circular `AddressBookHealth` ring
+  evaluated over `max(totalContacts, totalContactCards, issueCount)` and capped at 99% while issues
+  remain, initial-scan spinner, monospaced summary) above a 2×2 `SmartTileGrid` driven by
+  `CleanupCategory` (`Format Numbers` [**Default**], `Country Codes`, `Duplicates`, `Invalid`).
 - Tile taps swap the active section and floating `safeAreaInset` CTA in-place (`.selection` haptics,
   zero push navigation). Under `Format Numbers`, segmented `FormatTypePicker` selects
   `PhoneNumberFormat` (`International` [**Default**] and `e.164`, preserving phone extensions via

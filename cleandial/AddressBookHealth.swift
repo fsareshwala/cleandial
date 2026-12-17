@@ -30,15 +30,7 @@ struct AddressBookHealth: Equatable, Sendable {
   }
 
   private var evaluatedDenominator: Int {
-    if totalContacts > 0 {
-      return max(totalContacts, issueCount)
-    }
-
-    if totalContactCards > 0 {
-      return max(totalContactCards, issueCount)
-    }
-
-    return issueCount
+    max(totalContacts, totalContactCards, issueCount)
   }
 
   var cleanCount: Int {
@@ -102,7 +94,7 @@ struct AddressBookHealth: Equatable, Sendable {
       return "\(totalContacts) \(numberWord) • All clean"
     }
 
-    if issueCount > totalContacts && duplicateGroupCount > 0 {
+    if (issueCount > totalContacts || totalContactCards > totalContacts) && duplicateGroupCount > 0 {
       let cardCount = max(totalContactCards, duplicateGroupCount * 2)
       return "\(totalContacts) \(numberWord), \(cardCount) contacts • \(reviewItemsSuffix)"
     }

@@ -1510,6 +1510,18 @@ struct SupportingTypesTests {
     #expect(mixed.issueCount == 15)
     #expect(mixed.cleanCount == 85)
     #expect(mixed.summaryText == "100 numbers • 15 items to review")
+
+    let mostlyPhonelessWithOneCleanPhone = AddressBookHealth(
+      totalContacts: 1,
+      totalContactCards: 101,
+      pendingFormatCount: 0,
+      duplicateGroupCount: 1,
+      invalidCount: 0
+    )
+    #expect(mostlyPhonelessWithOneCleanPhone.percentage == 99)
+    #expect(
+      mostlyPhonelessWithOneCleanPhone.summaryText == "1 number, 101 contacts • 1 item to review"
+    )
   }
 
   @Test func cleanupCategoryMetadataCoversCurrentTools() {
