@@ -11,7 +11,9 @@ in `cleandialTests/cleandialTests.swift`.
 
 ### 1. Contacts Permission Flow & Authorization States
 
-- `MainView` routes on `CNContactStore.authorizationStatus(for: .contacts)`:
+- `MainView` routes on `CNContactStore.authorizationStatus(for: .contacts)` (with
+  `NSContactsUsageDescription` disclosing on-device phone formatting, country-code inference, and
+  duplicate detection/merging):
   - `.authorized` / `.limited` → `ContactListView`.
   - `.notDetermined` → `LandingView` (`LogoHeaderView`, three `FeatureView` callouts on formatting,
     format switching, and on-device privacy, plus **Continue** requesting access asynchronously and
@@ -21,7 +23,8 @@ in `cleandialTests/cleandialTests.swift`.
   - `.restricted` → `RestrictedView` (`MessageView` explaining parental/device restrictions).
 - **Rationale:** Explains Contacts access and on-device privacy before triggering the system prompt.
 - **Files:** `MainView.swift`, `LandingView.swift`, `ActionView.swift`, `MessageView.swift`,
-  `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`.
+  `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`,
+  `cleandial.xcodeproj/project.xcproj`.
 
 ### 2. Contacts Health Hub, Inline Smart Tiles & Format Selection
 

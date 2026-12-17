@@ -1472,6 +1472,11 @@ struct SupportingTypesTests {
     #expect(info?["FIREBASE_ANALYTICS_COLLECTION_ENABLED"] as? Bool == false)
     #expect(info?["FirebaseCrashlyticsCollectionEnabled"] as? Bool == false)
     #expect(info?["GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED"] as? Bool == false)
+
+    let usageDescription = info?["NSContactsUsageDescription"] as? String ?? ""
+    #expect(usageDescription.contains("format phone numbers"))
+    #expect(usageDescription.contains("country codes"))
+    #expect(usageDescription.contains("duplicate"))
   }
 
   @Test func appPrivacyManifestDeclaresUserDefaultsAndUnlinkedTelemetry() throws {
