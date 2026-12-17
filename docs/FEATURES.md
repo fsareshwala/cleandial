@@ -202,8 +202,9 @@ in `cleandialTests/cleandialTests.swift`.
   groups): `ContactMerger` updates the richest survivor `CNContact` in-place (preserving unentitled
   survivor notes while disclosing in UI copy that iOS restricts transferring notes from removed
   cards, preserving survivor `CNLabeledValue` IDs via `settingLabel`/`settingValue`, keeping
-  distinct phone extensions and vanity/SIP strings while collapsing duplicate phones to explicit `+`,
-  structuring single-field full names without duplicating tokens, upgrading 1-letter initial names
+  distinct phone extensions and vanity/SIP strings while collapsing duplicate phones only to valid
+  parsed explicit `+` numbers, structuring single-field full names without duplicating tokens,
+  upgrading 1-letter initial names
   and yearless birthdays, normalizing `.organization` → `.person` when person names are present,
   combining distinct emails/URLs/social/IM/relations/dates, enriching compatible postal addresses
   without colliding cross-state/country entries, and lazy-fetching donor + survivor

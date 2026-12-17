@@ -522,10 +522,18 @@ enum DuplicateDetector {
 
     let asciiDigits = extractDigitsOnly(from: splitExt.body)
     if asciiDigits.count >= 7 && !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized) {
-      let fallbackKey = "raw:\(asciiDigits)#ext:\(explicitExt)"
-      buckets.insert("raw:\(asciiDigits)")
+      let hasPlus = sanitized.hasPrefix("+")
+      let rawBucket: String
+      if hasPlus {
+        rawBucket = "raw:+\(asciiDigits)"
+      } else {
+        rawBucket = "raw:\(asciiDigits)"
+      }
+
+      let fallbackKey = "\(rawBucket)#ext:\(explicitExt)"
+      buckets.insert(rawBucket)
       let nationalOpt: String?
-      if asciiDigits.count >= 8 {
+      if asciiDigits.count >= 8 && !hasPlus {
         buckets.insert("nat:\(asciiDigits)")
         nationalOpt = asciiDigits
       } else {
@@ -538,7 +546,7 @@ enum DuplicateDetector {
         candidateE164s: [],
         nationalDigits: nationalOpt,
         extensionDigits: explicitExt,
-        hasExplicitPlus: sanitized.hasPrefix("+")
+        hasExplicitPlus: hasPlus
       )
       return (record, buckets)
     }
@@ -1504,13 +1512,16 @@ enum ContactMerger {
 
         if let existingIdx = findMatchingPhoneIndex(for: resolvedRecord) {
           let existing = mergedPhones[existingIdx]
+          let existingRecord = mergedPhoneRecords[existingIdx]
           let existingStr = existing.value.stringValue
-          let existingHasPlus = CountryCodeResolver.hasExplicitPlusPrefix(existingStr)
-          let candidateHasPlus = CountryCodeResolver.hasExplicitPlusPrefix(rawVal)
+          let existingIsValidPlus =
+            existingRecord.hasExplicitPlus && existingRecord.e164Base != nil
+          let candidateIsValidPlus =
+            resolvedRecord.hasExplicitPlus && resolvedRecord.e164Base != nil
 
           let chosenValue: CNPhoneNumber
           let didUpgradeToPlus: Bool
-          if !existingHasPlus && candidateHasPlus {
+          if !existingIsValidPlus && candidateIsValidPlus {
             chosenValue = CNPhoneNumber(stringValue: rawVal)
             didUpgradeToPlus = true
           } else {

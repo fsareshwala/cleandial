@@ -2325,6 +2325,32 @@ struct DuplicateContactsTests {
     #expect(ambiguousCountryGroup.confidence == .needsReview)
     #expect(!ambiguousCountryGroup.isChecked)
 
+    // 1c. A malformed '+' typo ("+212-555-0164", invalid in Morocco +212) never overwrites a valid
+    // dialable local number ("(212) 555-0164") when cards sharing an email are merged.
+    let validLocalNY = makeCNContact(
+      givenName: "Camila",
+      familyName: "Alvarez",
+      organizationName: "Studio Linea",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "(212) 555-0164")],
+      emails: ["camila@studiolinea.co"]
+    )
+    let malformedPlusNY = makeCNContact(
+      givenName: "Camila",
+      familyName: "Alvarez",
+      phoneNumbers: [(label: CNLabelWork, value: "+212-555-0164")],
+      emails: ["camila@studiolinea.co"]
+    )
+    let malformedPlusGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [validLocalNY, malformedPlusNY],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let mergedNYPhones = malformedPlusGroup.mergeOperation.survivorMutableContact.phoneNumbers.map {
+      $0.value.stringValue
+    }
+    #expect(mergedNYPhones.contains("(212) 555-0164"))
+
     // 2. Two 0-phone, 0-email cards with the same name require review (never auto-checked as Exact duplicate).
     let johnNY = makeCNContact(
       givenName: "John",
