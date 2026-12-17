@@ -55,8 +55,8 @@ in `cleandialTests/cleandialTests.swift`.
   (`AGENTS.md §3`), queues follow-up passes when edits or saves complete during an active scan,
   builds `AddressBookCountryProfile` across both phone-bearing and 0-phone contact cards, resolves
   non-`+` numbers into `countryCodeItems` or `invalidContacts` (re-evaluating if active regions
-  changed mid-scan and re-applying live user toggles before publishing), detects `duplicateGroups`
-  across unique `CNContact` cards (`§10`)
+  changed mid-scan and re-applying live user toggles and out-of-pool overrides before publishing),
+  detects `duplicateGroups` across unique `CNContact` cards (`§10`)
   off-thread, preserves user selections/overrides across refreshes via deterministic `Contact.id`
   validated against the raw phone string (retaining failed items' selections on partial saves and
   clearing all cached state on permission revocation), sorts via `localizedCaseInsensitiveCompare`

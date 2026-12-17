@@ -1318,6 +1318,29 @@ struct ContactListViewModelTests {
     await lazyVM.loadInitialContactsIfNeeded()
     #expect(lazyStore.fetchCallCount == 1)
     #expect(lazyVM.validContacts.map(\.name) == ["MountedOnce"])
+
+    // A manual country override applied after a background region re-evaluation snapshots overrides
+    // rescues an out-of-pool contact instead of stranding it in invalidContacts.
+    let overrideRaceStore = MockContactStore()
+    let bareSGContact = makeContact(givenName: "OutOfPoolSG", phoneNumber: "91234567")
+    overrideRaceStore.contactsToStream = [bareSGContact]
+    let overrideRacePrefs = makeIsolatedPreferences(defaultRegion: "US")
+    overrideRacePrefs.savePinnedRegionCodes(["SG"])
+    let overrideRaceVM = ContactListViewModel(
+      contactStore: overrideRaceStore,
+      analytics: MockAnalyticsLogger(),
+      preferences: overrideRacePrefs
+    )
+    await overrideRaceVM.getContacts()
+    #expect(overrideRaceVM.countryCodeItems.count == 1)
+
+    overrideRaceVM.togglePinnedCountryRegionCode("SG")
+    overrideRaceVM.selectCountryCode("SG", for: bareSGContact.id)
+    try? await Task.sleep(nanoseconds: 50_000_000)
+
+    #expect(overrideRaceVM.invalidContacts.isEmpty)
+    #expect(overrideRaceVM.countryCodeItems.first?.isUserOverridden == true)
+    #expect(overrideRaceVM.countryCodeItems.first?.selectedCandidate.regionCode == "SG")
   }
 }
 

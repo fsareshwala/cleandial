@@ -926,7 +926,10 @@ final class ContactListViewModel {
     }
 
     applyLiveFormatChecks(to: &stagedValidContacts)
-    applyLiveCountryOverridesAndChecks(to: &resolvedItems)
+    applyLiveCountryOverridesAndChecks(
+      to: &resolvedItems,
+      unresolvedInvalids: &unresolvedInvalids
+    )
     Self.applySavedDuplicateChecks(userDuplicateChecksByID, to: &detectedDuplicates)
 
     nonExplicitContactsCache = pendingNonExplicit
@@ -1089,14 +1092,20 @@ final class ContactListViewModel {
         worker.cancel()
       }
 
-      guard !Task.isCancelled, let (rawNewItems, unresolvedInvalids, rawRefreshedGroups) = outcome
+      guard
+        !Task.isCancelled,
+        let (rawNewItems, rawUnresolvedInvalids, rawRefreshedGroups) = outcome
       else {
         return
       }
 
       if !cachedNonExplicit.isEmpty {
         var newItems = rawNewItems
-        applyLiveCountryOverridesAndChecks(to: &newItems)
+        var unresolvedInvalids = rawUnresolvedInvalids
+        applyLiveCountryOverridesAndChecks(
+          to: &newItems,
+          unresolvedInvalids: &unresolvedInvalids
+        )
         countryCodeItems = newItems.sorted { lhs, rhs in
           Self.localeNameOrder(lhs.contact, rhs.contact)
         }
@@ -1122,7 +1131,10 @@ final class ContactListViewModel {
     }
   }
 
-  private func applyLiveCountryOverridesAndChecks(to items: inout [CountryCodeItem]) {
+  private func applyLiveCountryOverridesAndChecks(
+    to items: inout [CountryCodeItem],
+    unresolvedInvalids: inout [Contact]
+  ) {
     for index in items.indices {
       let itemID = items[index].id
       let rawPhone = items[index].contact.phoneNumber
@@ -1137,6 +1149,28 @@ final class ContactListViewModel {
         items[index].isChecked = saved.isChecked
       }
     }
+
+    var remainingInvalids: [Contact] = []
+    for contact in unresolvedInvalids {
+      if let manual = manualCountryOverridesByID[contact.id],
+        manual.rawPhoneNumber == contact.phoneNumber
+      {
+        items.append(
+          CountryCodeItem(
+            contact: contact,
+            selectedCandidate: manual.candidate,
+            candidates: [manual.candidate],
+            confidence: .high,
+            isChecked: manual.isChecked,
+            isUserOverridden: true
+          )
+        )
+      } else {
+        remainingInvalids.append(contact)
+      }
+    }
+
+    unresolvedInvalids = remainingInvalids
   }
 
   // MARK: - Nonisolated Resolution & Sorting Helpers
