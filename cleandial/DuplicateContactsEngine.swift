@@ -328,10 +328,12 @@ enum DuplicateDetector {
   }
 
   fileprivate struct ContactFingerprint {
+    let prefixFolded: String
     let givenFolded: String
     let middleFolded: String
     let familyFolded: String
     let suffixFolded: String
+    let nicknameFolded: String
     let foldedPersonFullName: String
     let foldedOrgName: String
     let isOrganizationCard: Bool
@@ -389,10 +391,12 @@ enum DuplicateDetector {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
   ) -> ContactFingerprint {
+    let prefix = foldToken(safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix })
     let given = foldToken(safeString(contact, key: CNContactGivenNameKey) { $0.givenName })
     let middle = foldToken(safeString(contact, key: CNContactMiddleNameKey) { $0.middleName })
     let family = foldToken(safeString(contact, key: CNContactFamilyNameKey) { $0.familyName })
     let suffix = foldToken(safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix })
+    let nickname = foldToken(safeString(contact, key: CNContactNicknameKey) { $0.nickname })
     let org = foldToken(
       safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
     )
@@ -452,10 +456,12 @@ enum DuplicateDetector {
     }
 
     return ContactFingerprint(
+      prefixFolded: prefix,
       givenFolded: given,
       middleFolded: middle,
       familyFolded: family,
       suffixFolded: suffix,
+      nicknameFolded: nickname,
       foldedPersonFullName: foldedPersonFullName,
       foldedOrgName: org,
       isOrganizationCard: isOrgCard,
@@ -641,6 +647,26 @@ enum DuplicateDetector {
         }
 
         if !pA.hasExplicitPlus || !pB.hasExplicitPlus {
+          if let eA = pA.e164Base, pB.e164Base == nil, pB.candidateE164s.contains(eA) {
+            if pA.extensionDigits == pB.extensionDigits {
+              sawAmbiguousNationalMatch = true
+            } else if pA.extensionDigits.isEmpty || pB.extensionDigits.isEmpty {
+              sawExtensionMismatch = true
+            }
+
+            continue
+          }
+
+          if let eB = pB.e164Base, pA.e164Base == nil, pA.candidateE164s.contains(eB) {
+            if pA.extensionDigits == pB.extensionDigits {
+              sawAmbiguousNationalMatch = true
+            } else if pA.extensionDigits.isEmpty || pB.extensionDigits.isEmpty {
+              sawExtensionMismatch = true
+            }
+
+            continue
+          }
+
           if let nA = pA.nationalDigits, let nB = pB.nationalDigits, nA == nB {
             if let eA = pA.e164Base,
               !pB.candidateE164s.isEmpty,
@@ -849,15 +875,41 @@ enum DuplicateDetector {
     return nil
   }
 
+  private static func middleNamesConflict(_ middleA: String, _ middleB: String) -> Bool {
+    if middleA.isEmpty || middleB.isEmpty || middleA == middleB {
+      return false
+    }
+
+    if middleA.hasPrefix(middleB) || middleB.hasPrefix(middleA) {
+      return false
+    }
+
+    return true
+  }
+
   private static func compareNames(
     _ a: ContactFingerprint,
     _ b: ContactFingerprint
   ) -> NameCompatibility {
+    if !a.prefixFolded.isEmpty && !b.prefixFolded.isEmpty && a.prefixFolded != b.prefixFolded {
+      return .distinctNames
+    }
+
     let aHasPerson = !a.foldedPersonFullName.isEmpty
     let bHasPerson = !b.foldedPersonFullName.isEmpty
 
     if !aHasPerson && !bHasPerson {
+      if !a.nicknameFolded.isEmpty && !b.nicknameFolded.isEmpty
+        && a.nicknameFolded != b.nicknameFolded
+      {
+        return .distinctNames
+      }
+
       if a.foldedOrgName.isEmpty && b.foldedOrgName.isEmpty {
+        if !a.nicknameFolded.isEmpty && a.nicknameFolded == b.nicknameFolded {
+          return .exact
+        }
+
         return .bothEmpty
       }
 
@@ -877,6 +929,24 @@ enum DuplicateDetector {
       let bIsOrg = !bHasPerson && (!b.foldedOrgName.isEmpty || b.isOrganizationCard)
       if aIsOrg || bIsOrg {
         return .organizationAndPerson
+      }
+
+      if !aHasPerson && !a.nicknameFolded.isEmpty {
+        if a.nicknameFolded != b.nicknameFolded
+          && a.nicknameFolded != b.givenFolded
+          && a.nicknameFolded != b.foldedPersonFullName
+        {
+          return .distinctNames
+        }
+      }
+
+      if !bHasPerson && !b.nicknameFolded.isEmpty {
+        if b.nicknameFolded != a.nicknameFolded
+          && b.nicknameFolded != a.givenFolded
+          && b.nicknameFolded != a.foldedPersonFullName
+        {
+          return .distinctNames
+        }
       }
 
       return .oneEmpty
@@ -903,12 +973,26 @@ enum DuplicateDetector {
     // Same non-empty family name where one given name is empty or a 1-character initial of the other
     if !a.familyFolded.isEmpty && a.familyFolded == b.familyFolded {
       if a.givenFolded.isEmpty || b.givenFolded.isEmpty {
+        if (a.givenFolded.isEmpty && !a.prefixFolded.isEmpty)
+          || (b.givenFolded.isEmpty && !b.prefixFolded.isEmpty)
+        {
+          return .distinctNames
+        }
+
+        if middleNamesConflict(a.middleFolded, b.middleFolded) {
+          return .distinctNames
+        }
+
         return .compatibleSubsetOrInitial
       }
 
       if (a.givenFolded.count == 1 && b.givenFolded.hasPrefix(a.givenFolded))
         || (b.givenFolded.count == 1 && a.givenFolded.hasPrefix(b.givenFolded))
       {
+        if middleNamesConflict(a.middleFolded, b.middleFolded) {
+          return .distinctNames
+        }
+
         return .compatibleSubsetOrInitial
       }
 
@@ -919,12 +1003,20 @@ enum DuplicateDetector {
     if a.familyFolded.isEmpty && !b.familyFolded.isEmpty && !a.givenFolded.isEmpty
       && a.givenFolded == b.givenFolded
     {
+      if middleNamesConflict(a.middleFolded, b.middleFolded) {
+        return .distinctNames
+      }
+
       return .compatibleSubsetOrInitial
     }
 
     if b.familyFolded.isEmpty && !a.familyFolded.isEmpty && !b.givenFolded.isEmpty
       && b.givenFolded == a.givenFolded
     {
+      if middleNamesConflict(a.middleFolded, b.middleFolded) {
+        return .distinctNames
+      }
+
       return .compatibleSubsetOrInitial
     }
 
@@ -1271,46 +1363,6 @@ enum ContactMerger {
       }
     }
 
-    if survivor.isKeyAvailable(CNContactGivenNameKey)
-      && merged.givenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    {
-      let existingTokens = personNameTokens(
-        given: merged.givenName,
-        middle: merged.middleName,
-        family: merged.familyName
-      )
-      for donor in absorbed where donor.isKeyAvailable(CNContactGivenNameKey) {
-        let candidate = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
-        if !candidateTokens.isEmpty && !existingTokens.starts(with: candidateTokens) {
-          merged.givenName = candidate
-          newlyAddedFieldCount += 1
-          break
-        }
-      }
-    }
-
-    if survivor.isKeyAvailable(CNContactFamilyNameKey)
-      && merged.familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    {
-      let existingTokens = personNameTokens(
-        given: merged.givenName,
-        middle: merged.middleName,
-        family: merged.familyName
-      )
-      for donor in absorbed where donor.isKeyAvailable(CNContactFamilyNameKey) {
-        let candidate = donor.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
-        if !candidateTokens.isEmpty
-          && Array(existingTokens.suffix(candidateTokens.count)) != candidateTokens
-        {
-          merged.familyName = candidate
-          newlyAddedFieldCount += 1
-          break
-        }
-      }
-    }
-
     func tokensOverlapInitialOrExact(_ a: String, _ b: String) -> Bool {
       guard !a.isEmpty && !b.isEmpty else {
         return false
@@ -1359,20 +1411,66 @@ enum ContactMerger {
       return words
     }
 
+    if survivor.isKeyAvailable(CNContactGivenNameKey)
+      && merged.givenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
+      let existingTokens = personNameTokens(
+        given: merged.givenName,
+        middle: merged.middleName,
+        family: merged.familyName
+      )
+      for donor in absorbed where donor.isKeyAvailable(CNContactGivenNameKey) {
+        let rawCandidate = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var words = rawCandidate.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
+        let candidate = words.joined(separator: " ")
+        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
+        if !candidateTokens.isEmpty && !existingTokens.starts(with: candidateTokens) {
+          merged.givenName = candidate
+          newlyAddedFieldCount += 1
+          break
+        }
+      }
+    }
+
+    if survivor.isKeyAvailable(CNContactFamilyNameKey)
+      && merged.familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      let existingTokens = personNameTokens(
+        given: merged.givenName,
+        middle: merged.middleName,
+        family: merged.familyName
+      )
+      for donor in absorbed where donor.isKeyAvailable(CNContactFamilyNameKey) {
+        let candidate = donor.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
+        if !candidateTokens.isEmpty
+          && Array(existingTokens.suffix(candidateTokens.count)) != candidateTokens
+        {
+          merged.familyName = candidate
+          newlyAddedFieldCount += 1
+          break
+        }
+      }
+    }
+
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
       && merged.middleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
       let givenTokens = foldToken(merged.givenName).split(separator: " ").map(String.init)
       let familyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
+      let exactBoundaryTokens = Set(givenTokens).union(familyTokens)
       let interiorTokens = Set(givenTokens.dropFirst()).union(familyTokens.dropLast())
       for donor in absorbed where donor.isKeyAvailable(CNContactMiddleNameKey) {
         let candidate = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidateFolded = foldToken(candidate)
+        let duplicatesBoundary = exactBoundaryTokens.contains(candidateFolded)
         let overlapsInterior = interiorTokens.contains { token in
           return tokensOverlapInitialOrExact(token, candidateFolded)
         }
 
-        if !candidateFolded.isEmpty && !overlapsInterior {
+        if !candidateFolded.isEmpty && !duplicatesBoundary && !overlapsInterior {
           merged.middleName = candidate
           newlyAddedFieldCount += 1
           break

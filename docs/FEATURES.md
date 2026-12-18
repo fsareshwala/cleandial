@@ -177,9 +177,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   `CNContactFetchRequest.unifyResults = true`, never matches distinct `+CC`s by national digits, and
   blocks `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email with
-  compatible names and no `Jr.`/`Sr.` or birthday conflict) vs. **Needs Review** (unchecked;
-  name-only, ambiguous bare digits, main vs. extension, org+person, or name/suffix/birthday
-  conflicts).
+  compatible names and no honorific prefix, nickname, middle-name, `Jr.`/`Sr.`, or birthday
+  conflict) vs. **Needs Review** (unchecked; name-only, ambiguous bare digits, main vs. extension,
+  org+person, or name/prefix/nickname/middle/suffix/birthday conflicts).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`): users
   can tap **Make Primary** on any card, choose **Winning Name** / **Winning Photo**, toggle
   individual phones/emails/addresses (keeping `>= 1` contact point), or **Reset**, persisted across

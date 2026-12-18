@@ -2778,5 +2778,117 @@ struct DuplicateContactsTests {
       ).first
     )
     #expect(mismatchedLunarGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday?.year == nil)
+
+    // 6. Conflicting nicknames ("Mom" vs "Dad"), honorific prefixes ("Mr." vs "Mrs."), and initialed
+    // contacts with conflicting middle names ("J. Robert Smith" vs "John Michael Smith") stay in
+    // Needs Review rather than auto-merging, and middle/given backfill never duplicates boundary tokens.
+    let momCard = CNMutableContact()
+    momCard.nickname = "Mom"
+    momCard.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let dadCard = CNMutableContact()
+    dadCard.nickname = "Dad"
+    dadCard.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let nicknameGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [momCard.copy() as! CNContact, dadCard.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(nicknameGroup.confidence == .needsReview)
+    #expect(!nicknameGroup.isChecked)
+
+    let mrSmith = CNMutableContact()
+    mrSmith.namePrefix = "Mr."
+    mrSmith.familyName = "Smith"
+    mrSmith.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let mrsSmith = CNMutableContact()
+    mrsSmith.namePrefix = "Mrs."
+    mrsSmith.familyName = "Smith"
+    mrsSmith.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let prefixGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [mrSmith.copy() as! CNContact, mrsSmith.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(prefixGroup.confidence == .needsReview)
+    #expect(!prefixGroup.isChecked)
+
+    let jRobert = CNMutableContact()
+    jRobert.givenName = "J."
+    jRobert.middleName = "Robert"
+    jRobert.familyName = "Smith"
+    jRobert.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let johnMichael = CNMutableContact()
+    johnMichael.givenName = "John"
+    johnMichael.middleName = "Michael"
+    johnMichael.familyName = "Smith"
+    johnMichael.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+    let middleConflictGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [jRobert.copy() as! CNContact, johnMichael.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(middleConflictGroup.confidence == .needsReview)
+    #expect(!middleConflictGroup.isChecked)
+
+    let mayaFamily = makeCNContact(
+      givenName: "Maya",
+      familyName: "Devi",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0142")]
+    )
+    let mayaMiddle = CNMutableContact()
+    mayaMiddle.givenName = "Maya"
+    mayaMiddle.middleName = "Devi"
+    mayaMiddle.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0142")
+      )
+    ]
+    let mayaMerged = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [mayaFamily, mayaMiddle.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    ).mergeOperation.survivorMutableContact
+    #expect(mayaMerged.givenName == "Maya")
+    #expect(mayaMerged.middleName.isEmpty)
+    #expect(mayaMerged.familyName == "Devi")
+
+    let familyOnlySurvivor = CNMutableContact()
+    familyOnlySurvivor.familyName = "Smith"
+    familyOnlySurvivor.imageData = Data([0x01, 0x02])
+    familyOnlySurvivor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0143")
+      )
+    ]
+    let unstructuredGivenDonor = makeCNContact(
+      givenName: "John Smith",
+      phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0143")]
+    )
+    let familyBackfilled = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [familyOnlySurvivor.copy() as! CNContact, unstructuredGivenDonor],
+        defaultRegionCode: "US"
+      ).first
+    ).mergeOperation.survivorMutableContact
+    #expect(familyBackfilled.givenName == "John")
+    #expect(familyBackfilled.familyName == "Smith")
   }
 }
