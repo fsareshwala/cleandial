@@ -3,50 +3,48 @@
 ## 1. Product Vision & User Intent
 
 **Clean Dial** (`cleandial`): privacy-first, open-source iOS Contacts Health Hub (inspired by
-Android's Twitch 2) for `International` number formatting, country-code inference, lossless
-duplicate merging, inline invalid-number repair, card field/label/case polishing, and
-ghost/incomplete cleanup with previews, checkboxes, session undo, and `.vcf` backups.
+Android's Twitch 2) for `International` formatting, country-code inference, lossless duplicate
+merging, inline invalid-number repair, card polishing, and ghost/incomplete cleanup with previews,
+checkboxes, session undo, and `.vcf` backups.
 
 ## 2. Project Identifiers, Targets & Dependencies
 
-- **App Target:** Xcode project/scheme/target `cleandial` (`cleandial.xcodeproj/project.xcproj`;
+- **App & Tests:** Xcode project/scheme/target `cleandial` (`cleandial.xcodeproj/project.xcproj`;
   folder-synced `cleandial/`, `cleandialTests/`, `cleandialUITests/`;
-  `com.fsareshwala.contactformatter`, iOS 17.6+, iPhone & iPad).
-- **Tests:** `cleandialTests` (`com.fsareshwala.contactformatterTests`, Swift Testing via
-  `import Testing`) and `cleandialUITests` (`com.fsareshwala.contactformatterUITests`,
-  XCTest/XCUIAutomation) on iOS Simulator (no signing team).
-- **Packages:** `PhoneNumberKit` (`PhoneNumberKit-Static`: `PhoneNumberUtility`,
+  `com.fsareshwala.contactformatter`, iOS 17.6+, iPhone & iPad); `cleandialTests`
+  (`com.fsareshwala.contactformatterTests`, Swift Testing via `import Testing`) and
+  `cleandialUITests` (`com.fsareshwala.contactformatterUITests`, XCTest/XCUIAutomation) on iOS
+  Simulator (unsigned).
+- **Packages & CI:** `PhoneNumberKit` (`PhoneNumberKit-Static`: `PhoneNumberUtility`,
   `PhoneNumberFormat`, `PhoneNumber`), `firebase-ios-sdk` (`FirebaseAnalyticsWithoutAdIdSupport`,
-  `FirebaseCrashlytics`; imports `FirebaseCore`, `FirebaseAnalytics`), `ios-shared` (`OtherApps`:
-  `OtherAppsView`, `DeveloperAppsCatalog`).
-- **CI/CD:** `.github/workflows/release.yml` →
+  `FirebaseCrashlytics`; `FirebaseCore`, `FirebaseAnalytics`), `ios-shared` (`OtherApps`:
+  `OtherAppsView`, `DeveloperAppsCatalog`); `.github/workflows/release.yml` →
   `fsareshwala/ios-shared/.github/actions/ios-release@master` (`ASC_ISSUER_ID`, `ASC_KEY_ID`,
   `ASC_PRIVATE_KEY`; `docs/FEATURES.md §8`).
 
 ## 3. Core Architectural Invariants
 
-- **On-Device Privacy:** Process/save strictly on-device via `Contacts.framework`; never transmit or
-  log contact PII, keep undo snapshots in memory only, and persist dismissed suggestions only as
-  SHA-256 digests (`CryptoKit`). Keep `Analytics` and `Crashlytics` disabled under `#if DEBUG` in
-  `cleandial/cleandialApp.swift` and
-  `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED = false` in `cleandial/Info.plist`.
-- **Contacts Keys:** `ContactStoreService.fetchContactRecords()` /
+- **On-Device Privacy:** Process/save strictly on-device (`Contacts.framework`); never transmit/log
+  contact PII, keep undo snapshots in memory only, and store dismissed suggestions only as
+  `CryptoKit` SHA-256 digests. Disable `Analytics`/`Crashlytics` under `#if DEBUG`
+  (`cleandial/cleandialApp.swift`) and keep
+  `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED = false` (`cleandial/Info.plist`).
+- **Contacts Keys & Isolation:** `ContactStoreService.fetchContactRecords()` /
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   and `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, deferring
   `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)`,
-  full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)` / `captureDeletedSnapshots(for:)`,
-  and chunking `.vcf` exports via fresh `CNMutableContact` copies (avoiding bulk image OOM and
-  `CNPropertyNotFetchedException`). Never fetch restricted `CNContactNoteKey`.
-- **Streaming & Re-entrancy:** `fetchContactRecords()` / `fetchContacts()` stream
-  `AsyncStream<StreamedContactRecord>` / `AsyncStream<Contact>` on a cancellation-aware detached
-  `.userInitiated` task; `ContactListViewModel` ingests 50-item batches with coalesced reloads
-  (`isFetchingContacts`). No monolithic fetches.
-- **Shared Utility & Precomputation:** `Contact` (`struct` per
-  `(CNContact, CNLabeledValue<CNPhoneNumber>)`, `id`
+  full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)` / `captureDeletedSnapshots(for:)` /
+  `fetchFullResolutionImageData(for:)`, and chunking `.vcf` exports via fresh `CNMutableContact`
+  copies (avoiding bulk image OOM and `CNPropertyNotFetchedException`). Never fetch restricted
+  `CNContactNoteKey`; set `unifyResults = false` on container-scoped fetches/counts.
+- **Streaming & Precomputation:** Stream `AsyncStream<StreamedContactRecord>` /
+  `AsyncStream<Contact>` on a cancellation-aware detached `.userInitiated` task
+  (`ContactListViewModel` 50-item batches coalesced via `isFetchingContacts`; no monolithic
+  fetches). `Contact` (`struct` per `(CNContact, CNLabeledValue<CNPhoneNumber>)`, `id`
   `"\(deviceContact.identifier):\(devicePhoneNumber.identifier)"`) reuses thread-safe
   `Contact.sharedPhoneNumberUtility` (`RegexManager`; never instantiate `PhoneNumberUtility()` per
-  row) and precomputes display name, label, monogram, `hasExplicitCountryCode`, and
-  extension-preserving `International` output once in `Contact.init` off-thread.
+  row) and precomputes name, label, monogram, `hasExplicitCountryCode`, and extension-preserving
+  `International` output in `Contact.init` off-thread.
 - **Service Boundaries:** Isolate `CNContactStore` behind `ContactStoreProviding`
   (`ContactStoreService`, pure `ContactStoreService.makeUpdatedContact(from:replacing:with:)` /
   `makeUpdatedContacts(from:)`) and analytics behind typed `AnalyticsEvent` + `AnalyticsLogging`
@@ -56,16 +54,12 @@ ghost/incomplete cleanup with previews, checkboxes, session undo, and `.vcf` bac
 ## 4. Feature Provenance & Living Documentation Rule (MANDATORY)
 
 Read `docs/FEATURES.md` before changing behavior or adding features; update it in the same
-task/commit with changes, rationale, and touched files after user-facing edits.
+task/commit with changes, rationale, and touched files.
 
 ## 5. Coding Style Guide (MANDATORY)
 
-Follow `docs/CODING_STYLE.md` across production and test Swift:
-
-- **Explicit `Bool` `return`:** Required in boolean functions, methods, and computed properties.
-- **No `!` on `Bool` returns:** Use multi-line `if` / `else` returning `true` / `false`.
-- **No single-line `if` / `guard`:** Place bodies and closing `}` on separate lines.
-- **Blank line after control blocks:** Required after closing `}` of `if`, `guard`, `for`, `while`,
-  `repeat`/`while`, `switch`, `do`/`catch`, `defer`, and `#if`/`#endif`, except before `}`, `else`,
-  `catch`, or `case`.
-- **No ternary (`? :`):** Use multi-line `if` / `else`.
+Follow `docs/CODING_STYLE.md` across production and test Swift: explicit `Bool` `return` in
+functions/methods/computed properties; no `!` on `Bool` returns (use multi-line `if`/`else`
+returning `true`/`false`); no single-line `if`/`guard`; blank line after closing `}` of `if`,
+`guard`, `for`, `while`, `repeat`/`while`, `switch`, `do`/`catch`, `defer`, and `#if`/`#endif`
+(except before `}`, `else`, `catch`, `case`); no ternary (`? :`).
