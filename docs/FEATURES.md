@@ -29,7 +29,7 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   `Incomplete`; single remaining tile spans full width, and 0-issue tiles hide completely).
 - When the active category reaches 0 items, `selectedCategory` auto-advances to the next actionable
   tile (clearing stale search text), or hides the grid entirely to display a unified `"All Clean"`
-  state when zero issues remain. `.searchable` filters active rows by name, raw or
+  state when zero issues remain (also clearing stale search text). `.searchable` filters active rows by name, raw or
   punctuation-stripped digits, label, country/calling code, diagnosis, or badge (`"No Matching
   Results"` when empty), scoping **Select All** / **Deselect All**, selected counts, floating CTAs,
   and batch cleanup actions strictly to visible matching rows (and hiding the floating CTA when
@@ -256,12 +256,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   recreating absorbed cards before reverting survivor fields, scoped strictly to succeeded IDs on
   partial batch failures), accessible via top-leading **Undo**, post-action banner, and
   `UndoHistorySheet`.
-- **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** runs
-  `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`) into
-  `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).
+- **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (enabled once the initial scan
+  populates contacts) runs `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread
+  (`AGENTS.md §3`) into `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).
 - **Account (`CNContainer`) Filter:** `ContactStoreService.fetchContainers()` lists containers
   (`iCloud`, `CardDAV`, `Exchange`, `On My Device`) with non-unified per-container counts for
-  `AccountFilterBar` and the toolbar menu.
+  `AccountFilterBar` and the toolbar menu, queuing mid-scan container switches and automatically
+  falling back to **All Accounts** with an immediate reload if a selected container disappears.
 - **Rationale:** Eliminates bulk-edit risk with instant undo and `.vcf` exports while keeping zero
   contact PII at rest in app preferences.
 - **Files:** `IgnoredSuggestionsStore.swift`, `UndoAndBackupService.swift`,

@@ -228,7 +228,7 @@ final class ContactListViewModel {
 
     analytics.log(.filterContainer(isFiltered: isFiltered))
     Task {
-      await getContacts()
+      await reloadContactsAfterChange()
     }
   }
 
@@ -663,6 +663,10 @@ final class ContactListViewModel {
   private func normalizeSelectedCategoryIfNeeded() {
     let actionable = actionableCategories
     guard let firstActionable = actionable.first else {
+      if isSearchActive {
+        searchText = ""
+      }
+
       return
     }
 
@@ -740,20 +744,25 @@ final class ContactListViewModel {
   }
 
   func prepareContactForDetailView(_ contact: Contact) -> CNContact? {
-    return prepareCNContactForDetailView(contact.deviceContact)
+    if let hydrated = prepareCNContactForDetailView(contact.deviceContact) {
+      analytics.log(.viewInvalidContactDetail)
+      return hydrated
+    }
+
+    return nil
   }
 
   func prepareCNContactForDetailView(_ deviceContact: CNContact) -> CNContact? {
     if let hydrated = contactStore.fetchContactForDetailView(from: deviceContact) {
-      analytics.log(.viewInvalidContactDetail)
       return hydrated
     }
 
     operationErrorMessage =
       "This contact was modified or deleted outside Clean Dial. Refreshing your contacts."
     Task {
-      await getContacts()
+      await reloadContactsAfterChange()
     }
+
     return nil
   }
 
@@ -888,7 +897,7 @@ final class ContactListViewModel {
     ignoredDigests = ignoredStore.removeDigest(digest)
     activeIgnoredItems.removeAll { $0.digest == digest }
     Task {
-      await getContacts()
+      await reloadContactsAfterChange()
     }
   }
 
@@ -897,7 +906,7 @@ final class ContactListViewModel {
     ignoredDigests = []
     activeIgnoredItems = []
     Task {
-      await getContacts()
+      await reloadContactsAfterChange()
     }
   }
 
@@ -1830,6 +1839,15 @@ final class ContactListViewModel {
         return
       }
 
+      if selectedContainerID != containerFilter {
+        if streamProgressively {
+          validContacts = []
+        }
+
+        pendingReloadAfterFetch = true
+        return
+      }
+
       recordBatch.append(record)
       if recordBatch.count >= batchSize {
         ingestStreamedRecordBatch(
@@ -1851,6 +1869,15 @@ final class ContactListViewModel {
         validContacts = []
       }
 
+      return
+    }
+
+    guard selectedContainerID == containerFilter else {
+      if streamProgressively {
+        validContacts = []
+      }
+
+      pendingReloadAfterFetch = true
       return
     }
 
@@ -1986,6 +2013,15 @@ final class ContactListViewModel {
       return
     }
 
+    guard selectedContainerID == containerFilter else {
+      if streamProgressively {
+        validContacts = []
+      }
+
+      pendingReloadAfterFetch = true
+      return
+    }
+
     var resolvedItems = resolved.countryItems
     var unresolvedInvalids = resolved.unresolvedInvalids
     var detectedDuplicates = resolved.duplicateGroups
@@ -2014,6 +2050,12 @@ final class ContactListViewModel {
       !resolved.containers.contains(where: { $0.id == selectedID })
     {
       selectedContainerID = nil
+      if streamProgressively {
+        validContacts = []
+      }
+
+      pendingReloadAfterFetch = true
+      return
     }
 
     allValidContactsCache = stagedValidContacts
@@ -2046,7 +2088,8 @@ final class ContactListViewModel {
       nonExplicitContacts: pendingNonExplicit,
       duplicateGroups: detectedDuplicates,
       polishItems: detectedPolish,
-      incompleteItems: detectedIncomplete
+      incompleteItems: detectedIncomplete,
+      isContainerFiltered: containerFilter != nil
     )
     hasCompletedInitialLoad = true
   }
@@ -2211,45 +2254,68 @@ final class ContactListViewModel {
     nonExplicitContacts: [Contact],
     duplicateGroups: [DuplicateGroup],
     polishItems: [CardPolishItem],
-    incompleteItems: [IncompleteCardItem]
+    incompleteItems: [IncompleteCardItem],
+    isContainerFiltered: Bool
   ) {
     let validPhoneByID = Dictionary(
       uniqueKeysWithValues: validContacts.map { ($0.id, $0.phoneNumber) }
     )
     userFormatChecksByID = userFormatChecksByID.filter { id, saved in
-      return validPhoneByID[id] == saved.rawPhoneNumber
+      if let currentPhone = validPhoneByID[id] {
+        return currentPhone == saved.rawPhoneNumber
+      }
+
+      return isContainerFiltered
     }
 
     let nonExplicitPhoneByID = Dictionary(
       uniqueKeysWithValues: nonExplicitContacts.map { ($0.id, $0.phoneNumber) }
     )
     userCountryChecksByID = userCountryChecksByID.filter { id, saved in
-      return nonExplicitPhoneByID[id] == saved.rawPhoneNumber
+      if let currentPhone = nonExplicitPhoneByID[id] {
+        return currentPhone == saved.rawPhoneNumber
+      }
+
+      return isContainerFiltered
     }
     manualCountryOverridesByID = manualCountryOverridesByID.filter { id, saved in
-      return nonExplicitPhoneByID[id] == saved.rawPhoneNumber
+      if let currentPhone = nonExplicitPhoneByID[id] {
+        return currentPhone == saved.rawPhoneNumber
+      }
+
+      return isContainerFiltered
     }
 
-    let activeGroupIDs = Set(duplicateGroups.map(\.id))
-    userDuplicateChecksByID = userDuplicateChecksByID.filter { id, _ in
-      return activeGroupIDs.contains(id)
-    }
-    duplicateCustomizationsByID = duplicateCustomizationsByID.filter { id, _ in
-      return activeGroupIDs.contains(id)
+    if !isContainerFiltered {
+      let activeGroupIDs = Set(duplicateGroups.map(\.id))
+      userDuplicateChecksByID = userDuplicateChecksByID.filter { id, _ in
+        return activeGroupIDs.contains(id)
+      }
+      duplicateCustomizationsByID = duplicateCustomizationsByID.filter { id, _ in
+        return activeGroupIDs.contains(id)
+      }
     }
 
     let polishSigByID = Dictionary(
       uniqueKeysWithValues: polishItems.map { ($0.id, $0.changeSignature) }
     )
     userCardPolishChecksByID = userCardPolishChecksByID.filter { id, saved in
-      return polishSigByID[id] == saved.signature
+      if let currentSignature = polishSigByID[id] {
+        return currentSignature == saved.signature
+      }
+
+      return isContainerFiltered
     }
 
     let incompleteSigByID = Dictionary(
       uniqueKeysWithValues: incompleteItems.map { ($0.id, $0.stateSignature) }
     )
     userIncompleteChecksByID = userIncompleteChecksByID.filter { id, saved in
-      return incompleteSigByID[id] == saved.signature
+      if let currentSignature = incompleteSigByID[id] {
+        return currentSignature == saved.signature
+      }
+
+      return isContainerFiltered
     }
   }
 
@@ -2400,6 +2466,7 @@ final class ContactListViewModel {
 
       guard
         !Task.isCancelled,
+        !isFetchingContacts,
         let (
           rawNewItems,
           rawUnresolvedInvalids,
@@ -2411,6 +2478,10 @@ final class ContactListViewModel {
       else {
         return
       }
+
+      var refreshedValid = cachedValid
+      applyLiveFormatChecks(to: &refreshedValid)
+      allValidContactsCache = refreshedValid
 
       var newItems = rawNewItems
       var unresolvedInvalids = rawUnresolvedInvalids
@@ -2443,7 +2514,7 @@ final class ContactListViewModel {
       }
 
       publishFilteredResults(
-        stagedValid: cachedValid,
+        stagedValid: refreshedValid,
         countryItems: newItems,
         duplicates: refreshedGroups,
         invalids: combinedInvalid,

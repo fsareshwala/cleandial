@@ -87,6 +87,7 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var containers: [ContactAccountContainer] = []
   var allRecords: [StreamedContactRecord] = []
   var recordsByContainer: [String: [StreamedContactRecord]] = [:]
+  var streamDelayNanoseconds: UInt64 = 0
   var simulatedDeleteResult: SaveOperationResult?
   var simulatedMergeResult: SaveOperationResult?
   var simulatedUndoResult: SaveOperationResult?
@@ -128,21 +129,39 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   func fetchContactRecords(
     inContainer containerIdentifier: String?
   ) -> AsyncStream<StreamedContactRecord> {
-    let records: [StreamedContactRecord] = lock.withLock {
+    let (records, delay): ([StreamedContactRecord], UInt64) = lock.withLock {
       if let containerIdentifier {
-        return recordsByContainer[containerIdentifier] ?? []
+        return (recordsByContainer[containerIdentifier] ?? [], streamDelayNanoseconds)
       }
 
-      return allRecords
+      return (allRecords, streamDelayNanoseconds)
     }
 
     return AsyncStream { continuation in
-      for record in records {
-        continuation.yield(record)
+      let worker = Task {
+        if delay > 0 {
+          try? await Task.sleep(nanoseconds: delay)
+        }
+
+        for record in records {
+          if Task.isCancelled {
+            break
+          }
+
+          continuation.yield(record)
+        }
+
+        continuation.finish()
       }
 
-      continuation.finish()
+      continuation.onTermination = { _ in
+        worker.cancel()
+      }
     }
+  }
+
+  func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
+    return fallback
   }
 
   func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
@@ -1144,5 +1163,128 @@ struct CleanupEnhancementsTests {
     await viewModel.saveCardPolish()
     let savedPolishBatch = try! #require(store.savedModifiedBatches.last)
     #expect(savedPolishBatch.map(\.identifier) == [aliceCard.identifier])
+  }
+
+  @MainActor
+  @Test func containerSwitchesRegionReevaluationAndDetailAnalyticsPreserveUIState() async {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let icloudCard = makeTestCNContact(
+      givenName: "Cloud",
+      familyName: "User",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550111")]
+    )
+    let gmailCard = makeTestCNContact(
+      givenName: "Mail",
+      familyName: "User",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550122")]
+    )
+    let localBareCard = makeTestCNContact(
+      givenName: "Local",
+      familyName: "Dial",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "415-555-0133")]
+    )
+    let incompleteOnlyCard = makeTestCNContact(givenName: "OnlyName", familyName: "Card")
+
+    let icloudContainer = ContactAccountContainer(
+      id: "container-icloud",
+      name: "iCloud",
+      type: .cardDAV,
+      contactCount: 1
+    )
+    let gmailContainer = ContactAccountContainer(
+      id: "container-gmail",
+      name: "Google",
+      type: .cardDAV,
+      contactCount: 1
+    )
+
+    store.containers = [icloudContainer, gmailContainer]
+    store.recordsByContainer = [
+      icloudContainer.id: makePhoneContacts(from: icloudCard).map(StreamedContactRecord.phoneEntry),
+      gmailContainer.id: makePhoneContacts(from: gmailCard).map(StreamedContactRecord.phoneEntry),
+    ]
+    store.allRecords =
+      makePhoneContacts(from: icloudCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: gmailCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: localBareCard).map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(incompleteOnlyCard)]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+
+    // 1. Switching container mid-fetch queues a follow-up reload for the newly selected container.
+    store.streamDelayNanoseconds = 40_000_000
+    let initialLoadTask = Task {
+      await viewModel.getContacts()
+    }
+    try? await Task.sleep(nanoseconds: 10_000_000)
+    viewModel.setSelectedContainerID(gmailContainer.id)
+    await initialLoadTask.value
+    while viewModel.isLoading {
+      try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+
+    store.streamDelayNanoseconds = 0
+    #expect(viewModel.selectedContainerID == gmailContainer.id)
+    #expect(viewModel.validContacts.map(\.deviceContact.identifier) == [gmailCard.identifier])
+
+    // 2. If the selected container disappears externally, reload falls back to All Accounts immediately.
+    store.containers = [icloudContainer]
+    store.recordsByContainer.removeValue(forKey: gmailContainer.id)
+    await viewModel.getContacts()
+    #expect(viewModel.selectedContainerID == nil)
+    #expect(viewModel.validContacts.count == 2)
+
+    // 3. Unchecking a Format Numbers row survives Default Country re-evaluation.
+    let icloudPhoneEntry = try! #require(
+      viewModel.validContacts.first { contact in
+        return contact.deviceContact.identifier == icloudCard.identifier
+      }
+    )
+    viewModel.toggleSelection(for: icloudPhoneEntry.id)
+    #expect(viewModel.selectedFormatCount == 1)
+
+    viewModel.setDefaultCountryRegionCode("GB")
+    try? await Task.sleep(nanoseconds: 40_000_000)
+    let afterRegionChange = try! #require(
+      viewModel.validContacts.first { contact in
+        return contact.id == icloudPhoneEntry.id
+      }
+    )
+    #expect(!afterRegionChange.isChecked)
+    #expect(viewModel.selectedFormatCount == 1)
+
+    // 4. Opening detail view on an Incomplete card does not log .viewInvalidContactDetail.
+    let eventsBeforeIncompleteDetail = analytics.events.filter { event in
+      return event == .viewInvalidContactDetail
+    }.count
+    let hydratedIncomplete = viewModel.prepareCNContactForDetailView(incompleteOnlyCard)
+    #expect(hydratedIncomplete?.identifier == incompleteOnlyCard.identifier)
+    let eventsAfterIncompleteDetail = analytics.events.filter { event in
+      return event == .viewInvalidContactDetail
+    }.count
+    #expect(eventsAfterIncompleteDetail == eventsBeforeIncompleteDetail)
+
+    // 5. Reaching All Clean clears any active search query so later items are not hidden by stale search text.
+    store.allRecords = [.phonelessContact(makeTestCNContact())]
+    await viewModel.getContacts()
+    #expect(viewModel.actionableCategories == [.incompleteCards])
+    viewModel.searchText = "Empty"
+    #expect(viewModel.isSearchActive)
+    let lastGhost = try! #require(viewModel.incompleteCardItems.first)
+    viewModel.ignoreIncompleteCardItem(lastGhost)
+    #expect(viewModel.actionableCategories.isEmpty)
+    #expect(!viewModel.isSearchActive)
   }
 }

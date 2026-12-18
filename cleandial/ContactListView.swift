@@ -238,7 +238,9 @@ struct ContactListView: View {
       } label: {
         Label("Export Contacts Backup (.vcf)", systemImage: "square.and.arrow.up")
       }
-      .disabled(viewModel.addressBookHealth.totalContactCards == 0 && viewModel.validContacts.isEmpty)
+      .disabled(
+        !viewModel.hasCompletedInitialLoad || viewModel.addressBookHealth.totalContactCards == 0
+      )
 
       Button {
         showingUndoHistorySheet = true
