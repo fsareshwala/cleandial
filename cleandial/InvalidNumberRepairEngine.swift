@@ -224,6 +224,10 @@ enum InvalidNumberAnalyzer {
       return mutable
 
     case .moveToEmail(let email):
+      guard mutable.isKeyAvailable(CNContactEmailAddressesKey) else {
+        return nil
+      }
+
       mutable.phoneNumbers.remove(at: targetIndex)
       let lowerTarget = email.lowercased()
       let alreadyHasEmail = mutable.emailAddresses.contains { existing in
@@ -254,19 +258,34 @@ enum InvalidNumberAnalyzer {
   // MARK: - Detection Helpers
 
   private static func detectEmailAddress(in raw: String) -> String? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty && !trimmed.contains(where: { $0.isWhitespace }) else {
+    var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if candidate.lowercased().hasPrefix("mailto:") {
+      candidate = String(candidate.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    guard !candidate.isEmpty && !candidate.contains(where: { $0.isWhitespace }) else {
       return nil
     }
 
-    let parts = trimmed.split(separator: "@", omittingEmptySubsequences: false)
+    let disallowedDelimiters: Set<Character> = [
+      ":", "/", "\\", ";", ",", "<", ">", "\"", "(", ")", "[", "]",
+    ]
+    if candidate.contains(where: { disallowedDelimiters.contains($0) }) {
+      return nil
+    }
+
+    let parts = candidate.split(separator: "@", omittingEmptySubsequences: false)
     guard parts.count == 2 else {
       return nil
     }
 
     let local = parts[0]
     let domain = parts[1]
-    guard !local.isEmpty && domain.count >= 4 && domain.contains(".") else {
+    guard !local.isEmpty && !local.hasPrefix(".") && !local.hasSuffix(".") else {
+      return nil
+    }
+
+    guard domain.count >= 4 && domain.contains(".") else {
       return nil
     }
 
@@ -276,7 +295,7 @@ enum InvalidNumberAnalyzer {
 
     let hasDomainLetter = domain.contains { $0.isLetter }
     if hasDomainLetter {
-      return trimmed.lowercased()
+      return candidate.lowercased()
     } else {
       return nil
     }
@@ -291,6 +310,11 @@ enum InvalidNumberAnalyzer {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
   ) -> [String]? {
+    // Do not split multi-pause DTMF conference dial strings (such as "+16699006833,,8582345678").
+    if raw.contains(",,") || raw.contains(";;") {
+      return nil
+    }
+
     // Preserve RFC3966 ";ext=" extensions instead of splitting them on semicolon.
     let lowered = raw.lowercased()
     var normalizedSeparators = raw
@@ -362,7 +386,7 @@ enum InvalidNumberAnalyzer {
     let body = split.body
 
     var hasKeypadLetter = false
-    var existingDigitCount = 0
+    var leadingPrefixDigitCount = 0
     var translatedBody = ""
 
     for scalar in body.unicodeScalars {
@@ -371,7 +395,9 @@ enum InvalidNumberAnalyzer {
         translatedBody.append(mapped)
       } else {
         if scalar.value >= 48 && scalar.value <= 57 {
-          existingDigitCount += 1
+          if !hasKeypadLetter {
+            leadingPrefixDigitCount += 1
+          }
         } else if scalar.properties.isAlphabetic {
           return nil
         }
@@ -380,9 +406,9 @@ enum InvalidNumberAnalyzer {
       }
     }
 
-    // Require at least 2 existing numeric prefix digits (such as 800, 1-800, 0800, +1 888) so
-    // plain words like "Office" or "Home" are never converted into bogus phone numbers.
-    guard hasKeypadLetter && existingDigitCount >= 2 else {
+    // Require at least 2 leading numeric prefix digits before the first vanity letter (such as
+    // 800, 1-800, 0800, +1 888) so notes like "Call 9am-5pm" or "Office" are never converted.
+    guard hasKeypadLetter && leadingPrefixDigitCount >= 2 else {
       return nil
     }
 
@@ -436,7 +462,7 @@ enum InvalidNumberAnalyzer {
       profile: countryProfile,
       phoneNumberUtility: phoneNumberUtility
     ) {
-      if resolution.confidence == .high || resolution.candidates.count == 1 {
+      if resolution.confidence == .high {
         return resolution.selectedCandidate.internationalPreview
       }
     }
@@ -556,12 +582,13 @@ enum InvalidNumberAnalyzer {
     phoneNumberUtility: PhoneNumberUtility
   ) -> [CNLabeledValue<CNPhoneNumber>] {
     let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
-    var seenKeys: Set<String> = []
+    var indexByKey: [String: Int] = [:]
     var deduplicated: [CNLabeledValue<CNPhoneNumber>] = []
 
     for entry in phones {
       let sanitized = CountryCodeResolver.sanitizeRawPhoneString(entry.value.stringValue)
       if sanitized.hasPrefix("+"),
+        !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
         let parsed = try? phoneNumberUtility.parse(
           CountryCodeResolver.normalizeExtensionForParsing(sanitized),
           withRegion: safeRegion,
@@ -576,17 +603,41 @@ enum InvalidNumberAnalyzer {
         let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
         let ext = parsed.numberExtension ?? split.extensionDigits ?? ""
         let e164 = phoneNumberUtility.format(parsed, toType: .e164)
+        let formatted = phoneNumberUtility.format(parsed, toType: .international)
         let key = "\(e164)#ext:\(ext)"
-        if seenKeys.contains(key) {
+        if let existingIdx = indexByKey[key] {
+          let existing = deduplicated[existingIdx]
+          let preferredLabel = preferredPhoneLabel(existing: existing.label, incoming: entry.label)
+          let formattedValue = CNPhoneNumber(stringValue: formatted)
+          if preferredLabel != existing.label {
+            deduplicated[existingIdx] = existing.settingLabel(preferredLabel, value: formattedValue)
+          } else if existing.value.stringValue != formatted {
+            deduplicated[existingIdx] = existing.settingValue(formattedValue)
+          }
+
           continue
         }
 
-        seenKeys.insert(key)
+        indexByKey[key] = deduplicated.count
       }
 
       deduplicated.append(entry)
     }
 
     return deduplicated
+  }
+
+  private static func preferredPhoneLabel(existing: String?, incoming: String?) -> String? {
+    let existingEmpty = (existing ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let incomingEmpty = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if existingEmpty && !incomingEmpty {
+      return incoming
+    }
+
+    if existing == CNLabelOther && !incomingEmpty && incoming != CNLabelOther {
+      return incoming
+    }
+
+    return existing
   }
 }

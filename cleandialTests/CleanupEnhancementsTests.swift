@@ -346,6 +346,64 @@ struct CleanupEnhancementsTests {
       countryProfile: .empty
     )
     #expect(voicemailItem.repairAction == .keepShortCode)
+
+    // Leading-word notes ("Call 9am-5pm", "Acct 123456"), out-of-pool guesses, DTMF double-pause
+    // conference strings, and SIP URIs are never offered as false-positive repairs, while mailto:
+    // strips its scheme and clean split repairs are never deleted by invalid annotated '+' siblings.
+    for nonRepairable in [
+      "Call 9am-5pm",
+      "Acct 123456",
+      "436-934-5678 / 415-555-0100",
+      "+16699006833,,8582345678",
+      "sip:alice@company.com",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Edge",
+        phones: [(label: CNLabelWork, value: nonRepairable)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+    }
+
+    let mailtoCard = makeTestCNContact(
+      givenName: "Mail",
+      phones: [(label: CNLabelWork, value: "mailto:Alice@Company.com")]
+    )
+    let mailtoItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: mailtoCard, devicePhoneNumber: mailtoCard.phoneNumbers[0]),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(mailtoItem.repairAction == .moveToEmail(email: "alice@company.com"))
+
+    let annotatedSiblingCard = makeTestCNContact(
+      givenName: "Annotated",
+      phones: [
+        (label: CNLabelOther, value: "+1 415-555-0100 (WhatsApp)"),
+        (label: CNLabelWork, value: "415-555-0100 / 415-555-0101"),
+      ]
+    )
+    let splitAgainstAnnotated = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(
+        deviceContact: annotatedSiblingCard,
+        devicePhoneNumber: annotatedSiblingCard.phoneNumbers[1]
+      ),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let repairedAnnotated = InvalidNumberAnalyzer.makeRepairedContact(for: splitAgainstAnnotated)
+    #expect(repairedAnnotated?.phoneNumbers.map(\.value.stringValue) == [
+      "+1 415-555-0100 (WhatsApp)",
+      "+1 415-555-0100",
+      "+1 415-555-0101",
+    ])
   }
 
   @Test func cardPolishCollapsesSameCardDuplicatesUpgradesLabelsAndNormalizesNamesSafely() {

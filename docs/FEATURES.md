@@ -87,11 +87,14 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - `Invalid` maps unparseable numbers via `InvalidNumberAnalyzer` into `InvalidNumberItem` rows
   (`SmartInvalidContactRowView`: amber monogram, diff preview, diagnostic subtitle, 1-tap repair +
   **Edit** + **Keep As-Is**):
-  - **Multi-number fields** (`/`, `,`, `;` non-extension, `\n`, `|`, `or`, `&`; 2–5 valid numbers):
-    **Split into N** updates the primary `CNLabeledValue` in-place and inserts formatted siblings.
-  - **Vanity numbers** (`>= 2` prefix digits + ITU E.161 letters validated by `PhoneNumberKit`, e.g.
-    `1-800-MY-APPLE`, rejecting plain words like `"Receptionist"`): **Use +1 800-692-7753**.
-  - **Misplaced emails** (`user@domain.tld`): **Move to Email** shifts entry into `emailAddresses`.
+  - **Multi-number fields** (`/`, `,`, `;` non-extension, `\n`, `|`, `or`, `&`; 2–5 high-confidence
+    valid numbers, skipping `,,` / `;;` DTMF pause strings): **Split into N** updates the primary
+    `CNLabeledValue` in-place and inserts formatted siblings.
+  - **Vanity numbers** (`>= 2` leading prefix digits before ITU E.161 letters validated with high
+    confidence by `PhoneNumberKit`, e.g. `1-800-MY-APPLE`, rejecting plain words and text notes like
+    `"Receptionist"` or `"Call 9am-5pm"`): **Use +1 800-692-7753**.
+  - **Misplaced emails** (`user@domain.tld`, normalizing optional `mailto:` and excluding `sip:`
+    VoIP URIs): **Move to Email** shifts entry into `emailAddresses`.
   - **Short / service codes** (`*86`, `#646#`, 3–6 digit `611`): **Keep Code** (`§13`).
   - **Other typos**: specific diagnostics (`Invalid +0 country prefix`, `Too short`, `Too long`,
     `Contains non-phone text`, `Unrecognized number format`) + **Edit** via
