@@ -204,12 +204,16 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
     `ALL CAPS` emails.
   - **Phone labels:** Normalizes raw vCard tokens (`CELL`, `MOBILE`, `IPHONE`, `VOICE`, `TEL`,
     `HOME`, `WORK`, `MAIN`, `FAX`) to `CNLabel` constants and upgrades blank/`other` labels on
-    unambiguous `.mobile` / `.pager` ranges (or `.fixedLine`/`.tollFree` → `main` on `.organization`
-    cards), never guessing on NANP `.fixedLineOrMobile`.
-  - **Name/org hygiene:** Trims whitespace, fixes `ALL CAPS` (`>= 3` letters; preserves `AJ`, `DJ`,
-    `MD`, `III`) and `all lowercase` (preserves `de`, `van`, `von` and `Marie-Claire`, `O'Connor`),
-    and splits single-field `givenName` person names when `middleName`/`familyName` are empty
-    (2-word `Ready to Polish` checked; 3-word `Needs Review` unchecked; org keywords skipped).
+    unambiguous `.mobile` / `.pager` ranges (including explicit-`+` numbers via typed parsing, or
+    `.fixedLine`/`.tollFree` → `main` on `.organization` cards), never guessing on NANP
+    `.fixedLineOrMobile`.
+  - **Name/org hygiene:** Trims whitespace, fixes `ALL CAPS` (normalizing 2-letter names/particles
+    in ALL-CAPS full names while preserving standalone initials and `AJ`, `DJ`, `MD`, `III`), fixes
+    `all lowercase` (preserving `de`, `van`, `von` including middle-name particles, `Marie-Claire`,
+    `O'Connor`, and possessive `'s`), and splits single-field `givenName` person names when
+    `middleName`/`familyName` are empty (2-word `Ready to Polish` checked; 3-word `Needs Review`
+    unchecked; org keywords, matching `organizationName`, honorific prefixes, and name suffixes
+    skipped).
 - Indigo CTA (`"Polish N Contacts"`) saves via `ContactStoreService.saveModifiedContacts(_:)`,
   logging `.polishCards`.
 - **Rationale:** Cleans intra-card sync clutter without churning CamelCase emails, NANP labels, or
@@ -221,8 +225,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 
 - `Incomplete` (`CleanupCategory.incompleteCards`, pink `person.crop.circle.badge.exclamationmark`)
   runs `IncompleteCardsEngine` (`IncompleteCardRowView`):
-  - **Empty Ghost Cards (`Ready`, checked):** Zero name/org, contact points, or
-    birthday/date/relation/photo metadata.
+  - **Empty Ghost Cards (`Ready`, checked):** Zero name/org (including phonetic/Furigana and
+    prefix/suffix identity), contact points, or birthday/date/relation/photo metadata.
   - **Needs Review (unchecked):** **Missing Name** (contact points without person/org name) and **No
     Phone or Email** (name/org without phones/emails/addresses/URLs/social/IM, excluding cards with
     birthdays/dates/relations/photos), each offering inline **Edit Contact** (`ContactDetailView`).

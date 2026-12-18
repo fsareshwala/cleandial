@@ -111,6 +111,16 @@ enum CardPolishEngine {
     "office", "store", "shop", "pharmacy", "dental", "medical", "plumbing", "auto",
   ]
 
+  private static let leadingHonorificPrefixes: Set<String> = [
+    "dr", "mr", "mrs", "ms", "mx", "miss", "prof", "rev", "sir", "dame",
+    "capt", "col", "gen", "lt", "sgt", "hon", "fr",
+  ]
+
+  private static let trailingNameSuffixes: Set<String> = [
+    "jr", "sr", "ii", "iii", "iv", "v", "vi", "md", "do", "phd",
+    "dds", "dmd", "rn", "cpa", "esq", "jd",
+  ]
+
   static func detectItems(
     from contacts: [CNContact],
     defaultRegionCode: String = PhoneNumberUtility.defaultRegionCode(),
@@ -402,10 +412,11 @@ enum CardPolishEngine {
     let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
     let explicitExt = split.extensionDigits ?? ""
 
+    let normalizedParseInput = CountryCodeResolver.normalizeExtensionForParsing(sanitized)
     if sanitized.hasPrefix("+"),
       !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
       let parsed = try? phoneNumberUtility.parse(
-        CountryCodeResolver.normalizeExtensionForParsing(sanitized),
+        normalizedParseInput,
         withRegion: safeRegion,
         ignoreType: true
       ),
@@ -415,12 +426,18 @@ enum CardPolishEngine {
         phoneNumberUtility: phoneNumberUtility
       )
     {
+      let typedParsed = try? phoneNumberUtility.parse(
+        normalizedParseInput,
+        withRegion: safeRegion,
+        ignoreType: false
+      )
+      let effectiveParsed = typedParsed ?? parsed
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
       let intl = phoneNumberUtility.format(parsed, toType: .international)
       let ext = parsed.numberExtension ?? explicitExt
       return CanonicalCardPhone(
         dedupKey: "\(e164)#ext:\(ext)",
-        parsed: parsed,
+        parsed: effectiveParsed,
         hasExplicitPlus: true,
         formattedInternational: intl
       )
@@ -736,7 +753,9 @@ enum CardPolishEngine {
     var requiresReview = false
 
     // Split full names stuffed into givenName when middleName and familyName are empty on person cards.
-    if !isOrgCard && newMiddle.isEmpty && newFamily.isEmpty && !newGiven.isEmpty {
+    let matchesOrgName =
+      !newOrg.isEmpty && newGiven.caseInsensitiveCompare(newOrg) == .orderedSame
+    if !isOrgCard && !matchesOrgName && newMiddle.isEmpty && newFamily.isEmpty && !newGiven.isEmpty {
       if let split = splitSingleFieldPersonName(newGiven) {
         newGiven = split.given
         newMiddle = split.middle
@@ -748,10 +767,31 @@ enum CardPolishEngine {
       }
     }
 
+    let wholeNameAllCaps = isEntirePersonNameAllUppercase(
+      given: newGiven,
+      middle: newMiddle,
+      family: newFamily
+    )
+
     // Normalize ALL-CAPS or all-lowercase person name components conservatively.
-    let casedGiven = normalizePersonNameCasing(newGiven, allowLowercaseParticles: false)
-    let casedMiddle = normalizePersonNameCasing(newMiddle, allowLowercaseParticles: true)
-    let casedFamily = normalizePersonNameCasing(newFamily, allowLowercaseParticles: true)
+    let casedGiven = normalizePersonNameCasing(
+      newGiven,
+      allowLowercaseParticles: false,
+      allowStandaloneParticle: false,
+      wholeNameIsAllUppercase: wholeNameAllCaps
+    )
+    let casedMiddle = normalizePersonNameCasing(
+      newMiddle,
+      allowLowercaseParticles: true,
+      allowStandaloneParticle: !newFamily.isEmpty,
+      wholeNameIsAllUppercase: wholeNameAllCaps
+    )
+    let casedFamily = normalizePersonNameCasing(
+      newFamily,
+      allowLowercaseParticles: true,
+      allowStandaloneParticle: false,
+      wholeNameIsAllUppercase: wholeNameAllCaps
+    )
 
     let didChangePersonName =
       casedGiven != origGiven || casedMiddle != origMiddle || casedFamily != origFamily
@@ -846,6 +886,16 @@ enum CardPolishEngine {
       }
     }
 
+    let firstStripped = words[0].trimmingCharacters(in: .punctuationCharacters).lowercased()
+    let lastStripped = words[words.count - 1]
+      .trimmingCharacters(in: .punctuationCharacters)
+      .lowercased()
+    if leadingHonorificPrefixes.contains(firstStripped)
+      || trailingNameSuffixes.contains(lastStripped)
+    {
+      return nil
+    }
+
     if words.count == 2 {
       return (given: words[0], middle: "", family: words[1], requiresReview: false)
     }
@@ -864,9 +914,45 @@ enum CardPolishEngine {
     return (given: words[0], middle: words[1], family: words[2], requiresReview: true)
   }
 
+  private static func isEntirePersonNameAllUppercase(
+    given: String,
+    middle: String,
+    family: String
+  ) -> Bool {
+    let words = [given, middle, family]
+      .joined(separator: " ")
+      .split(whereSeparator: { $0.isWhitespace })
+    var hasThreePlusUpperWord = false
+
+    for word in words {
+      var letterCount = 0
+      for scalar in word.unicodeScalars where scalar.properties.isAlphabetic {
+        if scalar.properties.isLowercase {
+          return false
+        }
+
+        if scalar.properties.isUppercase {
+          letterCount += 1
+        }
+      }
+
+      if letterCount >= 3 {
+        hasThreePlusUpperWord = true
+      }
+    }
+
+    if hasThreePlusUpperWord {
+      return true
+    } else {
+      return false
+    }
+  }
+
   private static func normalizePersonNameCasing(
     _ text: String,
-    allowLowercaseParticles: Bool
+    allowLowercaseParticles: Bool,
+    allowStandaloneParticle: Bool,
+    wholeNameIsAllUppercase: Bool
   ) -> String {
     guard !text.isEmpty else {
       return text
@@ -882,7 +968,9 @@ enum CardPolishEngine {
           word,
           isLeadingWord: index == 0,
           totalWords: words.count,
-          allowLowercaseParticles: allowLowercaseParticles
+          allowLowercaseParticles: allowLowercaseParticles,
+          allowStandaloneParticle: allowStandaloneParticle,
+          wholeNameIsAllUppercase: wholeNameIsAllUppercase
         )
       )
     }
@@ -894,7 +982,9 @@ enum CardPolishEngine {
     _ word: String,
     isLeadingWord: Bool,
     totalWords: Int,
-    allowLowercaseParticles: Bool
+    allowLowercaseParticles: Bool,
+    allowStandaloneParticle: Bool,
+    wholeNameIsAllUppercase: Bool
   ) -> String {
     var letterCount = 0
     var allUpper = true
@@ -921,20 +1011,30 @@ enum CardPolishEngine {
     }
 
     let strippedUpper = word.trimmingCharacters(in: .punctuationCharacters).uppercased()
+    let strippedLower = strippedUpper.lowercased()
     if allUpper {
-      if letterCount < 3 || preservedUppercaseShortTokens.contains(strippedUpper) {
+      if preservedUppercaseShortTokens.contains(strippedUpper) {
         return word
+      }
+
+      if letterCount < 3 && !wholeNameIsAllUppercase {
+        return word
+      }
+
+      if allowLowercaseParticles && lowercaseNobiliaryParticles.contains(strippedLower)
+        && (totalWords > 1 || allowStandaloneParticle)
+      {
+        return word.lowercased()
       }
 
       return titleCasePunctuatedWord(word)
     }
 
     if allLower {
-      let strippedLower = strippedUpper.lowercased()
       if allowLowercaseParticles && lowercaseNobiliaryParticles.contains(strippedLower)
-        && (totalWords > 1 || isLeadingWord)
+        && (totalWords > 1 || allowStandaloneParticle || isLeadingWord)
       {
-        if totalWords > 1 {
+        if totalWords > 1 || allowStandaloneParticle {
           return word
         }
       }
@@ -948,11 +1048,22 @@ enum CardPolishEngine {
   private static func titleCasePunctuatedWord(_ word: String) -> String {
     var result = ""
     var capitalizeNext = true
+    let characters = Array(word)
 
-    for char in word {
-      if char == "-" || char == "'" || char == "’" || char == "." {
+    for (idx, char) in characters.enumerated() {
+      if char == "-" || char == "." {
         result.append(char)
         capitalizeNext = true
+      } else if char == "'" || char == "’" {
+        result.append(char)
+        let remaining = String(characters[(idx + 1)...])
+          .trimmingCharacters(in: .punctuationCharacters)
+          .lowercased()
+        if remaining == "s" {
+          capitalizeNext = false
+        } else {
+          capitalizeNext = true
+        }
       } else if char.isLetter {
         if capitalizeNext {
           result.append(String(char).uppercased())
@@ -1147,11 +1258,16 @@ enum IncompleteCardsEngine {
 
   private static func hasAnyPersonName(_ contact: CNContact) -> Bool {
     let keysAndExtractors: [(String, (CNContact) -> String)] = [
+      (CNContactNamePrefixKey, { $0.namePrefix }),
       (CNContactGivenNameKey, { $0.givenName }),
       (CNContactMiddleNameKey, { $0.middleName }),
       (CNContactFamilyNameKey, { $0.familyName }),
+      (CNContactNameSuffixKey, { $0.nameSuffix }),
       (CNContactNicknameKey, { $0.nickname }),
       (CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
+      (CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
+      (CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
+      (CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
     ]
 
     for (key, extractor) in keysAndExtractors {
@@ -1170,6 +1286,7 @@ enum IncompleteCardsEngine {
       (CNContactOrganizationNameKey, { $0.organizationName }),
       (CNContactDepartmentNameKey, { $0.departmentName }),
       (CNContactJobTitleKey, { $0.jobTitle }),
+      (CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
     ]
 
     for (key, extractor) in keysAndExtractors {
@@ -1276,6 +1393,10 @@ enum IncompleteCardsEngine {
     }
 
     if contact.isKeyAvailable(CNContactImageDataAvailableKey) && contact.imageDataAvailable {
+      return true
+    }
+
+    if contact.isKeyAvailable(CNContactImageDataKey) && contact.imageData != nil {
       return true
     }
 

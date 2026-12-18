@@ -468,6 +468,101 @@ struct CleanupEnhancementsTests {
     #expect(jpj.updatedMutableContact.givenName == "John")
     #expect(jpj.updatedMutableContact.middleName == "Paul")
     #expect(jpj.updatedMutableContact.familyName == "Jones")
+
+    // 4. Explicit '+' numbers classify PhoneNumberType so blank/other/VOICE UK mobile numbers
+    // upgrade to mobile (never mislabeling VOICE as home) and org toll-free upgrades to main.
+    let singlePlusUKMobile = makeTestCNContact(
+      givenName: "Oliver",
+      familyName: "Grant",
+      phones: [
+        (label: nil, value: "+44 7400 123456"),
+        (label: "VOICE", value: "+44 7400 654321"),
+      ]
+    )
+    let orgTollFree = makeTestCNContact(
+      organizationName: "AppleCare",
+      contactType: .organization,
+      phones: [(label: nil, value: "+1 800-275-2273")]
+    )
+    // 5. Honorific/suffix single-field names ("Dr. Smith", "John Jr.") and org-matching person cards
+    // are not split, while ALL-CAPS 2-letter names/particles, middle particles ("van"), and "'s"
+    // normalize cleanly.
+    let drSmith = makeTestCNContact(
+      givenName: "Dr. Smith",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0140")]
+    )
+    let johnJr = makeTestCNContact(
+      givenName: "John Jr.",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0141")]
+    )
+    let amexCard = makeTestCNContact(
+      givenName: "American Express",
+      organizationName: "American Express",
+      phones: [(label: CNLabelWork, value: "+1 800-528-4800")]
+    )
+    let allCapsShort = makeTestCNContact(
+      givenName: "ED",
+      familyName: "DE CRUZ",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0142")]
+    )
+    let dutchParticle = makeTestCNContact(
+      givenName: "ludwig",
+      middleName: "van",
+      familyName: "beethoven",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0143")]
+    )
+    let possessiveName = makeTestCNContact(
+      givenName: "JOE'S",
+      familyName: "DINER",
+      phones: [(label: CNLabelWork, value: "+1 415-555-0144")]
+    )
+
+    let extraPolish = CardPolishEngine.detectItems(
+      from: [
+        singlePlusUKMobile,
+        orgTollFree,
+        drSmith,
+        johnJr,
+        amexCard,
+        allCapsShort,
+        dutchParticle,
+        possessiveName,
+      ],
+      defaultRegionCode: "US"
+    )
+    #expect(!extraPolish.contains(where: { $0.id == drSmith.identifier }))
+    #expect(!extraPolish.contains(where: { $0.id == johnJr.identifier }))
+    #expect(!extraPolish.contains(where: { $0.id == amexCard.identifier }))
+
+    let oliverPolished = try! #require(
+      extraPolish.first(where: { $0.id == singlePlusUKMobile.identifier })
+    )
+    #expect(
+      oliverPolished.updatedMutableContact.phoneNumbers.map(\.label) == [
+        CNLabelPhoneNumberMobile,
+        CNLabelPhoneNumberMobile,
+      ]
+    )
+
+    let orgPolished = try! #require(extraPolish.first(where: { $0.id == orgTollFree.identifier }))
+    #expect(orgPolished.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberMain)
+
+    let edPolished = try! #require(extraPolish.first(where: { $0.id == allCapsShort.identifier }))
+    #expect(edPolished.updatedMutableContact.givenName == "Ed")
+    #expect(edPolished.updatedMutableContact.familyName == "de Cruz")
+
+    let ludwigPolished = try! #require(
+      extraPolish.first(where: { $0.id == dutchParticle.identifier })
+    )
+    #expect(ludwigPolished.updatedMutableContact.givenName == "Ludwig")
+    #expect(ludwigPolished.updatedMutableContact.middleName == "van")
+    #expect(ludwigPolished.updatedMutableContact.familyName == "Beethoven")
+
+    let joesPolished = try! #require(
+      extraPolish.first(where: { $0.id == possessiveName.identifier })
+    )
+    #expect(joesPolished.updatedMutableContact.givenName == "Joe's")
+    #expect(joesPolished.updatedMutableContact.familyName == "Diner")
   }
 
   @Test func incompleteCardsEngineFlagsGhostsAndPlaceholdersWhileProtectingBirthdayCards() {
@@ -508,6 +603,14 @@ struct CleanupEnhancementsTests {
     )
     #expect(unreachableItem.kind == .unreachableNameOnly)
     #expect(!unreachableItem.isChecked)
+
+    // Phonetic/Furigana-only cards and imageData-only cards are never auto-checked as blank ghosts.
+    let phoneticMutable = CNMutableContact()
+    phoneticMutable.phoneticFamilyName = "ヤマダ"
+    let phoneticCard = phoneticMutable.copy() as! CNContact
+    let photoOnly = makeTestCNContact(hasPhoto: true)
+    let protectedDetected = IncompleteCardsEngine.detectItems(from: [phoneticCard, photoOnly])
+    #expect(!protectedDetected.contains(where: { $0.kind == .blankGhost }))
   }
 
   @Test func interactiveMergeCustomizationSelectsPrimaryNamePhotoAndExcludesFieldsSafely() {
