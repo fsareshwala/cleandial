@@ -187,8 +187,12 @@ struct DuplicateGroupDetailSheet: View {
     var seenNames: Set<String> = []
     var unique: [DuplicateSourceCardSummary] = []
     for summary in group.sourceSummaries {
-      let trimmed = summary.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmed.isEmpty && trimmed != "Unknown name" && !seenNames.contains(trimmed) {
+      guard let candidateName = summary.selectableName else {
+        continue
+      }
+
+      let trimmed = candidateName.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty && !seenNames.contains(trimmed) {
         seenNames.insert(trimmed)
         unique.append(summary)
       }
@@ -308,10 +312,12 @@ struct DuplicateGroupDetailSheet: View {
           }
 
           ForEach(distinctNamedSourceCards) { card in
-            Button(card.displayName) {
-              var next = group.customization
-              next.preferredNameSourceID = card.id
-              onUpdateCustomization(next)
+            if let selectableName = card.selectableName {
+              Button(selectableName) {
+                var next = group.customization
+                next.preferredNameSourceID = card.id
+                onUpdateCustomization(next)
+              }
             }
           }
         } label: {
@@ -358,11 +364,7 @@ struct DuplicateGroupDetailSheet: View {
   }
 
   private var defaultNameLabel: String {
-    if let first = distinctNamedSourceCards.first {
-      return first.displayName
-    }
-
-    return group.mergedPreview.displayName
+    return group.mergedPreview.automaticDisplayName
   }
 
   private var activePhotoCardLabel: String {

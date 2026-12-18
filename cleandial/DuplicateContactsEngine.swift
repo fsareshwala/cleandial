@@ -60,6 +60,7 @@ struct MergedPreviewValue: Equatable, Identifiable, Sendable {
 struct DuplicateSourceCardSummary: Equatable, Identifiable, Sendable {
   let id: String
   let displayName: String
+  let selectableName: String?
   let organizationSummary: String?
   let phoneSummaries: [String]
   let emailSummaries: [String]
@@ -71,6 +72,7 @@ struct DuplicateSourceCardSummary: Equatable, Identifiable, Sendable {
 
 struct MergedContactPreview: Equatable, Sendable {
   let displayName: String
+  let automaticDisplayName: String
   let initials: String
   let avatarColorIndex: Int
   let organizationSummary: String?
@@ -1605,41 +1607,6 @@ enum ContactMerger {
       }
     }
 
-    // Override person name fields when the user explicitly chose a specific source card's name.
-    if let preferredNameID = customization.preferredNameSourceID,
-      let nameSource = ([survivor] + absorbed).first(where: { $0.identifier == preferredNameID })
-    {
-      if survivor.isKeyAvailable(CNContactNamePrefixKey)
-        && nameSource.isKeyAvailable(CNContactNamePrefixKey)
-      {
-        merged.namePrefix = nameSource.namePrefix
-      }
-
-      if survivor.isKeyAvailable(CNContactGivenNameKey)
-        && nameSource.isKeyAvailable(CNContactGivenNameKey)
-      {
-        merged.givenName = nameSource.givenName
-      }
-
-      if survivor.isKeyAvailable(CNContactMiddleNameKey)
-        && nameSource.isKeyAvailable(CNContactMiddleNameKey)
-      {
-        merged.middleName = nameSource.middleName
-      }
-
-      if survivor.isKeyAvailable(CNContactFamilyNameKey)
-        && nameSource.isKeyAvailable(CNContactFamilyNameKey)
-      {
-        merged.familyName = nameSource.familyName
-      }
-
-      if survivor.isKeyAvailable(CNContactNameSuffixKey)
-        && nameSource.isKeyAvailable(CNContactNameSuffixKey)
-      {
-        merged.nameSuffix = nameSource.nameSuffix
-      }
-    }
-
     // If an organization card won survivorship over a person card, switch contactType to .person
     // once person name fields are populated so iOS Contacts renders the person's full name.
     if survivor.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization {
@@ -1651,6 +1618,88 @@ enum ContactMerger {
       }
       if hasPersonName && anyPersonCard {
         merged.contactType = .person
+      }
+    }
+
+    let automaticSnapshot = (merged.copy() as? CNContact) ?? survivor
+    let automaticDisplayName = displayTitle(for: automaticSnapshot)
+
+    // Override winning person or organization identity when explicitly chosen by the user, without
+    // wiping populated person name fields when an organization or nameless card is selected.
+    if let preferredNameID = customization.preferredNameSourceID,
+      let nameSource = ([survivor] + absorbed).first(where: { $0.identifier == preferredNameID })
+    {
+      let sourceGiven = safeString(nameSource, key: CNContactGivenNameKey) { $0.givenName }
+      let sourceMiddle = safeString(nameSource, key: CNContactMiddleNameKey) { $0.middleName }
+      let sourceFamily = safeString(nameSource, key: CNContactFamilyNameKey) { $0.familyName }
+      let sourceNickname = safeString(nameSource, key: CNContactNicknameKey) { $0.nickname }
+      let sourceOrg = safeString(nameSource, key: CNContactOrganizationNameKey) {
+        $0.organizationName
+      }
+      let sourceHasPersonName =
+        !sourceGiven.isEmpty || !sourceMiddle.isEmpty || !sourceFamily.isEmpty
+        || !sourceNickname.isEmpty
+      let sourceIsOrgCard =
+        nameSource.isKeyAvailable(CNContactTypeKey) && nameSource.contactType == .organization
+
+      if (sourceIsOrgCard && !sourceOrg.isEmpty) || (!sourceHasPersonName && !sourceOrg.isEmpty) {
+        if survivor.isKeyAvailable(CNContactOrganizationNameKey) {
+          merged.organizationName = sourceOrg
+        }
+
+        let sourcePhoneticOrg = safeString(
+          nameSource,
+          key: CNContactPhoneticOrganizationNameKey
+        ) {
+          $0.phoneticOrganizationName
+        }
+        if !sourcePhoneticOrg.isEmpty
+          && survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+        {
+          merged.phoneticOrganizationName = sourcePhoneticOrg
+        }
+
+        if survivor.isKeyAvailable(CNContactTypeKey) {
+          merged.contactType = .organization
+        }
+      } else if sourceHasPersonName {
+        if survivor.isKeyAvailable(CNContactNamePrefixKey)
+          && nameSource.isKeyAvailable(CNContactNamePrefixKey)
+        {
+          merged.namePrefix = nameSource.namePrefix
+        }
+
+        if survivor.isKeyAvailable(CNContactGivenNameKey)
+          && nameSource.isKeyAvailable(CNContactGivenNameKey)
+        {
+          merged.givenName = nameSource.givenName
+        }
+
+        if survivor.isKeyAvailable(CNContactMiddleNameKey)
+          && nameSource.isKeyAvailable(CNContactMiddleNameKey)
+        {
+          merged.middleName = nameSource.middleName
+        }
+
+        if survivor.isKeyAvailable(CNContactFamilyNameKey)
+          && nameSource.isKeyAvailable(CNContactFamilyNameKey)
+        {
+          merged.familyName = nameSource.familyName
+        }
+
+        if survivor.isKeyAvailable(CNContactNameSuffixKey)
+          && nameSource.isKeyAvailable(CNContactNameSuffixKey)
+        {
+          merged.nameSuffix = nameSource.nameSuffix
+        }
+
+        if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
+          merged.nickname = sourceNickname
+        }
+
+        if survivor.isKeyAvailable(CNContactTypeKey) {
+          merged.contactType = .person
+        }
       }
     }
 
@@ -2114,7 +2163,7 @@ enum ContactMerger {
       String($0.value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
     let addressSelectionKeys = mergedAddresses.map {
-      formatPostalAddressOneLine($0.value).lowercased()
+      canonicalPostalAddressSelectionKey($0.value)
     }
 
     var effectiveExcludedPhones = customization.excludedPhoneKeys
@@ -2246,6 +2295,7 @@ enum ContactMerger {
 
     let preview = MergedContactPreview(
       displayName: displayName,
+      automaticDisplayName: automaticDisplayName,
       initials: initials,
       avatarColorIndex: avatarColorIndex,
       organizationSummary: formatOrganizationSummary(for: immutableSnapshot),
@@ -2318,6 +2368,7 @@ enum ContactMerger {
     return DuplicateSourceCardSummary(
       id: contact.identifier,
       displayName: displayTitle(for: contact),
+      selectableName: selectableIdentityName(for: contact),
       organizationSummary: formatOrganizationSummary(for: contact),
       phoneSummaries: phones,
       emailSummaries: emails,
@@ -2516,6 +2567,35 @@ enum ContactMerger {
     }
 
     return (mutable.copy() as? CNPostalAddress) ?? primary
+  }
+
+  private static func canonicalPostalAddressSelectionKey(_ address: CNPostalAddress) -> String {
+    let components = [
+      foldToken(address.street),
+      foldToken(address.subLocality),
+      foldToken(address.city),
+      foldToken(address.subAdministrativeArea),
+      foldToken(address.state),
+      foldToken(address.postalCode),
+      canonicalPostalCountryKey(address),
+    ]
+    return components.joined(separator: "|")
+  }
+
+  private static func selectableIdentityName(for contact: CNContact) -> String? {
+    if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
+      let trimmed = formatted.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        return trimmed
+      }
+    }
+
+    let org = safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
+    if !org.isEmpty {
+      return org
+    }
+
+    return nil
   }
 
   private static func displayTitle(for contact: CNContact) -> String {

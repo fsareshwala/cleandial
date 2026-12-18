@@ -181,9 +181,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   conflict) vs. **Needs Review** (unchecked; name-only, ambiguous bare digits, main vs. extension,
   org+person, or name/prefix/nickname/middle/suffix/birthday conflicts).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`): users
-  can tap **Make Primary** on any card, choose **Winning Name** / **Winning Photo**, toggle
-  individual phones/emails/addresses (keeping `>= 1` contact point), or **Reset**, persisted across
-  refreshes.
+  can tap **Make Primary** on any card, choose **Winning Name** (among cards with distinct person or
+  organization names, preserving person name fields when an organization title is selected) /
+  **Winning Photo**, toggle individual phones/emails/addresses (using canonical address keys across
+  primary-card switches and keeping `>= 1` contact point), or **Reset**, persisted across refreshes.
 - Purple CTA (`"Merge N Duplicate Groups"`) confirms via `.confirmationDialog` and runs
   `ContactStoreService.mergeDuplicateGroups(_:)` (`MergeGroupUndoSnapshot` undo, `§13`):
   `ContactMerger` updates the survivor in-place (`settingLabel`/`settingValue`, preserving notes,

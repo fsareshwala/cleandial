@@ -679,6 +679,86 @@ struct CleanupEnhancementsTests {
       safeguarded.mergeOperation.survivorMutableContact.phoneNumbers.count
       + safeguarded.mergeOperation.survivorMutableContact.emailAddresses.count
     #expect(remainingPoints >= 1)
+
+    // Nameless phone/email cards expose selectableName == nil and never erase person names, while
+    // organization Winning Name selections update organizationName and contactType without wiping
+    // person name fields.
+    let namedCard = makeTestCNContact(
+      givenName: "Aria",
+      familyName: "Lin",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0190")]
+    )
+    let namelessDuplicate = makeTestCNContact(
+      phones: [(label: CNLabelHome, value: "(415) 555-0190")],
+      emails: [(label: CNLabelWork, value: "aria@work.io")]
+    )
+    let namelessGroup = try! #require(
+      DuplicateDetector.detectGroups(from: [namedCard, namelessDuplicate], defaultRegionCode: "US")
+        .first
+    )
+    let namelessSummary = try! #require(
+      namelessGroup.sourceSummaries.first(where: { $0.id == namelessDuplicate.identifier })
+    )
+    #expect(namelessSummary.selectableName == nil)
+
+    var bogusNamelessChoice = DuplicateMergeCustomization()
+    bogusNamelessChoice.preferredNameSourceID = namelessDuplicate.identifier
+    let preservedNamed = ContactMerger.rebuildDuplicateGroup(
+      namelessGroup,
+      with: bogusNamelessChoice,
+      defaultRegionCode: "US"
+    )
+    #expect(preservedNamed.mergedPreview.displayName == "Aria Lin")
+
+    let orgA = makeTestCNContact(
+      organizationName: "Apple",
+      contactType: .organization,
+      phones: [(label: CNLabelPhoneNumberMain, value: "+1 800-275-2273")]
+    )
+    let orgB = makeTestCNContact(
+      organizationName: "Apple Support",
+      contactType: .organization,
+      phones: [(label: CNLabelPhoneNumberMain, value: "+1 800-275-2273")]
+    )
+    let orgGroup = try! #require(
+      DuplicateDetector.detectGroups(from: [orgA, orgB], defaultRegionCode: "US").first
+    )
+    var pickOrgB = DuplicateMergeCustomization()
+    pickOrgB.preferredNameSourceID = orgB.identifier
+    let rebuiltOrg = ContactMerger.rebuildDuplicateGroup(
+      orgGroup,
+      with: pickOrgB,
+      defaultRegionCode: "US"
+    )
+    #expect(rebuiltOrg.mergedPreview.displayName == "Apple Support")
+    #expect(rebuiltOrg.mergeOperation.survivorMutableContact.organizationName == "Apple Support")
+
+    let plumberOrg = makeTestCNContact(
+      organizationName: "Acme Plumbing",
+      contactType: .organization,
+      phones: [(label: CNLabelPhoneNumberMain, value: "+1 415-555-0150")]
+    )
+    let plumberPerson = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0150")]
+    )
+    let orgPersonGroup = try! #require(
+      DuplicateDetector.detectGroups(from: [plumberOrg, plumberPerson], defaultRegionCode: "US")
+        .first
+    )
+    #expect(orgPersonGroup.mergedPreview.automaticDisplayName == "Bob Builder")
+    var pickOrgTitle = DuplicateMergeCustomization()
+    pickOrgTitle.preferredNameSourceID = plumberOrg.identifier
+    let rebuiltOrgTitle = ContactMerger.rebuildDuplicateGroup(
+      orgPersonGroup,
+      with: pickOrgTitle,
+      defaultRegionCode: "US"
+    )
+    #expect(rebuiltOrgTitle.mergedPreview.displayName == "Acme Plumbing")
+    #expect(rebuiltOrgTitle.mergeOperation.survivorMutableContact.contactType == .organization)
+    #expect(rebuiltOrgTitle.mergeOperation.survivorMutableContact.givenName == "Bob")
+    #expect(rebuiltOrgTitle.mergeOperation.survivorMutableContact.familyName == "Builder")
   }
 
   @Test func vCardBackupExporterSerializesSanitizedChunksWithoutNoteKeyExceptions() throws {
