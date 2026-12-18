@@ -1075,4 +1075,74 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.addressBookHealth.isAllClean)
     #expect(viewModel.addressBookHealth.percentage == 100)
   }
+
+  @MainActor
+  @Test func activeSearchScopesBulkSelectionsCountsAndBatchActions() async {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+
+    let aliceCard = makeTestCNContact(
+      givenName: "ALICE",
+      familyName: "SMITH",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550101")]
+    )
+    let bobCard = makeTestCNContact(
+      givenName: "BOB",
+      familyName: "JONES",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550102")]
+    )
+
+    store.allRecords =
+      makePhoneContacts(from: aliceCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: bobCard).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    #expect(viewModel.selectedFormatCount == 2)
+    #expect(viewModel.selectedCardPolishCount == 2)
+
+    // No-match search hides visible items and drops selected counts to 0 without unchecking rows.
+    viewModel.searchText = "ZzzzzNoMatch"
+    #expect(!viewModel.hasVisibleItems(in: .formatNumbers))
+    #expect(!viewModel.hasVisibleItems(in: .cardPolish))
+    #expect(viewModel.selectedFormatCount == 0)
+    #expect(viewModel.selectedCardPolishCount == 0)
+
+    // Deselecting all under active search only unchecks matching rows, preserving off-screen rows.
+    viewModel.searchText = "Alice"
+    #expect(viewModel.hasVisibleItems(in: .formatNumbers))
+    #expect(viewModel.selectedFormatCount == 1)
+    #expect(viewModel.allPendingContactsSelected)
+    viewModel.setAllPendingContactsChecked(false)
+    #expect(viewModel.selectedFormatCount == 0)
+    #expect(!viewModel.allPendingContactsSelected)
+
+    viewModel.searchText = ""
+    #expect(viewModel.selectedFormatCount == 1)
+
+    // Batch save under active search saves only matching checked rows and leaves off-screen checked rows untouched.
+    viewModel.setAllPendingContactsChecked(true)
+    #expect(viewModel.selectedFormatCount == 2)
+    viewModel.searchText = "Bob"
+    #expect(viewModel.selectedFormatCount == 1)
+    await viewModel.saveContacts()
+    let savedFormatBatch = try! #require(store.savedFormattedBatches.last)
+    #expect(savedFormatBatch.map(\.deviceContact.identifier) == [bobCard.identifier])
+
+    viewModel.searchText = "Alice"
+    #expect(viewModel.selectedCardPolishCount == 1)
+    await viewModel.saveCardPolish()
+    let savedPolishBatch = try! #require(store.savedModifiedBatches.last)
+    #expect(savedPolishBatch.map(\.identifier) == [aliceCard.identifier])
+  }
 }

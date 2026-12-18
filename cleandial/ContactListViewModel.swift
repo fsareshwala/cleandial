@@ -278,7 +278,7 @@ final class ContactListViewModel {
 
   var selectedFormatCount: Int {
     var count = 0
-    for contact in contactsNeedingFormatting {
+    for contact in filteredContactsNeedingFormatting {
       if contact.isChecked {
         count += 1
       }
@@ -288,12 +288,13 @@ final class ContactListViewModel {
   }
 
   var allPendingContactsSelected: Bool {
-    let pending = pendingFormatCount
-    guard pending > 0 else {
+    let visiblePending = filteredContactsNeedingFormatting
+    guard !visiblePending.isEmpty else {
       return false
     }
 
-    if selectedFormatCount == pending {
+    let checkedCount = visiblePending.filter(\.isChecked).count
+    if checkedCount == visiblePending.count {
       return true
     } else {
       return false
@@ -328,9 +329,17 @@ final class ContactListViewModel {
     return base.filter { Self.countryItemMatchesSearch($0, query: searchText) }
   }
 
+  private var visibleCountryCodeItems: [CountryCodeItem] {
+    guard isSearchActive else {
+      return countryCodeItems
+    }
+
+    return countryCodeItems.filter { Self.countryItemMatchesSearch($0, query: searchText) }
+  }
+
   var selectedCountryCodeCount: Int {
     var count = 0
-    for item in countryCodeItems {
+    for item in visibleCountryCodeItems {
       if item.isChecked {
         count += 1
       }
@@ -340,7 +349,7 @@ final class ContactListViewModel {
   }
 
   var allReadyCountryCodeItemsSelected: Bool {
-    let readyItems = readyCountryCodeItems
+    let readyItems = filteredReadyCountryCodeItems
     guard !readyItems.isEmpty else {
       return false
     }
@@ -389,9 +398,17 @@ final class ContactListViewModel {
     return base.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
   }
 
+  private var visibleDuplicateGroups: [DuplicateGroup] {
+    guard isSearchActive else {
+      return duplicateGroups
+    }
+
+    return duplicateGroups.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
+  }
+
   var selectedDuplicateGroupCount: Int {
     var count = 0
-    for group in duplicateGroups {
+    for group in visibleDuplicateGroups {
       if group.isChecked {
         count += 1
       }
@@ -401,7 +418,7 @@ final class ContactListViewModel {
   }
 
   var allReadyDuplicateGroupsSelected: Bool {
-    let readyGroups = readyDuplicateGroups
+    let readyGroups = filteredReadyDuplicateGroups
     guard !readyGroups.isEmpty else {
       return false
     }
@@ -481,9 +498,17 @@ final class ContactListViewModel {
     return base.filter { Self.cardPolishItemMatchesSearch($0, query: searchText) }
   }
 
+  private var visibleCardPolishItems: [CardPolishItem] {
+    guard isSearchActive else {
+      return cardPolishItems
+    }
+
+    return cardPolishItems.filter { Self.cardPolishItemMatchesSearch($0, query: searchText) }
+  }
+
   var selectedCardPolishCount: Int {
     var count = 0
-    for item in cardPolishItems {
+    for item in visibleCardPolishItems {
       if item.isChecked {
         count += 1
       }
@@ -493,7 +518,7 @@ final class ContactListViewModel {
   }
 
   var allReadyCardPolishItemsSelected: Bool {
-    let ready = readyCardPolishItems
+    let ready = filteredReadyCardPolishItems
     guard !ready.isEmpty else {
       return false
     }
@@ -548,9 +573,17 @@ final class ContactListViewModel {
     return base.filter { Self.incompleteItemMatchesSearch($0, query: searchText) }
   }
 
+  private var visibleIncompleteCardItems: [IncompleteCardItem] {
+    guard isSearchActive else {
+      return incompleteCardItems
+    }
+
+    return incompleteCardItems.filter { Self.incompleteItemMatchesSearch($0, query: searchText) }
+  }
+
   var selectedIncompleteCardCount: Int {
     var count = 0
-    for item in incompleteCardItems {
+    for item in visibleIncompleteCardItems {
       if item.isChecked {
         count += 1
       }
@@ -560,7 +593,7 @@ final class ContactListViewModel {
   }
 
   var allReadyIncompleteCardsSelected: Bool {
-    let ready = readyIncompleteCardItems
+    let ready = filteredReadyIncompleteCardItems
     guard !ready.isEmpty else {
       return false
     }
@@ -662,6 +695,47 @@ final class ContactListViewModel {
       return false
     } else {
       return true
+    }
+  }
+
+  func hasVisibleItems(in category: CleanupCategory) -> Bool {
+    switch category {
+    case .formatNumbers:
+      if filteredContactsNeedingFormatting.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    case .countryCodes:
+      if visibleCountryCodeItems.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    case .duplicates:
+      if visibleDuplicateGroups.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    case .invalidContacts:
+      if filteredInvalidNumberItems.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    case .cardPolish:
+      if visibleCardPolishItems.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    case .incompleteCards:
+      if visibleIncompleteCardItems.isEmpty {
+        return false
+      } else {
+        return true
+      }
     }
   }
 
@@ -911,7 +985,7 @@ final class ContactListViewModel {
   }
 
   func setAllPendingContactsChecked(_ isChecked: Bool) {
-    let activeIDs = Set(contactsNeedingFormatting.map(\.id))
+    let activeIDs = Set(filteredContactsNeedingFormatting.map(\.id))
     for index in validContacts.indices {
       if activeIDs.contains(validContacts[index].id) {
         validContacts[index].isChecked = isChecked
@@ -952,8 +1026,13 @@ final class ContactListViewModel {
   }
 
   func setAllReadyCountryCodesChecked(_ isChecked: Bool) {
+    let visibleIDs = Set(visibleCountryCodeItems.map(\.id))
     for index in countryCodeItems.indices {
       let itemID = countryCodeItems[index].id
+      guard visibleIDs.contains(itemID) else {
+        continue
+      }
+
       let rawPhone = countryCodeItems[index].contact.phoneNumber
       if countryCodeItems[index].isReadyToApply {
         countryCodeItems[index].isChecked = isChecked
@@ -1068,7 +1147,12 @@ final class ContactListViewModel {
   }
 
   func setAllReadyDuplicateGroupsChecked(_ isChecked: Bool) {
+    let visibleIDs = Set(visibleDuplicateGroups.map(\.id))
     for index in duplicateGroups.indices {
+      guard visibleIDs.contains(duplicateGroups[index].id) else {
+        continue
+      }
+
       if duplicateGroups[index].isReadyToMerge {
         duplicateGroups[index].isChecked = isChecked
         userDuplicateChecksByID[duplicateGroups[index].id] = SavedDuplicateCheck(
@@ -1109,7 +1193,7 @@ final class ContactListViewModel {
   }
 
   func mergeSelectedDuplicates() async {
-    let selectedGroups = duplicateGroups.filter { $0.isChecked }
+    let selectedGroups = visibleDuplicateGroups.filter { $0.isChecked }
     guard !selectedGroups.isEmpty else {
       return
     }
@@ -1265,7 +1349,12 @@ final class ContactListViewModel {
   }
 
   func setAllReadyCardPolishChecked(_ isChecked: Bool) {
+    let visibleIDs = Set(visibleCardPolishItems.map(\.id))
     for index in cardPolishItems.indices {
+      guard visibleIDs.contains(cardPolishItems[index].id) else {
+        continue
+      }
+
       if cardPolishItems[index].isReadyToApply {
         cardPolishItems[index].isChecked = isChecked
         userCardPolishChecksByID[cardPolishItems[index].id] = SavedCardCheck(
@@ -1285,7 +1374,7 @@ final class ContactListViewModel {
   }
 
   func saveCardPolish() async {
-    let selectedItems = cardPolishItems.filter(\.isChecked)
+    let selectedItems = visibleCardPolishItems.filter(\.isChecked)
     guard !selectedItems.isEmpty else {
       return
     }
@@ -1349,7 +1438,12 @@ final class ContactListViewModel {
   }
 
   func setAllReadyIncompleteCardsChecked(_ isChecked: Bool) {
+    let visibleIDs = Set(visibleIncompleteCardItems.map(\.id))
     for index in incompleteCardItems.indices {
+      guard visibleIDs.contains(incompleteCardItems[index].id) else {
+        continue
+      }
+
       if incompleteCardItems[index].kind.isReadyToRemoveByDefault {
         incompleteCardItems[index].isChecked = isChecked
         userIncompleteChecksByID[incompleteCardItems[index].id] = SavedCardCheck(
@@ -1369,7 +1463,7 @@ final class ContactListViewModel {
   }
 
   func removeSelectedIncompleteCards() async {
-    let selectedItems = incompleteCardItems.filter(\.isChecked)
+    let selectedItems = visibleIncompleteCardItems.filter(\.isChecked)
     guard !selectedItems.isEmpty else {
       return
     }
@@ -1422,7 +1516,7 @@ final class ContactListViewModel {
       return
     }
 
-    let contactsToFormat = contactsNeedingFormatting.filter { $0.isChecked }
+    let contactsToFormat = filteredContactsNeedingFormatting.filter { $0.isChecked }
     guard !contactsToFormat.isEmpty else {
       return
     }
@@ -1471,7 +1565,7 @@ final class ContactListViewModel {
   }
 
   func saveCountryCodes() async {
-    let checkedItems = countryCodeItems.filter { $0.isChecked }
+    let checkedItems = visibleCountryCodeItems.filter { $0.isChecked }
     guard !checkedItems.isEmpty else {
       return
     }

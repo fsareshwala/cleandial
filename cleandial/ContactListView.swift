@@ -579,7 +579,7 @@ struct ContactListView: View {
 
         Spacer()
 
-        if !allPending.isEmpty {
+        if !visiblePending.isEmpty {
           Button(selectAllFormatButtonTitle) {
             let nextCheckedState: Bool
             if viewModel.allPendingContactsSelected {
@@ -1206,18 +1206,10 @@ struct ContactListView: View {
 
   private var showsBottomActionBar: Bool {
     switch viewModel.selectedCategory {
-    case .formatNumbers:
-      return viewModel.anyContactNeedsFormatting()
-    case .countryCodes:
-      return viewModel.anyContactMissingCountryCode()
-    case .duplicates:
-      return viewModel.anyDuplicateGroups()
+    case .formatNumbers, .countryCodes, .duplicates, .cardPolish, .incompleteCards:
+      return viewModel.hasVisibleItems(in: viewModel.selectedCategory)
     case .invalidContacts:
       return false
-    case .cardPolish:
-      return viewModel.anyCardPolishItems()
-    case .incompleteCards:
-      return viewModel.anyIncompleteCardItems()
     }
   }
 

@@ -31,7 +31,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   tile (clearing stale search text), or hides the grid entirely to display a unified `"All Clean"`
   state when zero issues remain. `.searchable` filters active rows by name, raw or
   punctuation-stripped digits, label, country/calling code, diagnosis, or badge (`"No Matching
-  Results"` when empty). Tile taps swap sections and floating `safeAreaInset` CTAs in-place
+  Results"` when empty), scoping **Select All** / **Deselect All**, selected counts, floating CTAs,
+  and batch cleanup actions strictly to visible matching rows (and hiding the floating CTA when
+  search matches 0 rows). Tile taps swap sections and floating `safeAreaInset` CTAs in-place
   (`.selection` haptics). `Format Numbers` formats explicit-`+` numbers to
   `PhoneNumberFormat.international` (preserving extensions); E.164 is internal-only for canonical
   comparison, and bare numbers route only to `Country Codes` (`§9`).
