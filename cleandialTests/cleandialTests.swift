@@ -387,6 +387,37 @@ struct ContactTests {
     // Overlong 8+ digit extensions are rejected rather than fused into the subscriber number.
     let overlongGermanExt = makeContact(phoneNumber: "+49 30 1234 ext. 12345678")
     #expect(!overlongGermanExt.hasValidPhoneNumber)
+
+    // Taiwan (#) extensions stay idempotent after formatting, and comma/extn. extensions parse cleanly.
+    let taiwanExt = makeContact(phoneNumber: "+886 2 2345 6789 ext. 123")
+    #expect(taiwanExt.hasValidPhoneNumber)
+    #expect(taiwanExt.formatPhoneNumber() == "+886 2 2345 6789#123")
+
+    let taiwanHashExt = makeContact(phoneNumber: "+886 2 2345 6789#123")
+    #expect(taiwanHashExt.hasValidPhoneNumber)
+    #expect(taiwanHashExt.parsedPhoneNumber.numberExtension == "123")
+    #expect(!taiwanHashExt.needsFormatting())
+
+    for validExtVariant in [
+      "+1 415-555-0100, ext. 123",
+      "+1 415-555-0100,x123",
+      "+1 415-555-0100 extn. 123",
+    ] {
+      let contact = makeContact(phoneNumber: validExtVariant)
+      #expect(contact.hasValidPhoneNumber)
+      #expect(contact.parsedPhoneNumber.numberExtension == "123")
+      #expect(contact.formatPhoneNumber() == "+1 415-555-0100 ext. 123")
+    }
+
+    // Tilde line-range suffixes (~9, ~0105) are rejected rather than rewritten into phantom extensions.
+    let tildeRangePlus = makeContact(phoneNumber: "+81 3-1234-5678~9")
+    #expect(!tildeRangePlus.hasValidPhoneNumber)
+    #expect(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "03-1234-5678~9"),
+        defaultRegionCode: "JP"
+      ) == nil
+    )
   }
 
   @Test func unicodeDecimalDigitsNormalizeAndMalformedPlusZeroPrefixesAreRejected() {

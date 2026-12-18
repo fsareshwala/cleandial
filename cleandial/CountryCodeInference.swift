@@ -665,10 +665,8 @@ enum CountryCodeResolver {
     }
 
     let split = splitPhoneBodyAndExtension(from: sanitized)
-    if let expectedExtension = split.extensionDigits, !expectedExtension.isEmpty {
-      if parsed.numberExtension != expectedExtension {
-        return false
-      }
+    if (parsed.numberExtension ?? "") != (split.extensionDigits ?? "") {
+      return false
     }
 
     let bodyDigits = extractASCIIPhoneDigits(from: split.body)
@@ -922,9 +920,7 @@ enum CountryCodeResolver {
         phoneNumberUtility: phoneNumberUtility
       )
     {
-      if let expectedExt = split.extensionDigits, !expectedExt.isEmpty,
-        strictParsed.numberExtension != expectedExt
-      {
+      if (strictParsed.numberExtension ?? "") != (split.extensionDigits ?? "") {
         return nil
       }
 
@@ -1140,7 +1136,7 @@ enum CountryCodeResolver {
     let orgKey = AddressBookCountryProfile.normalizedOrganizationKey(from: contact.deviceContact)
     let familyKey = AddressBookCountryProfile.normalizedFamilyNameKey(from: contact.deviceContact)
 
-    let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits
+    let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
     var parsedEntries: [(region: String, option: CountryOption, parsed: PhoneNumber)] = []
     var hasDirectNationalMatch = false
 
@@ -1159,9 +1155,7 @@ enum CountryCodeResolver {
         continue
       }
 
-      if let expectedExtension, !expectedExtension.isEmpty,
-        parsed.numberExtension != expectedExtension
-      {
+      if (parsed.numberExtension ?? "") != expectedExtension {
         continue
       }
 
@@ -1567,7 +1561,7 @@ enum CountryCodeResolver {
     rawDigits: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> [CountryCodeCandidate] {
-    let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits
+    let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
     let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
     let hasFormatting = rawGroups.count >= 2
     var bestByE164: [String: CountryCodeCandidate] = [:]
@@ -1587,9 +1581,7 @@ enum CountryCodeResolver {
         continue
       }
 
-      if let expectedExtension, !expectedExtension.isEmpty,
-        parsed.numberExtension != expectedExtension
-      {
+      if (parsed.numberExtension ?? "") != expectedExtension {
         continue
       }
 
@@ -1778,7 +1770,7 @@ enum CountryCodeResolver {
 
   private static let trailingExtensionRegex: NSRegularExpression? = try? NSRegularExpression(
     pattern:
-      #"(?i)(?:\s*\(\s*(?:extension|extn|ext\.?|x\.?|int\.?|anexo)\s*:?\s*([0-9]{1,7})\s*\)\s*$|(?:;ext=\s*|\s+(?:extension|extn|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)])\s*(?:extn|ext\.?|x)\s*:?\s*)([0-9]{1,7})\s*$)"#
+      #"(?i)(?:\s*,?\s*\(\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\)\s*$|(?:;ext=\s*|(?:(?<=[0-9\)])\s*,\s*|\s+)(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)])\s*(?:extn\.?|ext\.?|x|#)\s*:?\s*)([0-9]{1,7})\s*$)"#
   )
 
   /// Splits a sanitized phone string into its base dialable body and optional numeric extension

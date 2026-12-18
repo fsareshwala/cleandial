@@ -95,9 +95,7 @@ struct Contact: Identifiable, @unchecked Sendable {
           } else {
             parsed = PhoneNumber.notPhoneNumber()
           }
-        } else if let expectedExt = split.extensionDigits, !expectedExt.isEmpty,
-          candidate.numberExtension != expectedExt
-        {
+        } else if (candidate.numberExtension ?? "") != (split.extensionDigits ?? "") {
           parsed = PhoneNumber.notPhoneNumber()
         } else {
           let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: split.body)

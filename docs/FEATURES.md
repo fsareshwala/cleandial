@@ -49,9 +49,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   work, phonetic, email, postal, URL, social, IM, relation, birthday, date, and thumbnail keys
   alongside `AGENTS.md §3` keys. `Contact` / `CountryCodeResolver` call
   `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional scalars,
-  Unicode `.decimal` digits, post-`+` spacing/parentheses, and 1–7 digit extensions (`ext.`, `x`,
-  `;ext=`, `(ext. ...)`), rejecting `+0...`, domestic-only `"NA"` international formats,
-  multi-leading-zero truncations, and DTMF/vanity/non-decimal text.
+  Unicode `.decimal` digits, post-`+` spacing/parentheses, and 1–7 digit extensions (`ext.`,
+  `extn.`, `x`, `#`, `, ext.`, `;ext=`, `(ext. ...)`), rejecting `+0...`, unsplit `~` line-range
+  suffixes, domestic-only `"NA"` international formats, multi-leading-zero truncations, and
+  DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests 50-item batches (`AGENTS.md §3`), queues mid-scan
   follow-up reloads, builds `AddressBookCountryProfile`, resolves `countryCodeItems` /
   `invalidContacts`, and computes `InvalidNumberAnalyzer` (`§5`), `duplicateGroups` (`§10`),
