@@ -87,6 +87,9 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var containers: [ContactAccountContainer] = []
   var allRecords: [StreamedContactRecord] = []
   var recordsByContainer: [String: [StreamedContactRecord]] = [:]
+  var simulatedDeleteResult: SaveOperationResult?
+  var simulatedMergeResult: SaveOperationResult?
+  var simulatedUndoResult: SaveOperationResult?
   private(set) var savedModifiedBatches: [[CNMutableContact]] = []
   private(set) var deletedBatches: [[CNContact]] = []
   private(set) var savedFormattedBatches: [[Contact]] = []
@@ -163,20 +166,40 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
     return lock.withLock {
       deletedBatches.append(contacts)
-      return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+      if let simulatedDeleteResult {
+        return simulatedDeleteResult
+      }
+
+      return SaveOperationResult(
+        succeededCount: contacts.count,
+        failedCount: 0,
+        succeededIdentifiers: Set(contacts.map(\.identifier))
+      )
     }
   }
 
   func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult {
     return lock.withLock {
       mergedBatches.append(operations)
-      return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+      if let simulatedMergeResult {
+        return simulatedMergeResult
+      }
+
+      return SaveOperationResult(
+        succeededCount: operations.count,
+        failedCount: 0,
+        succeededIdentifiers: Set(operations.map(\.survivorIdentifier))
+      )
     }
   }
 
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
     return lock.withLock {
       undoOperations.append(operation)
+      if let simulatedUndoResult {
+        return simulatedUndoResult
+      }
+
       switch operation {
       case .restoreModifiedContacts(let list):
         return SaveOperationResult(succeededCount: list.count, failedCount: 0)
@@ -895,6 +918,83 @@ struct CleanupEnhancementsTests {
     // Restore all ignored suggestions clears the SHA-256 ignore store.
     viewModel.restoreAllIgnoredSuggestions()
     #expect(viewModel.totalStoredIgnoredCount == 0)
+
+    // Partial delete failure records only succeeded IDs in undoStack, and a failed undo keeps its entry.
+    viewModel.setSelectedContainerID(nil)
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    let writableGhost = makeTestCNContact()
+    let readOnlyGhost = makeTestCNContact()
+    store.allRecords = [
+      .phonelessContact(writableGhost),
+      .phonelessContact(readOnlyGhost),
+    ]
+    await viewModel.getContacts()
+    #expect(viewModel.incompleteCardItems.count == 2)
+
+    store.simulatedDeleteResult = SaveOperationResult(
+      succeededCount: 1,
+      failedCount: 1,
+      succeededIdentifiers: [writableGhost.identifier]
+    )
+    await viewModel.removeSelectedIncompleteCards()
+    let latestDeleteUndo = try! #require(viewModel.undoStack.first)
+    if case .recreateDeletedContacts(let snapshots) = latestDeleteUndo.operation {
+      #expect(snapshots.map(\.contact.identifier) == [writableGhost.identifier])
+    } else {
+      Issue.record("Expected recreateDeletedContacts undo entry")
+    }
+
+    let stackDepthBeforeFailedUndo = viewModel.undoStack.count
+    store.simulatedUndoResult = SaveOperationResult(succeededCount: 0, failedCount: 1)
+    await viewModel.undoLastAction()
+    #expect(viewModel.undoStack.count == stackDepthBeforeFailedUndo)
+
+    // Duplicate merge undo captures the primary survivor's original photo before a donor photo overwrites it.
+    let cardAMutable = CNMutableContact()
+    cardAMutable.givenName = "Photo"
+    cardAMutable.familyName = "Primary"
+    cardAMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0180")
+      )
+    ]
+    let originalPhotoA = Data([0xAA, 0xBB, 0xCC])
+    cardAMutable.imageData = originalPhotoA
+    let photoCardA = cardAMutable.copy() as! CNContact
+
+    let cardBMutable = CNMutableContact()
+    cardBMutable.givenName = "Photo"
+    cardBMutable.familyName = "Primary"
+    cardBMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0180")
+      )
+    ]
+    cardBMutable.imageData = Data([0xDD, 0xEE, 0xFF])
+    let photoCardB = cardBMutable.copy() as! CNContact
+
+    store.simulatedDeleteResult = nil
+    store.simulatedUndoResult = nil
+    store.allRecords =
+      makePhoneContacts(from: photoCardA).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: photoCardB).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    let mergeGroup = try! #require(viewModel.duplicateGroups.first)
+    var pickDonorPhoto = DuplicateMergeCustomization()
+    pickDonorPhoto.preferredSurvivorID = photoCardA.identifier
+    pickDonorPhoto.preferredPhotoSourceID = photoCardB.identifier
+    viewModel.updateDuplicateGroupCustomization(pickDonorPhoto, for: mergeGroup.id)
+    await viewModel.mergeSelectedDuplicates()
+
+    let mergeUndo = try! #require(viewModel.undoStack.first)
+    if case .revertDuplicateMerges(let snapshots) = mergeUndo.operation {
+      #expect(snapshots.first?.originalSurvivorImageData == originalPhotoA)
+    } else {
+      Issue.record("Expected revertDuplicateMerges undo entry")
+    }
   }
 
   @Test func newAnalyticsEventsMatchExpectedSchema() {

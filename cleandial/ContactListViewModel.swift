@@ -834,10 +834,10 @@ final class ContactListViewModel {
       return
     }
 
-    undoStack.removeFirst()
-    latestUndoBannerTitle = nil
     let result = await contactStore.applyUndoOperation(latest.operation)
     if result.succeededCount > 0 {
+      undoStack.removeFirst()
+      latestUndoBannerTitle = nil
       analytics.log(.undoCleanup)
     }
 
@@ -1149,15 +1149,23 @@ final class ContactListViewModel {
       }
 
       let donatedPhoto: Bool
-      if group.mergeOperation.photoDonorIdentifier != nil {
+      if let donorID = group.mergeOperation.photoDonorIdentifier, donorID != survivorID {
         donatedPhoto = true
       } else {
         donatedPhoto = false
       }
 
+      let originalSurvivorPhoto: Data?
+      if hadPhoto && donatedPhoto {
+        originalSurvivorPhoto = await contactStore.fetchFullResolutionImageData(for: survivor)
+      } else {
+        originalSurvivorPhoto = nil
+      }
+
       undoSnapshots.append(
         MergeGroupUndoSnapshot(
           originalSurvivor: survivor,
+          originalSurvivorImageData: originalSurvivorPhoto,
           survivorOriginallyHadPhoto: hadPhoto,
           photoWasDonated: donatedPhoto,
           absorbedSnapshots: absorbedSnapshots
@@ -1168,14 +1176,25 @@ final class ContactListViewModel {
     let operations = groupsToMerge.map(\.mergeOperation)
     let result = await contactStore.mergeDuplicateGroups(operations)
     if result.succeededCount > 0 {
+      let recordedUndoSnapshots: [MergeGroupUndoSnapshot]
       if result.failedCount == 0 {
+        recordedUndoSnapshots = undoSnapshots
         for group in groupsToMerge {
+          userDuplicateChecksByID.removeValue(forKey: group.id)
+          duplicateCustomizationsByID.removeValue(forKey: group.id)
+        }
+      } else {
+        recordedUndoSnapshots = undoSnapshots.filter {
+          result.succeededIdentifiers.contains($0.originalSurvivor.identifier)
+        }
+        for group in groupsToMerge
+        where result.succeededIdentifiers.contains(group.mergeOperation.survivorIdentifier) {
           userDuplicateChecksByID.removeValue(forKey: group.id)
           duplicateCustomizationsByID.removeValue(forKey: group.id)
         }
       }
 
-      if !undoSnapshots.isEmpty {
+      if !recordedUndoSnapshots.isEmpty {
         let groupWord: String
         if result.succeededCount == 1 {
           groupWord = "duplicate group"
@@ -1186,7 +1205,7 @@ final class ContactListViewModel {
         pushUndoEntry(
           title: "Merged \(result.succeededCount) \(groupWord)",
           detail: "Restores original primary and merged cards",
-          operation: .revertDuplicateMerges(undoSnapshots)
+          operation: .revertDuplicateMerges(recordedUndoSnapshots)
         )
       }
 
@@ -1275,10 +1294,21 @@ final class ContactListViewModel {
     let mutables = selectedItems.map(\.updatedMutableContact)
     let result = await contactStore.saveModifiedContacts(mutables)
     if result.succeededCount > 0 {
+      let recordedOriginals: [CNContact]
       if result.failedCount == 0 {
+        recordedOriginals = originalContacts
         for item in selectedItems {
           userCardPolishChecksByID.removeValue(forKey: item.id)
         }
+      } else if !result.succeededIdentifiers.isEmpty {
+        recordedOriginals = originalContacts.filter {
+          result.succeededIdentifiers.contains($0.identifier)
+        }
+        for item in selectedItems where result.succeededIdentifiers.contains(item.id) {
+          userCardPolishChecksByID.removeValue(forKey: item.id)
+        }
+      } else {
+        recordedOriginals = originalContacts
       }
 
       let cardWord: String
@@ -1288,11 +1318,14 @@ final class ContactListViewModel {
         cardWord = "contacts"
       }
 
-      pushUndoEntry(
-        title: "Polished \(result.succeededCount) \(cardWord)",
-        detail: "Reverts card field, label, and name changes",
-        operation: .restoreModifiedContacts(originalContacts)
-      )
+      if !recordedOriginals.isEmpty {
+        pushUndoEntry(
+          title: "Polished \(result.succeededCount) \(cardWord)",
+          detail: "Reverts card field, label, and name changes",
+          operation: .restoreModifiedContacts(recordedOriginals)
+        )
+      }
+
       analytics.log(.polishCards(count: result.succeededCount))
     }
 
@@ -1345,8 +1378,17 @@ final class ContactListViewModel {
     let undoSnapshots = await contactStore.captureDeletedSnapshots(for: targets)
     let result = await contactStore.deleteContacts(targets)
     if result.succeededCount > 0 {
+      let recordedUndoSnapshots: [DeletedContactUndoSnapshot]
       if result.failedCount == 0 {
+        recordedUndoSnapshots = undoSnapshots
         for item in selectedItems {
+          userIncompleteChecksByID.removeValue(forKey: item.id)
+        }
+      } else {
+        recordedUndoSnapshots = undoSnapshots.filter {
+          result.succeededIdentifiers.contains($0.sourceTargetIdentifier)
+        }
+        for item in selectedItems where result.succeededIdentifiers.contains(item.id) {
           userIncompleteChecksByID.removeValue(forKey: item.id)
         }
       }
@@ -1358,11 +1400,14 @@ final class ContactListViewModel {
         cardWord = "incomplete cards"
       }
 
-      pushUndoEntry(
-        title: "Removed \(result.succeededCount) \(cardWord)",
-        detail: "Recreates deleted contact cards",
-        operation: .recreateDeletedContacts(undoSnapshots)
-      )
+      if !recordedUndoSnapshots.isEmpty {
+        pushUndoEntry(
+          title: "Removed \(result.succeededCount) \(cardWord)",
+          detail: "Recreates deleted contact cards",
+          operation: .recreateDeletedContacts(recordedUndoSnapshots)
+        )
+      }
+
       analytics.log(.removeIncompleteCards(count: result.succeededCount))
     }
 
@@ -1385,10 +1430,22 @@ final class ContactListViewModel {
     let originals = Self.uniqueDeviceContacts(from: contactsToFormat)
     let result = await contactStore.saveFormattedContacts(contactsToFormat)
     if result.succeededCount > 0 {
+      let recordedOriginals: [CNContact]
       if result.failedCount == 0 {
+        recordedOriginals = originals
         for contact in contactsToFormat {
           userFormatChecksByID.removeValue(forKey: contact.id)
         }
+      } else if !result.succeededIdentifiers.isEmpty {
+        recordedOriginals = originals.filter {
+          result.succeededIdentifiers.contains($0.identifier)
+        }
+        for contact in contactsToFormat
+        where result.succeededIdentifiers.contains(contact.deviceContact.identifier) {
+          userFormatChecksByID.removeValue(forKey: contact.id)
+        }
+      } else {
+        recordedOriginals = originals
       }
 
       let numWord: String
@@ -1398,11 +1455,14 @@ final class ContactListViewModel {
         numWord = "numbers"
       }
 
-      pushUndoEntry(
-        title: "Formatted \(result.succeededCount) \(numWord)",
-        detail: "Restores previous unformatted phone strings",
-        operation: .restoreModifiedContacts(originals)
-      )
+      if !recordedOriginals.isEmpty {
+        pushUndoEntry(
+          title: "Formatted \(result.succeededCount) \(numWord)",
+          detail: "Restores previous unformatted phone strings",
+          operation: .restoreModifiedContacts(recordedOriginals)
+        )
+      }
+
       analytics.log(.formatTypeSaved)
     }
 
@@ -1426,11 +1486,24 @@ final class ContactListViewModel {
 
     let result = await contactStore.savePhoneNumberUpdates(updates)
     if result.succeededCount > 0 {
+      let recordedOriginals: [CNContact]
       if result.failedCount == 0 {
+        recordedOriginals = originals
         for item in checkedItems {
           manualCountryOverridesByID.removeValue(forKey: item.id)
           userCountryChecksByID.removeValue(forKey: item.id)
         }
+      } else if !result.succeededIdentifiers.isEmpty {
+        recordedOriginals = originals.filter {
+          result.succeededIdentifiers.contains($0.identifier)
+        }
+        for item in checkedItems
+        where result.succeededIdentifiers.contains(item.contact.deviceContact.identifier) {
+          manualCountryOverridesByID.removeValue(forKey: item.id)
+          userCountryChecksByID.removeValue(forKey: item.id)
+        }
+      } else {
+        recordedOriginals = originals
       }
 
       let numWord: String
@@ -1440,11 +1513,14 @@ final class ContactListViewModel {
         numWord = "numbers"
       }
 
-      pushUndoEntry(
-        title: "Added country codes to \(result.succeededCount) \(numWord)",
-        detail: "Restores original phone numbers without country codes",
-        operation: .restoreModifiedContacts(originals)
-      )
+      if !recordedOriginals.isEmpty {
+        pushUndoEntry(
+          title: "Added country codes to \(result.succeededCount) \(numWord)",
+          detail: "Restores original phone numbers without country codes",
+          operation: .restoreModifiedContacts(recordedOriginals)
+        )
+      }
+
       analytics.log(.addCountryCodes(count: result.succeededCount))
     }
 

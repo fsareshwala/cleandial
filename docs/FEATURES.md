@@ -247,11 +247,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   (`"cleandial.ignore.v1|category|id|sig"`), excluded from `AddressBookHealth` (making `100%`
   reachable), and restorable via `IgnoredItemsSheet` (toolbar menu or `"N ignored • Manage"`
   footer).
-- **Session Undo (`UndoJournal`):** Every save, repair, polish, merge, and deletion pushes an
-  in-memory `CleanupUndoEntry` (`ContactUndoOperation`: `.restoreModifiedContacts`,
+- **Session Undo (`UndoJournal`):** Every succeeded save, repair, polish, merge, and deletion pushes
+  an in-memory `CleanupUndoEntry` (`ContactUndoOperation`: `.restoreModifiedContacts`,
   `.recreateDeletedContacts` via fresh per-constituent `CNMutableContact` copies into original
-  containers/groups, or `.revertDuplicateMerges`), accessible via top-leading **Undo**, post-action
-  banner, and `UndoHistorySheet`.
+  containers/groups, or `.revertDuplicateMerges` restoring overwritten survivor photos and
+  recreating absorbed cards before reverting survivor fields, scoped strictly to succeeded IDs on
+  partial batch failures), accessible via top-leading **Undo**, post-action banner, and
+  `UndoHistorySheet`.
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** runs
   `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`) into
   `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).

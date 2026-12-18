@@ -12,14 +12,44 @@ struct DeletedContactUndoSnapshot: @unchecked Sendable {
   let imageData: Data?
   let containerIdentifier: String?
   let groupIdentifiers: [String]
+  let sourceTargetIdentifier: String
+
+  init(
+    contact: CNContact,
+    imageData: Data?,
+    containerIdentifier: String?,
+    groupIdentifiers: [String],
+    sourceTargetIdentifier: String? = nil
+  ) {
+    self.contact = contact
+    self.imageData = imageData
+    self.containerIdentifier = containerIdentifier
+    self.groupIdentifiers = groupIdentifiers
+    self.sourceTargetIdentifier = sourceTargetIdentifier ?? contact.identifier
+  }
 }
 
 /// Pre-edit snapshot of a survivor card prior to an atomic duplicate merge.
 struct MergeGroupUndoSnapshot: @unchecked Sendable {
   let originalSurvivor: CNContact
+  let originalSurvivorImageData: Data?
   let survivorOriginallyHadPhoto: Bool
   let photoWasDonated: Bool
   let absorbedSnapshots: [DeletedContactUndoSnapshot]
+
+  init(
+    originalSurvivor: CNContact,
+    originalSurvivorImageData: Data? = nil,
+    survivorOriginallyHadPhoto: Bool,
+    photoWasDonated: Bool,
+    absorbedSnapshots: [DeletedContactUndoSnapshot]
+  ) {
+    self.originalSurvivor = originalSurvivor
+    self.originalSurvivorImageData = originalSurvivorImageData
+    self.survivorOriginallyHadPhoto = survivorOriginallyHadPhoto
+    self.photoWasDonated = photoWasDonated
+    self.absorbedSnapshots = absorbedSnapshots
+  }
 }
 
 /// Reversible mutation payload held strictly in memory while Clean Dial is open.

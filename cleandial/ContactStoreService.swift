@@ -61,6 +61,17 @@ struct ContactAccountContainer: Equatable, Identifiable, Sendable {
 struct SaveOperationResult: Equatable, Sendable {
   let succeededCount: Int
   let failedCount: Int
+  let succeededIdentifiers: Set<String>
+
+  init(
+    succeededCount: Int,
+    failedCount: Int,
+    succeededIdentifiers: Set<String> = []
+  ) {
+    self.succeededCount = succeededCount
+    self.failedCount = failedCount
+    self.succeededIdentifiers = succeededIdentifiers
+  }
 
   static let empty = SaveOperationResult(succeededCount: 0, failedCount: 0)
 }
@@ -118,6 +129,7 @@ protocol ContactStoreProviding: Sendable {
   @discardableResult
   func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult
   func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot]
+  func fetchFullResolutionImageData(for contact: CNContact) async -> Data?
   @discardableResult
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult
 }
@@ -165,17 +177,41 @@ extension ContactStoreProviding {
 
   @discardableResult
   func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
-    return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    return SaveOperationResult(
+      succeededCount: contacts.count,
+      failedCount: 0,
+      succeededIdentifiers: Set(contacts.map(\.identifier))
+    )
   }
 
   @discardableResult
   func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
-    return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+    return SaveOperationResult(
+      succeededCount: contacts.count,
+      failedCount: 0,
+      succeededIdentifiers: Set(contacts.map(\.identifier))
+    )
   }
 
   @discardableResult
   func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult {
-    return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+    return SaveOperationResult(
+      succeededCount: operations.count,
+      failedCount: 0,
+      succeededIdentifiers: Set(operations.map(\.survivorIdentifier))
+    )
+  }
+
+  func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+    if contact.isKeyAvailable(CNContactImageDataKey) {
+      return contact.imageData
+    }
+
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey) {
+      return contact.thumbnailImageData
+    }
+
+    return nil
   }
 
   func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
@@ -429,6 +465,7 @@ struct ContactStoreService: ContactStoreProviding {
       let updatedContacts = Self.makeUpdatedContactsWithCounts(from: updates)
       var succeeded = 0
       var failed = 0
+      var succeededIDs: Set<String> = []
 
       for entry in updatedContacts {
         let saveRequest = CNSaveRequest()
@@ -437,6 +474,7 @@ struct ContactStoreService: ContactStoreProviding {
         do {
           try store.execute(saveRequest)
           succeeded += entry.appliedUpdateCount
+          succeededIDs.insert(entry.mutableContact.identifier)
         } catch {
           failed += entry.appliedUpdateCount
           let nsError = error as NSError
@@ -444,7 +482,11 @@ struct ContactStoreService: ContactStoreProviding {
         }
       }
 
-      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+      return SaveOperationResult(
+        succeededCount: succeeded,
+        failedCount: failed,
+        succeededIdentifiers: succeededIDs
+      )
     }.value
   }
 
@@ -458,6 +500,7 @@ struct ContactStoreService: ContactStoreProviding {
       let store = CNContactStore()
       var succeeded = 0
       var failed = 0
+      var succeededIDs: Set<String> = []
 
       for mutableContact in contacts {
         let saveRequest = CNSaveRequest()
@@ -466,6 +509,7 @@ struct ContactStoreService: ContactStoreProviding {
         do {
           try store.execute(saveRequest)
           succeeded += 1
+          succeededIDs.insert(mutableContact.identifier)
         } catch {
           failed += 1
           let nsError = error as NSError
@@ -473,7 +517,11 @@ struct ContactStoreService: ContactStoreProviding {
         }
       }
 
-      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+      return SaveOperationResult(
+        succeededCount: succeeded,
+        failedCount: failed,
+        succeededIdentifiers: succeededIDs
+      )
     }.value
   }
 
@@ -487,6 +535,7 @@ struct ContactStoreService: ContactStoreProviding {
       let store = CNContactStore()
       var succeeded = 0
       var failed = 0
+      var succeededIDs: Set<String> = []
 
       for contact in contacts {
         guard let mutableCopy = contact.mutableCopy() as? CNMutableContact else {
@@ -500,6 +549,7 @@ struct ContactStoreService: ContactStoreProviding {
         do {
           try store.execute(saveRequest)
           succeeded += 1
+          succeededIDs.insert(contact.identifier)
         } catch {
           failed += 1
           let nsError = error as NSError
@@ -507,7 +557,11 @@ struct ContactStoreService: ContactStoreProviding {
         }
       }
 
-      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+      return SaveOperationResult(
+        succeededCount: succeeded,
+        failedCount: failed,
+        succeededIdentifiers: succeededIDs
+      )
     }.value
   }
 
@@ -524,6 +578,7 @@ struct ContactStoreService: ContactStoreProviding {
       let groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
       var succeeded = 0
       var failed = 0
+      var succeededIDs: Set<String> = []
 
       for operation in operations {
         guard !operation.absorbedContactsToDelete.isEmpty else {
@@ -542,6 +597,7 @@ struct ContactStoreService: ContactStoreProviding {
         do {
           try store.execute(saveRequest)
           succeeded += 1
+          succeededIDs.insert(operation.survivorIdentifier)
         } catch {
           failed += 1
           let nsError = error as NSError
@@ -558,7 +614,11 @@ struct ContactStoreService: ContactStoreProviding {
         )
       }
 
-      return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+      return SaveOperationResult(
+        succeededCount: succeeded,
+        failedCount: failed,
+        succeededIdentifiers: succeededIDs
+      )
     }.value
   }
 
@@ -604,7 +664,8 @@ struct ContactStoreService: ContactStoreProviding {
                   contact: constituent,
                   imageData: cImage,
                   containerIdentifier: cContainerID,
-                  groupIdentifiers: cGroupIDs
+                  groupIdentifiers: cGroupIDs,
+                  sourceTargetIdentifier: contact.identifier
                 )
               )
             }
@@ -633,12 +694,29 @@ struct ContactStoreService: ContactStoreProviding {
             contact: contact,
             imageData: capturedImage,
             containerIdentifier: containerID,
-            groupIdentifiers: groupIDs
+            groupIdentifiers: groupIDs,
+            sourceTargetIdentifier: contact.identifier
           )
         )
       }
 
       return snapshots
+    }.value
+  }
+
+  func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+    if contact.isKeyAvailable(CNContactImageDataKey) {
+      return contact.imageData
+    }
+
+    return await Task.detached {
+      let store = CNContactStore()
+      let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
+      return Self.fetchStoredContact(
+        withIdentifier: contact.identifier,
+        keysToFetch: photoKeys,
+        in: store
+      )?.imageData
     }.value
   }
 
@@ -704,10 +782,20 @@ struct ContactStoreService: ContactStoreProviding {
       groupsByID[group.identifier] = group
     }
 
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
     var succeeded = 0
     var failed = 0
 
     for item in snapshots {
+      // Never mint a duplicate copy if the original record was never actually deleted.
+      if fetchStoredContact(
+        withIdentifier: item.contact.identifier,
+        keysToFetch: idOnlyKeys,
+        in: store
+      ) != nil {
+        continue
+      }
+
       let fresh = VCardBackupExporter.makeFreshMutableContact(
         from: item.contact,
         explicitImageData: item.imageData
@@ -752,7 +840,7 @@ struct ContactStoreService: ContactStoreProviding {
 
     for merge in merges {
       var fetchKeys = bulkEnumerationKeys()
-      if merge.photoWasDonated && !merge.survivorOriginallyHadPhoto {
+      if merge.photoWasDonated {
         fetchKeys.append(CNContactImageDataKey as any CNKeyDescriptor)
       }
 
@@ -769,26 +857,29 @@ struct ContactStoreService: ContactStoreProviding {
         continue
       }
 
+      // Recreate absorbed cards before stripping merged fields off the survivor so a recreation
+      // failure never loses absorbed contact data.
+      let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: store)
+      guard recreatedOutcome.failedCount == 0 else {
+        failed += 1
+        continue
+      }
+
       copyBulkMergedFields(from: originalMutable, to: liveMutable)
-      if merge.photoWasDonated && !merge.survivorOriginallyHadPhoto
-        && liveMutable.isKeyAvailable(CNContactImageDataKey)
-      {
-        liveMutable.imageData = nil
+      if merge.photoWasDonated && liveMutable.isKeyAvailable(CNContactImageDataKey) {
+        if merge.survivorOriginallyHadPhoto {
+          liveMutable.imageData = merge.originalSurvivorImageData
+        } else {
+          liveMutable.imageData = nil
+        }
       }
 
       let survivorRequest = CNSaveRequest()
       survivorRequest.update(liveMutable)
       do {
         try store.execute(survivorRequest)
-      } catch {
-        failed += 1
-        continue
-      }
-
-      let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: store)
-      if recreatedOutcome.failedCount == 0 {
         succeeded += 1
-      } else {
+      } catch {
         failed += 1
       }
     }
