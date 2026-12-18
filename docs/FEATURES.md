@@ -45,9 +45,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 
 - `ContactStoreService.fetchContactRecords(inContainer:)` streams `.phoneEntry(Contact)` per phone
   and `.phonelessContact(CNContact)` for 0-phone cards (`fetchContacts()` projects `.phoneEntry`),
-  optionally scoped by `CNContact.predicateForContactsInContainer(withIdentifier:)`, fetching name,
-  work, phonetic, email, postal, URL, social, IM, relation, birthday, date, and thumbnail keys
-  alongside `AGENTS.md §3` keys. `Contact` / `CountryCodeResolver` call
+  optionally scoped by `CNContact.predicateForContactsInContainer(withIdentifier:)` with
+  `unifyResults = false` (isolating single-account scans and edits from linked cards in unselected
+  containers), fetching name, work, phonetic, email, postal, URL, social, IM, relation, birthday,
+  date, and thumbnail keys alongside `AGENTS.md §3` keys. `Contact` / `CountryCodeResolver` call
   `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional scalars,
   Unicode `.decimal` digits, post-`+` spacing/calling-code parentheses, and 1–7 digit extensions
   (`ext.`, `extn.`, `x`, `#`, `, ext.`, `;ext=`, `(ext. ...)`), rejecting `+0...`, non-calling-code
@@ -248,15 +249,15 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   footer).
 - **Session Undo (`UndoJournal`):** Every save, repair, polish, merge, and deletion pushes an
   in-memory `CleanupUndoEntry` (`ContactUndoOperation`: `.restoreModifiedContacts`,
-  `.recreateDeletedContacts` via fresh `CNMutableContact` copies into original containers/groups, or
-  `.revertDuplicateMerges`), accessible via top-leading **Undo**, post-action banner, and
-  `UndoHistorySheet`.
+  `.recreateDeletedContacts` via fresh per-constituent `CNMutableContact` copies into original
+  containers/groups, or `.revertDuplicateMerges`), accessible via top-leading **Undo**, post-action
+  banner, and `UndoHistorySheet`.
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** runs
   `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`) into
   `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).
 - **Account (`CNContainer`) Filter:** `ContactStoreService.fetchContainers()` lists containers
-  (`iCloud`, `CardDAV`, `Exchange`, `On My Device`) with counts for `AccountFilterBar` and the
-  toolbar menu.
+  (`iCloud`, `CardDAV`, `Exchange`, `On My Device`) with non-unified per-container counts for
+  `AccountFilterBar` and the toolbar menu.
 - **Rationale:** Eliminates bulk-edit risk with instant undo and `.vcf` exports while keeping zero
   contact PII at rest in app preferences.
 - **Files:** `IgnoredSuggestionsStore.swift`, `UndoAndBackupService.swift`,

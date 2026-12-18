@@ -650,6 +650,25 @@ struct ContactStoreServiceTests {
     #expect(updated[1].mutableContact.identifier == separateCNContact.identifier)
     #expect(updated[1].mutableContact.phoneNumbers[0].value.stringValue == "+1 415-555-4444")
   }
+
+  @Test func copyBulkMergedFieldsCopiesAvailablePropertiesSafely() {
+    let source = CNMutableContact()
+    source.givenName = "Elena"
+    source.familyName = "Rostova"
+    source.organizationName = "Clean Dial"
+    source.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0188"))
+    ]
+
+    let target = CNMutableContact()
+    target.givenName = "Old"
+    ContactStoreService.copyBulkMergedFields(from: source, to: target)
+
+    #expect(target.givenName == "Elena")
+    #expect(target.familyName == "Rostova")
+    #expect(target.organizationName == "Clean Dial")
+    #expect(target.phoneNumbers.first?.value.stringValue == "+1 415-555-0188")
+  }
 }
 
 // MARK: - ContactListViewModel Tests

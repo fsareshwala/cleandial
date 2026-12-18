@@ -270,7 +270,14 @@ struct ContactStoreService: ContactStoreProviding {
 
     for container in rawContainers {
       let predicate = CNContact.predicateForContactsInContainer(withIdentifier: container.identifier)
-      let count = (try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).count) ?? 0
+      let countRequest = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+      countRequest.unifyResults = false
+      countRequest.predicate = predicate
+      var count = 0
+      try? store.enumerateContacts(with: countRequest) { _, _ in
+        count += 1
+      }
+
       containers.append(
         ContactAccountContainer(
           id: container.identifier,
@@ -304,11 +311,11 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     let store = CNContactStore()
-    let predicate = CNContact.predicateForContacts(withIdentifiers: [fallback.identifier])
-    if let fullContact = try? store.unifiedContacts(
-      matching: predicate,
-      keysToFetch: [requiredDescriptor]
-    ).first,
+    if let fullContact = Self.fetchStoredContact(
+      withIdentifier: fallback.identifier,
+      keysToFetch: [requiredDescriptor],
+      in: store
+    ),
       fullContact.areKeysAvailable([requiredDescriptor])
     {
       return fullContact
@@ -354,6 +361,7 @@ struct ContactStoreService: ContactStoreProviding {
         let keys = Self.bulkEnumerationKeys()
         let request = CNContactFetchRequest(keysToFetch: keys)
         if let containerIdentifier {
+          request.unifyResults = false
           request.predicate = CNContact.predicateForContactsInContainer(
             withIdentifier: containerIdentifier
           )
@@ -571,6 +579,40 @@ struct ContactStoreService: ContactStoreProviding {
           withIdentifier: contact.identifier
         )
         let containerID = try? store.containers(matching: containerPredicate).first?.identifier
+        if containerID == nil {
+          let constituents = Self.fetchConstituentContacts(
+            forUnified: contact,
+            keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
+            in: store
+          )
+          if !constituents.isEmpty {
+            for constituent in constituents {
+              let cPred = CNContainer.predicateForContainerOfContact(
+                withIdentifier: constituent.identifier
+              )
+              let cContainerID = try? store.containers(matching: cPred).first?.identifier
+              let cGroupIDs = (groupsByContactID[constituent.identifier] ?? []).map(\.identifier)
+              let cImage: Data?
+              if constituent.isKeyAvailable(CNContactImageDataKey) {
+                cImage = constituent.imageData
+              } else {
+                cImage = nil
+              }
+
+              snapshots.append(
+                DeletedContactUndoSnapshot(
+                  contact: constituent,
+                  imageData: cImage,
+                  containerIdentifier: cContainerID,
+                  groupIdentifiers: cGroupIDs
+                )
+              )
+            }
+
+            continue
+          }
+        }
+
         let groupIDs = (groupsByContactID[contact.identifier] ?? []).map(\.identifier)
 
         var capturedImage: Data?
@@ -579,11 +621,11 @@ struct ContactStoreService: ContactStoreProviding {
         } else if contact.isKeyAvailable(CNContactImageDataAvailableKey)
           && contact.imageDataAvailable
         {
-          let predicate = CNContact.predicateForContacts(withIdentifiers: [contact.identifier])
-          capturedImage = try? store.unifiedContacts(
-            matching: predicate,
-            keysToFetch: photoKeys
-          ).first?.imageData
+          capturedImage = Self.fetchStoredContact(
+            withIdentifier: contact.identifier,
+            keysToFetch: photoKeys,
+            in: store
+          )?.imageData
         }
 
         snapshots.append(
@@ -624,9 +666,12 @@ struct ContactStoreService: ContactStoreProviding {
     var failed = 0
 
     for snapshot in snapshots {
-      let predicate = CNContact.predicateForContacts(withIdentifiers: [snapshot.identifier])
       guard
-        let liveContact = try? store.unifiedContacts(matching: predicate, keysToFetch: keys).first,
+        let liveContact = fetchStoredContact(
+          withIdentifier: snapshot.identifier,
+          keysToFetch: keys,
+          in: store
+        ),
         let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
         let snapshotMutable = snapshot.mutableCopy() as? CNMutableContact
       else {
@@ -711,14 +756,12 @@ struct ContactStoreService: ContactStoreProviding {
         fetchKeys.append(CNContactImageDataKey as any CNKeyDescriptor)
       }
 
-      let predicate = CNContact.predicateForContacts(
-        withIdentifiers: [merge.originalSurvivor.identifier]
-      )
       guard
-        let liveSurvivor = try? store.unifiedContacts(
-          matching: predicate,
-          keysToFetch: fetchKeys
-        ).first,
+        let liveSurvivor = fetchStoredContact(
+          withIdentifier: merge.originalSurvivor.identifier,
+          keysToFetch: fetchKeys,
+          in: store
+        ),
         let liveMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
         let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact
       else {
@@ -769,12 +812,12 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
-    let donorPredicate = CNContact.predicateForContacts(withIdentifiers: [donorID])
     guard
-      let donor = try? store.unifiedContacts(
-        matching: donorPredicate,
-        keysToFetch: photoKeys
-      ).first,
+      let donor = fetchStoredContact(
+        withIdentifier: donorID,
+        keysToFetch: photoKeys,
+        in: store
+      ),
       let donorImage = donor.imageData
     else {
       return operation.survivorMutableContact
@@ -787,14 +830,12 @@ struct ContactStoreService: ContactStoreProviding {
 
     // Re-fetch survivor with CNContactImageDataKey so setting imageData never throws CNPropertyNotFetchedException.
     let survivorKeys = bulkEnumerationKeys() + photoKeys
-    let survivorPredicate = CNContact.predicateForContacts(
-      withIdentifiers: [operation.survivorIdentifier]
-    )
     guard
-      let refetchedSurvivor = try? store.unifiedContacts(
-        matching: survivorPredicate,
-        keysToFetch: survivorKeys
-      ).first,
+      let refetchedSurvivor = fetchStoredContact(
+        withIdentifier: operation.survivorIdentifier,
+        keysToFetch: survivorKeys,
+        in: store
+      ),
       let targetMutable = refetchedSurvivor.mutableCopy() as? CNMutableContact
     else {
       return operation.survivorMutableContact
@@ -809,31 +850,143 @@ struct ContactStoreService: ContactStoreProviding {
     from source: CNMutableContact,
     to target: CNMutableContact
   ) {
-    target.contactType = source.contactType
-    target.namePrefix = source.namePrefix
-    target.givenName = source.givenName
-    target.middleName = source.middleName
-    target.familyName = source.familyName
-    target.previousFamilyName = source.previousFamilyName
-    target.nameSuffix = source.nameSuffix
-    target.nickname = source.nickname
-    target.phoneticGivenName = source.phoneticGivenName
-    target.phoneticMiddleName = source.phoneticMiddleName
-    target.phoneticFamilyName = source.phoneticFamilyName
-    target.phoneticOrganizationName = source.phoneticOrganizationName
-    target.organizationName = source.organizationName
-    target.departmentName = source.departmentName
-    target.jobTitle = source.jobTitle
-    target.birthday = source.birthday
-    target.nonGregorianBirthday = source.nonGregorianBirthday
-    target.phoneNumbers = source.phoneNumbers
-    target.emailAddresses = source.emailAddresses
-    target.postalAddresses = source.postalAddresses
-    target.urlAddresses = source.urlAddresses
-    target.contactRelations = source.contactRelations
-    target.socialProfiles = source.socialProfiles
-    target.instantMessageAddresses = source.instantMessageAddresses
-    target.dates = source.dates
+    if source.isKeyAvailable(CNContactTypeKey) && target.isKeyAvailable(CNContactTypeKey) {
+      target.contactType = source.contactType
+    }
+
+    if source.isKeyAvailable(CNContactNamePrefixKey)
+      && target.isKeyAvailable(CNContactNamePrefixKey)
+    {
+      target.namePrefix = source.namePrefix
+    }
+
+    if source.isKeyAvailable(CNContactGivenNameKey) && target.isKeyAvailable(CNContactGivenNameKey)
+    {
+      target.givenName = source.givenName
+    }
+
+    if source.isKeyAvailable(CNContactMiddleNameKey)
+      && target.isKeyAvailable(CNContactMiddleNameKey)
+    {
+      target.middleName = source.middleName
+    }
+
+    if source.isKeyAvailable(CNContactFamilyNameKey)
+      && target.isKeyAvailable(CNContactFamilyNameKey)
+    {
+      target.familyName = source.familyName
+    }
+
+    if source.isKeyAvailable(CNContactPreviousFamilyNameKey)
+      && target.isKeyAvailable(CNContactPreviousFamilyNameKey)
+    {
+      target.previousFamilyName = source.previousFamilyName
+    }
+
+    if source.isKeyAvailable(CNContactNameSuffixKey)
+      && target.isKeyAvailable(CNContactNameSuffixKey)
+    {
+      target.nameSuffix = source.nameSuffix
+    }
+
+    if source.isKeyAvailable(CNContactNicknameKey) && target.isKeyAvailable(CNContactNicknameKey) {
+      target.nickname = source.nickname
+    }
+
+    if source.isKeyAvailable(CNContactPhoneticGivenNameKey)
+      && target.isKeyAvailable(CNContactPhoneticGivenNameKey)
+    {
+      target.phoneticGivenName = source.phoneticGivenName
+    }
+
+    if source.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+      && target.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+    {
+      target.phoneticMiddleName = source.phoneticMiddleName
+    }
+
+    if source.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+      && target.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+    {
+      target.phoneticFamilyName = source.phoneticFamilyName
+    }
+
+    if source.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+      && target.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+    {
+      target.phoneticOrganizationName = source.phoneticOrganizationName
+    }
+
+    if source.isKeyAvailable(CNContactOrganizationNameKey)
+      && target.isKeyAvailable(CNContactOrganizationNameKey)
+    {
+      target.organizationName = source.organizationName
+    }
+
+    if source.isKeyAvailable(CNContactDepartmentNameKey)
+      && target.isKeyAvailable(CNContactDepartmentNameKey)
+    {
+      target.departmentName = source.departmentName
+    }
+
+    if source.isKeyAvailable(CNContactJobTitleKey) && target.isKeyAvailable(CNContactJobTitleKey) {
+      target.jobTitle = source.jobTitle
+    }
+
+    if source.isKeyAvailable(CNContactBirthdayKey) && target.isKeyAvailable(CNContactBirthdayKey) {
+      target.birthday = source.birthday
+    }
+
+    if source.isKeyAvailable(CNContactNonGregorianBirthdayKey)
+      && target.isKeyAvailable(CNContactNonGregorianBirthdayKey)
+    {
+      target.nonGregorianBirthday = source.nonGregorianBirthday
+    }
+
+    if source.isKeyAvailable(CNContactPhoneNumbersKey)
+      && target.isKeyAvailable(CNContactPhoneNumbersKey)
+    {
+      target.phoneNumbers = source.phoneNumbers
+    }
+
+    if source.isKeyAvailable(CNContactEmailAddressesKey)
+      && target.isKeyAvailable(CNContactEmailAddressesKey)
+    {
+      target.emailAddresses = source.emailAddresses
+    }
+
+    if source.isKeyAvailable(CNContactPostalAddressesKey)
+      && target.isKeyAvailable(CNContactPostalAddressesKey)
+    {
+      target.postalAddresses = source.postalAddresses
+    }
+
+    if source.isKeyAvailable(CNContactUrlAddressesKey)
+      && target.isKeyAvailable(CNContactUrlAddressesKey)
+    {
+      target.urlAddresses = source.urlAddresses
+    }
+
+    if source.isKeyAvailable(CNContactRelationsKey) && target.isKeyAvailable(CNContactRelationsKey)
+    {
+      target.contactRelations = source.contactRelations
+    }
+
+    if source.isKeyAvailable(CNContactSocialProfilesKey)
+      && target.isKeyAvailable(CNContactSocialProfilesKey)
+    {
+      target.socialProfiles = source.socialProfiles
+    }
+
+    if source.isKeyAvailable(CNContactInstantMessageAddressesKey)
+      && target.isKeyAvailable(CNContactInstantMessageAddressesKey)
+    {
+      target.instantMessageAddresses = source.instantMessageAddresses
+    }
+
+    if source.isKeyAvailable(CNContactDatesKey) && target.isKeyAvailable(CNContactDatesKey) {
+      target.dates = source.dates
+    }
   }
 
   // MARK: - Pure Mutation Helpers
@@ -1085,7 +1238,52 @@ struct ContactStoreService: ContactStoreProviding {
     return phoneNumbers.firstIndex(of: target)
   }
 
-  // MARK: - Group Membership Helpers
+  // MARK: - Constituent & Group Membership Helpers
+
+  /// Fetches a contact by identifier preferring its exact non-unified constituent record first so
+  /// single-container operations never widen into cross-account unified overwrites, falling back to
+  /// `unifiedContacts` only when `identifier` is a multi-record synthetic unified identifier.
+  private static func fetchStoredContact(
+    withIdentifier identifier: String,
+    keysToFetch: [any CNKeyDescriptor],
+    in store: CNContactStore
+  ) -> CNContact? {
+    let predicate = CNContact.predicateForContacts(withIdentifiers: [identifier])
+    let nonUnifiedRequest = CNContactFetchRequest(keysToFetch: keysToFetch)
+    nonUnifiedRequest.unifyResults = false
+    nonUnifiedRequest.predicate = predicate
+
+    var matchedConstituent: CNContact?
+    try? store.enumerateContacts(with: nonUnifiedRequest) { contact, stop in
+      matchedConstituent = contact
+      stop.pointee = true
+    }
+
+    if let matchedConstituent {
+      return matchedConstituent
+    }
+
+    return try? store.unifiedContacts(matching: predicate, keysToFetch: keysToFetch).first
+  }
+
+  private static func fetchConstituentContacts(
+    forUnified unifiedContact: CNContact,
+    keysToFetch: [any CNKeyDescriptor],
+    in store: CNContactStore
+  ) -> [CNContact] {
+    let request = CNContactFetchRequest(keysToFetch: keysToFetch)
+    request.unifyResults = false
+    var constituents: [CNContact] = []
+    try? store.enumerateContacts(with: request) { candidate, _ in
+      if candidate.identifier == unifiedContact.identifier
+        || unifiedContact.isUnifiedWithContact(withIdentifier: candidate.identifier)
+      {
+        constituents.append(candidate)
+      }
+    }
+
+    return constituents
+  }
 
   private static func loadGroupsByContactIdentifier(
     from store: CNContactStore
@@ -1095,17 +1293,31 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     var mapping: [String: [CNGroup]] = [:]
+    var seenGroupIDsByContactID: [String: Set<String>] = [:]
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+
+    func recordGroup(_ group: CNGroup, for contactID: String) {
+      if seenGroupIDsByContactID[contactID, default: []].insert(group.identifier).inserted {
+        mapping[contactID, default: []].append(group)
+      }
+    }
 
     for group in allGroups {
       let predicate = CNContact.predicateForContactsInGroup(withIdentifier: group.identifier)
-      guard let members = try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys)
-      else {
-        continue
+      if let unifiedMembers = try? store.unifiedContacts(
+        matching: predicate,
+        keysToFetch: idOnlyKeys
+      ) {
+        for member in unifiedMembers {
+          recordGroup(group, for: member.identifier)
+        }
       }
 
-      for member in members {
-        mapping[member.identifier, default: []].append(group)
+      let constituentRequest = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+      constituentRequest.unifyResults = false
+      constituentRequest.predicate = predicate
+      try? store.enumerateContacts(with: constituentRequest) { member, _ in
+        recordGroup(group, for: member.identifier)
       }
     }
 
@@ -1133,10 +1345,42 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
     for group in candidateGroups {
       let groupSave = CNSaveRequest()
       groupSave.addMember(survivorToAdd, to: group)
-      try? store.execute(groupSave)
+      if (try? store.execute(groupSave)) != nil {
+        continue
+      }
+
+      // If survivorToAdd is a unified contact across multiple accounts, find its constituent record
+      // residing inside the target CNGroup's container so CNGroup containment rules succeed.
+      let containerPred = CNContainer.predicateForContainerOfGroup(withIdentifier: group.identifier)
+      guard let groupContainerID = try? store.containers(matching: containerPred).first?.identifier
+      else {
+        continue
+      }
+
+      let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+      request.unifyResults = false
+      request.predicate = CNContact.predicateForContactsInContainer(
+        withIdentifier: groupContainerID
+      )
+      var matchingConstituent: CNContact?
+      try? store.enumerateContacts(with: request) { candidate, stop in
+        if candidate.identifier == operation.survivorIdentifier
+          || survivorToAdd.isUnifiedWithContact(withIdentifier: candidate.identifier)
+        {
+          matchingConstituent = candidate
+          stop.pointee = true
+        }
+      }
+
+      if let matchingConstituent {
+        let constituentSave = CNSaveRequest()
+        constituentSave.addMember(matchingConstituent, to: group)
+        try? store.execute(constituentSave)
+      }
     }
   }
 }
