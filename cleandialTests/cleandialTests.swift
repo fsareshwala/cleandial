@@ -446,6 +446,9 @@ struct ContactTests {
       "+0412 345 678",
       "+00 44 20 7946 0958",
       "+(44 20 7946 0958",
+      "+(323) 555-0199",
+      "+(469) 555-0199",
+      "+(659) 555-0199",
       "+1 320-1234",
       "+61 13 13 13",
       "+91 000 800 100 1234",
@@ -1898,6 +1901,22 @@ struct CountryCodeInferenceTests {
     #expect(usParens659.confidence == .high)
     #expect(usParens659.selectedCandidate.regionCode == "US")
     #expect(usParens659.selectedCandidate.e164 == "+16592343456")
+
+    // Grouped 3-digit area codes are never sliced mid-group into 2-digit embedded country codes
+    // even when no active region matches the full national number.
+    let parens659InSG = CountryCodeResolver.resolve(
+      for: makeContact(phoneNumber: "(659) 234-3456"),
+      defaultRegionCode: "SG"
+    )
+    #expect(parens659InSG?.selectedCandidate.regionCode != "SG")
+    #expect(parens659InSG?.confidence != .high)
+    let parens436WithAT = CountryCodeResolver.resolve(
+      for: makeContact(phoneNumber: "(436) 934-5678"),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["AT"]
+    )
+    #expect(parens436WithAT?.selectedCandidate.regionCode != "AT")
+    #expect(parens436WithAT?.confidence != .high)
 
     let bare659 = try! #require(
       CountryCodeResolver.resolve(

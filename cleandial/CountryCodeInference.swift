@@ -491,7 +491,51 @@ enum CountryCodeResolver {
     return false
   }
 
-  private static func normalizeExplicitPlusPrefixForParsing(_ body: String) -> String {
+  private static func extractParenthesizedPlusCallingDigits(from body: String) -> String? {
+    guard body.hasPrefix("+") else {
+      return nil
+    }
+
+    let scalars = body.unicodeScalars
+    var index = scalars.index(after: scalars.startIndex)
+    while index < scalars.endIndex && isExplicitPlusPrefixSeparator(scalars[index]) {
+      index = scalars.index(after: index)
+    }
+
+    guard index < scalars.endIndex && scalars[index] == "(" else {
+      return nil
+    }
+
+    index = scalars.index(after: index)
+    while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index]) {
+      index = scalars.index(after: index)
+    }
+
+    var callingDigits = ""
+    while index < scalars.endIndex && scalars[index].value >= 48 && scalars[index].value <= 57 {
+      callingDigits.unicodeScalars.append(scalars[index])
+      index = scalars.index(after: index)
+    }
+
+    guard !callingDigits.isEmpty && callingDigits.count <= 3 else {
+      return nil
+    }
+
+    while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index]) {
+      index = scalars.index(after: index)
+    }
+
+    guard index < scalars.endIndex && scalars[index] == ")" else {
+      return nil
+    }
+
+    return callingDigits
+  }
+
+  private static func normalizeExplicitPlusPrefixForParsing(
+    _ body: String,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> String {
     guard body.hasPrefix("+") else {
       return body
     }
@@ -521,7 +565,12 @@ enum CountryCodeResolver {
         index = scalars.index(after: index)
       }
 
-      guard !callingDigits.isEmpty && callingDigits.count <= 4 else {
+      guard
+        !callingDigits.isEmpty,
+        callingDigits.count <= 3,
+        let callingCode = UInt64(callingDigits),
+        phoneNumberUtility.mainCountry(forCode: callingCode) != nil
+      else {
         return body
       }
 
@@ -675,6 +724,12 @@ enum CountryCodeResolver {
     }
 
     let ccDigits = String(parsed.countryCode)
+    if let parenthesizedCC = extractParenthesizedPlusCallingDigits(from: split.body),
+      parenthesizedCC != ccDigits
+    {
+      return false
+    }
+
     guard bodyDigits.hasPrefix(ccDigits) else {
       return false
     }
@@ -866,6 +921,7 @@ enum CountryCodeResolver {
     if !rawDigits.hasPrefix("0") && rawDigits.count >= 10 {
       if let embeddedCandidate = detectOutOfPoolEmbeddedCountryCode(
         rawDigits: rawDigits,
+        rawGroups: rawGroups,
         extensionSuffix: extensionSuffix,
         defaultRegionCode: normalizedDefault,
         phoneNumberUtility: phoneNumberUtility
@@ -1188,6 +1244,10 @@ enum CountryCodeResolver {
         !rawDigits.hasPrefix("0")
         && rawDigits.hasPrefix(ccDigits)
         && rawDigits.count == ccDigits.count + nationalDigits.count
+      if strippedEmbeddedCC && hasFormattingSeparators && rawGroups.first != ccDigits.count {
+        continue
+      }
+
       if !strippedEmbeddedCC {
         hasDirectNationalMatch = true
       }
@@ -1480,6 +1540,7 @@ enum CountryCodeResolver {
 
   private static func detectOutOfPoolEmbeddedCountryCode(
     rawDigits: String,
+    rawGroups: [Int],
     extensionSuffix: String,
     defaultRegionCode: String,
     phoneNumberUtility: PhoneNumberUtility
@@ -1501,6 +1562,10 @@ enum CountryCodeResolver {
     }
 
     let ccString = String(parsed.countryCode)
+    if rawGroups.count >= 2 && rawGroups.first != ccString.count {
+      return nil
+    }
+
     let nationalString = parsed.adjustedNationalNumber()
     guard rawDigits == ccString + nationalString && nationalString.count >= 7 else {
       return nil
@@ -1599,6 +1664,16 @@ enum CountryCodeResolver {
 
       // Require strict mobile (not fixedOrMobile/landline) for out-of-pool guesses to avoid broad collisions.
       guard parsed.type == .mobile else {
+        continue
+      }
+
+      let ccDigits = String(option.callingCode)
+      let nationalDigits = parsed.adjustedNationalNumber()
+      let strippedEmbeddedCC =
+        !rawDigits.hasPrefix("0")
+        && rawDigits.hasPrefix(ccDigits)
+        && rawDigits.count == ccDigits.count + nationalDigits.count
+      if strippedEmbeddedCC && hasFormatting && rawGroups.first != ccDigits.count {
         continue
       }
 
