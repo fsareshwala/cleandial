@@ -1703,8 +1703,22 @@ enum CountryCodeResolver {
         reason: "International \(prefixDigits) prefix",
         defaultRegionCode: defaultRegionCode,
         phoneNumberUtility: phoneNumberUtility
-      ) {
-        let shouldComparePlain00 = defaultAllowsPlain00 || rawGroups.count <= 1
+      ),
+        isCallingCodeAlignedAfterLeadingIDDGroup(longCandidate, rawGroups: rawGroups)
+      {
+        let shouldComparePlain00: Bool
+        if defaultAllowsPlain00 {
+          shouldComparePlain00 = true
+        } else if let alignedPlainCandidate {
+          shouldComparePlain00 = isPlainZeroZeroNationalGroupingAligned(
+            alignedPlainCandidate,
+            rawGroups: rawGroups,
+            phoneNumberUtility: phoneNumberUtility
+          )
+        } else {
+          shouldComparePlain00 = false
+        }
+
         if shouldComparePlain00,
           let alignedPlainCandidate,
           alignedPlainCandidate.e164 != longCandidate.e164
@@ -1726,7 +1740,11 @@ enum CountryCodeResolver {
     // When explicit digit grouping starts with a 3- or 4-digit "00X"/"00XX" prefix (such as
     // "001 65 9234 5678", "002 66 2 212 3456", or "0011 65 9234 5678"), check whether that full
     // leading group is itself a multi-digit carrier IDD prefix so "00" never slices it mid-group.
-    if rawGroups.count >= 2, let firstGroupLen = rawGroups.first, firstGroupLen > 2 {
+    if rawGroups.count >= 2,
+      let firstGroupLen = rawGroups.first,
+      firstGroupLen > 2,
+      firstGroupLen != defaultLongIDDLength
+    {
       var leadingGroupIDDCandidate: CountryCodeCandidate?
       if (firstGroupLen == 3 || firstGroupLen == 4) && rawDigits.count - firstGroupLen >= 7 {
         let leadingPrefix = String(rawDigits.prefix(firstGroupLen))
@@ -1778,6 +1796,76 @@ enum CountryCodeResolver {
       candidates: [alignedPlainCandidate],
       confidence: .high
     )
+  }
+
+  private static func isCallingCodeAlignedAfterLeadingIDDGroup(
+    _ candidate: CountryCodeCandidate,
+    rawGroups: [Int]
+  ) -> Bool {
+    if rawGroups.count <= 2 {
+      return true
+    }
+
+    let ccLength = String(candidate.callingCode).count
+    if rawGroups[1] == ccLength {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func isPlainZeroZeroNationalGroupingAligned(
+    _ candidate: CountryCodeCandidate,
+    rawGroups: [Int],
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> Bool {
+    if rawGroups.count <= 1 {
+      return true
+    }
+
+    guard let firstGroupLen = rawGroups.first else {
+      return false
+    }
+
+    let ccLength = String(candidate.callingCode).count
+    if firstGroupLen == 2 {
+      return isCallingCodeAlignedAfterLeadingIDDGroup(candidate, rawGroups: rawGroups)
+    }
+
+    guard firstGroupLen == 2 + ccLength else {
+      return false
+    }
+
+    let postFirstGroups = Array(rawGroups.dropFirst())
+    if postFirstGroups.count <= 1 {
+      return true
+    }
+
+    let nationalFormatted = phoneNumberUtility.format(
+      candidate.parsedPhoneNumber,
+      toType: .national
+    )
+    if rawGroupingMatchesNationalFormat(
+      rawGroups: postFirstGroups,
+      nationalFormatted: nationalFormatted
+    ) {
+      return true
+    }
+
+    let internationalGroups = extractDigitGroupLengths(from: candidate.internationalPreview)
+    let expectedNationalGroups = Array(internationalGroups.dropFirst())
+    if postFirstGroups == expectedNationalGroups {
+      return true
+    }
+
+    if let expectedFirst = expectedNationalGroups.first,
+      let actualFirst = postFirstGroups.first,
+      expectedFirst == actualFirst
+    {
+      return true
+    }
+
+    return false
   }
 
   private static func makeDirectPlusCandidate(

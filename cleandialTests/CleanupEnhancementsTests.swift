@@ -2975,4 +2975,67 @@ struct CleanupEnhancementsTests {
     #expect(ukThenGbRes.selectedCandidate.reason == ".uk email domain")
     #expect(gbOnlyRes.selectedCandidate.reason == ".gb email domain")
   }
+
+  @Test
+  func groupedCarrierIDDDoesNotSliceCallingCodeMidGroupAndFlagsAlignedPlain00Ambiguity() throws {
+    let card = makeTestCNContact(
+      givenName: "Carrier",
+      familyName: "IDD",
+      phones: [
+        (label: CNLabelWork, value: "001 (646) 556-7890"),
+        (label: CNLabelWork, value: "001 (659) 234-5678"),
+        (label: CNLabelWork, value: "007 495 123-45-67"),
+        (label: CNLabelWork, value: "001 507 234 5678"),
+        (label: CNLabelWork, value: "0011 (646) 556-7890"),
+      ]
+    )
+
+    // 1. Grouped carrier-IDD candidates in SG/KR ("001") and CO ("007") must not slice +64, +65,
+    // or +49 mid-group out of "(646)", "(659)", or "495"—allowing aligned plain ITU "00" (+1 / +7)
+    // to resolve cleanly at .high confidence.
+    let nyContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+    for region in ["SG", "KR"] {
+      let resolved = try #require(
+        CountryCodeResolver.resolve(for: nyContact, defaultRegionCode: region)
+      )
+      #expect(resolved.confidence == .high)
+      #expect(resolved.selectedCandidate.e164 == "+16465567890")
+    }
+
+    let alContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[1])
+    for region in ["SG", "KR"] {
+      let resolved = try #require(
+        CountryCodeResolver.resolve(for: alContact, defaultRegionCode: region)
+      )
+      #expect(resolved.confidence == .high)
+      #expect(resolved.selectedCandidate.e164 == "+16592345678")
+    }
+
+    let moscowContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[2])
+    let coResolved = try #require(
+      CountryCodeResolver.resolve(for: moscowContact, defaultRegionCode: "CO")
+    )
+    #expect(coResolved.confidence == .high)
+    #expect(coResolved.selectedCandidate.e164 == "+74951234567")
+
+    // 2. When a grouped input in a !defaultAllowsPlain00 region is group-aligned and valid under
+    // BOTH the carrier IDD ("001" + Panama +507) and plain ITU "00" ("00" + US +1 507), route the
+    // genuine ambiguity to .needsReview instead of silently auto-checking Panama at .high.
+    let panamaOrUSContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[3])
+    for region in ["SG", "KR"] {
+      let resolved = try #require(
+        CountryCodeResolver.resolve(for: panamaOrUSContact, defaultRegionCode: region)
+      )
+      #expect(resolved.confidence == .needsReview)
+      #expect(Set(resolved.candidates.map(\.e164)) == ["+5072345678", "+15072345678"])
+    }
+
+    // 3. 4-digit carrier IDD ("0011" in AU) also refuses to slice +64 mid-group out of "(646)".
+    let auMidGroupContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[4])
+    let auMidGroupResolved = CountryCodeResolver.resolve(
+      for: auMidGroupContact,
+      defaultRegionCode: "AU"
+    )
+    #expect(auMidGroupResolved?.selectedCandidate.e164 != "+6465567890")
+  }
 }
