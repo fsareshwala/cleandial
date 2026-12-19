@@ -96,8 +96,14 @@ enum CardPolishEngine {
   private static let preservedUppercaseShortTokens: Set<String> = [
     "AJ", "BJ", "CJ", "DJ", "EJ", "FJ", "GJ", "HJ", "IJ", "JJ", "KJ", "LJ", "MJ",
     "NJ", "OJ", "PJ", "QJ", "RJ", "SJ", "TJ", "UJ", "VJ", "WJ", "XJ", "YJ", "ZJ",
-    "JD", "JR", "SR", "II", "III", "IV", "VI", "MD", "DO", "PHD", "DDS", "DMD",
-    "RN", "CPA", "ESQ", "CEO", "CTO", "CFO", "COO", "VP", "IT", "HR", "PR", "UK", "US", "EU",
+    "JD", "JR", "SR", "II", "III", "IV", "VI", "VII", "VIII", "MD", "DO", "PHD",
+    "DDS", "DMD", "DVM", "RN", "CPA", "ESQ", "LLM", "LLB", "LLD", "MBA",
+    "LLC", "PLLC", "LLP", "PLC", "PC", "LP", "USA",
+    "CEO", "CTO", "CFO", "COO", "VP", "IT", "HR", "PR", "UK", "US", "EU",
+  ]
+
+  private static let preservedUppercaseDottedTokens: Set<String> = [
+    "LL.M", "LL.B", "LL.D", "LL.P",
   ]
 
   private static let lowercaseNobiliaryParticles: Set<String> = [
@@ -110,19 +116,21 @@ enum CardPolishEngine {
   ]
 
   private static let organizationIndicators: Set<String> = [
-    "inc", "llc", "ltd", "corp", "co", "company", "clinic", "hospital", "hotel",
-    "bank", "pizza", "cafe", "airline", "airlines", "support", "service", "services",
-    "office", "store", "shop", "pharmacy", "dental", "medical", "plumbing", "auto",
+    "inc", "llc", "pllc", "llp", "plc", "pc", "lp", "ltd", "corp", "co", "company",
+    "gmbh", "pty", "usa", "clinic", "hospital", "hotel", "bank", "pizza", "cafe",
+    "airline", "airlines", "support", "service", "services", "office", "store", "shop",
+    "pharmacy", "dental", "medical", "plumbing", "auto",
   ]
 
   private static let leadingHonorificPrefixes: Set<String> = [
     "dr", "mr", "mrs", "ms", "mx", "miss", "prof", "rev", "sir", "dame",
-    "capt", "col", "gen", "lt", "sgt", "hon", "fr",
+    "capt", "col", "gen", "lt", "ltcol", "sgt", "hon", "fr",
   ]
 
   private static let trailingNameSuffixes: Set<String> = [
-    "jr", "sr", "ii", "iii", "iv", "v", "vi", "md", "do", "phd",
-    "dds", "dmd", "rn", "cpa", "esq", "jd",
+    "jr", "sr", "ii", "iii", "iv", "v", "vi", "vii", "viii", "md", "do", "phd",
+    "dds", "dmd", "dvm", "pharmd", "psyd", "edd", "rn", "cpa", "esq", "jd",
+    "llm", "llb", "lld", "mba",
   ]
 
   static func detectItems(
@@ -967,18 +975,16 @@ enum CardPolishEngine {
         return nil
       }
 
-      let stripped = word.trimmingCharacters(in: .punctuationCharacters).lowercased()
-      if organizationIndicators.contains(stripped) {
+      let normalizedWord = normalizedAbbreviationToken(word)
+      if organizationIndicators.contains(normalizedWord) {
         return nil
       }
     }
 
-    let firstStripped = words[0].trimmingCharacters(in: .punctuationCharacters).lowercased()
-    let lastStripped = words[words.count - 1]
-      .trimmingCharacters(in: .punctuationCharacters)
-      .lowercased()
-    if leadingHonorificPrefixes.contains(firstStripped)
-      || trailingNameSuffixes.contains(lastStripped)
+    let firstNormalized = normalizedAbbreviationToken(words[0])
+    let lastNormalized = normalizedAbbreviationToken(words[words.count - 1])
+    if leadingHonorificPrefixes.contains(firstNormalized)
+      || trailingNameSuffixes.contains(lastNormalized)
     {
       return nil
     }
@@ -1030,6 +1036,62 @@ enum CardPolishEngine {
     return false
   }
 
+  /// Trims leading/trailing punctuation and strips internal abbreviation periods (such as in
+  /// "M.D.", "Ph.D.", "D.D.S.", or "L.L.C.") without collapsing hyphens or other internal
+  /// punctuation so hyphenated surnames and compound tokens remain distinct.
+  private static func normalizedAbbreviationToken(_ token: String) -> String {
+    let trimmed = token.trimmingCharacters(in: .punctuationCharacters)
+    guard trimmed.contains(".") else {
+      return trimmed.lowercased()
+    }
+
+    var collapsed = ""
+    collapsed.reserveCapacity(trimmed.count)
+    for character in trimmed {
+      if character != "." {
+        collapsed.append(character)
+      }
+    }
+
+    return collapsed.lowercased()
+  }
+
+  private static func isPreservedUppercaseToken(_ token: String) -> Bool {
+    let trimmedUpper = token.trimmingCharacters(in: .punctuationCharacters).uppercased()
+    if preservedUppercaseShortTokens.contains(trimmedUpper) {
+      return true
+    }
+
+    if preservedUppercaseDottedTokens.contains(trimmedUpper) {
+      return true
+    }
+
+    if isSingleLetterDottedInitialism(trimmedUpper) {
+      return true
+    }
+
+    return false
+  }
+
+  private static func isSingleLetterDottedInitialism(_ trimmedToken: String) -> Bool {
+    guard trimmedToken.contains(".") else {
+      return false
+    }
+
+    let segments = trimmedToken.split(separator: ".", omittingEmptySubsequences: false)
+    guard segments.count >= 2 else {
+      return false
+    }
+
+    for segment in segments {
+      guard segment.count == 1, let character = segment.first, character.isLetter else {
+        return false
+      }
+    }
+
+    return true
+  }
+
   private static func isEntirePersonNameAllUppercase(
     given: String,
     middle: String,
@@ -1041,19 +1103,23 @@ enum CardPolishEngine {
     var hasThreePlusUpperWord = false
 
     for word in words {
-      var letterCount = 0
-      for scalar in word.unicodeScalars where scalar.properties.isAlphabetic {
-        if scalar.properties.isLowercase {
-          return false
+      let subtokens = word.split(separator: ",", omittingEmptySubsequences: true)
+      for subtoken in subtokens {
+        let tokenString = String(subtoken)
+        var letterCount = 0
+        for scalar in tokenString.unicodeScalars where scalar.properties.isAlphabetic {
+          if scalar.properties.isLowercase {
+            return false
+          }
+
+          if scalar.properties.isUppercase {
+            letterCount += 1
+          }
         }
 
-        if scalar.properties.isUppercase {
-          letterCount += 1
+        if letterCount >= 3 && !isPreservedUppercaseToken(tokenString) {
+          hasThreePlusUpperWord = true
         }
-      }
-
-      if letterCount >= 3 {
-        hasThreePlusUpperWord = true
       }
     }
 
@@ -1109,6 +1175,37 @@ enum CardPolishEngine {
     allowStandaloneParticle: Bool,
     wholeNameIsAllUppercase: Bool
   ) -> String {
+    if word.contains(",") {
+      let segments = word.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+      var nonEmptyCount = 0
+      for segment in segments where !segment.isEmpty {
+        nonEmptyCount += 1
+      }
+
+      if nonEmptyCount >= 2 {
+        var normalizedSegments: [String] = []
+        normalizedSegments.reserveCapacity(segments.count)
+        for (segmentIndex, segment) in segments.enumerated() {
+          if segment.isEmpty {
+            normalizedSegments.append(segment)
+          } else {
+            normalizedSegments.append(
+              normalizeWordCasing(
+                segment,
+                isLeadingWord: isLeadingWord && segmentIndex == 0,
+                totalWords: totalWords,
+                allowLowercaseParticles: allowLowercaseParticles,
+                allowStandaloneParticle: allowStandaloneParticle,
+                wholeNameIsAllUppercase: wholeNameIsAllUppercase
+              )
+            )
+          }
+        }
+
+        return normalizedSegments.joined(separator: ",")
+      }
+    }
+
     var letterCount = 0
     var allUpper = true
     var allLower = true
@@ -1136,7 +1233,7 @@ enum CardPolishEngine {
     let strippedUpper = word.trimmingCharacters(in: .punctuationCharacters).uppercased()
     let strippedLower = strippedUpper.lowercased()
     if allUpper {
-      if preservedUppercaseShortTokens.contains(strippedUpper) {
+      if isPreservedUppercaseToken(word) {
         return word
       }
 
@@ -1154,6 +1251,10 @@ enum CardPolishEngine {
     }
 
     if allLower {
+      if preservedUppercaseDottedTokens.contains(strippedUpper) {
+        return word.uppercased()
+      }
+
       if allowLowercaseParticles && lowercaseNobiliaryParticles.contains(strippedLower)
         && (totalWords > 1 || allowStandaloneParticle || isLeadingWord)
       {
@@ -1175,7 +1276,7 @@ enum CardPolishEngine {
     let characters = Array(word)
 
     for (idx, char) in characters.enumerated() {
-      if char == "-" || char == "." {
+      if char == "-" || char == "." || char == "," || char == "/" {
         result.append(char)
         capitalizeNext = true
         forceCapitalizeAtIndex = nil

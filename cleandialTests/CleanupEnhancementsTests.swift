@@ -3993,4 +3993,150 @@ struct CleanupEnhancementsTests {
     viewModel.searchText = "ext 9999"
     #expect(viewModel.filteredInvalidNumberItems.isEmpty)
   }
+
+  @Test
+  func cardPolishPreservesDottedCredentialsAndBusinessDesignatorsWithoutMisSplitting() throws {
+    // 1. Clean single-field names with dotted or undotted credentials and business designators
+    // (space- or comma-separated) must never split into familyName or trigger false casing churn.
+    let cleanSingleFieldNames = [
+      "John M.D.",
+      "John Smith M.D.",
+      "John Smith, M.D.",
+      "John Ph.D.",
+      "John, Ph.D.",
+      "John Smith, Ph.D.",
+      "John D.D.S.",
+      "John D.M.D.",
+      "John D.O.",
+      "John J.D.",
+      "John R.N.",
+      "John C.P.A.",
+      "John Smith, LL.M.",
+      "Acme L.L.C.",
+      "Acme LLC",
+      "Acme, L.L.C.",
+      "Smith Law P.L.L.C.",
+      "Smith PLLC",
+      "Smith Law L.L.P.",
+      "Smith LLP",
+      "Smith LL.P.",
+      "Smith Medical P.C.",
+      "Smith P.C.",
+      "Smith PC",
+      "Acme Inc.",
+      "Acme Corp.",
+      "Toyota U.S.A.",
+      "Toyota USA",
+      "GM L.L.C.",
+    ]
+
+    let cleanCards = cleanSingleFieldNames.enumerated().map { idx, name in
+      return makeTestCNContact(
+        givenName: name,
+        phones: [
+          (
+            label: CNLabelPhoneNumberMobile,
+            value: String(format: "+1 415-555-%04d", 200 + idx)
+          )
+        ]
+      )
+    }
+
+    let cleanSuggestions = CardPolishEngine.detectItems(from: cleanCards, defaultRegionCode: "US")
+    #expect(cleanSuggestions.isEmpty)
+
+    // 2. ALL-CAPS and all-lowercase cards with dotted/undotted credentials or business designators
+    // normalize casing cleanly without splitting credentials/designators into familyName.
+    let casingCases: [(input: String, expectedGiven: String)] = [
+      ("JOHN SMITH, M.D.", "John Smith, M.D."),
+      ("JOHN, PH.D.", "John, Ph.D."),
+      ("john smith, ph.d.", "John Smith, Ph.D."),
+      ("JOHN,PH.D.", "John,Ph.D."),
+      ("john m.d.", "John M.D."),
+      ("JOHN D.D.S.", "John D.D.S."),
+      ("ACME L.L.C.", "Acme L.L.C."),
+      ("ACME LLC", "Acme LLC"),
+      ("SMITH P.L.L.C.", "Smith P.L.L.C."),
+      ("SMITH P.C.", "Smith P.C."),
+      ("SMITH PC", "Smith PC"),
+      ("john smith, ll.m.", "John Smith, LL.M."),
+    ]
+
+    var casingCardsByExpected: [(card: CNContact, expectedGiven: String)] = []
+    for (idx, testCase) in casingCases.enumerated() {
+      let card = makeTestCNContact(
+        givenName: testCase.input,
+        phones: [
+          (
+            label: CNLabelPhoneNumberMobile,
+            value: String(format: "+1 415-555-%04d", 300 + idx)
+          )
+        ]
+      )
+      casingCardsByExpected.append((card: card, expectedGiven: testCase.expectedGiven))
+    }
+
+    let casedSuggestions = CardPolishEngine.detectItems(
+      from: casingCardsByExpected.map(\.card),
+      defaultRegionCode: "US"
+    )
+    #expect(casedSuggestions.count == casingCases.count)
+
+    for entry in casingCardsByExpected {
+      let polished = try #require(
+        casedSuggestions.first { item in
+          return item.id == entry.card.identifier
+        }
+      )
+      #expect(polished.updatedMutableContact.givenName == entry.expectedGiven)
+      #expect(polished.updatedMutableContact.middleName.isEmpty)
+      #expect(polished.updatedMutableContact.familyName.isEmpty)
+      #expect(polished.changes.map(\.id) == ["name-case"])
+    }
+
+    // 3. Hyphenated surnames (including "D-O", which would collide with "do" if hyphens were
+    // collapsed) and leading dotted initials ("J.D. Salinger") still split cleanly.
+    let hyphenDoCard = makeTestCNContact(
+      givenName: "Kim D-O",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0350")]
+    )
+    let hyphenSurnameCard = makeTestCNContact(
+      givenName: "Sarah Smith-Jones",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0351")]
+    )
+    let leadingInitialsCard = makeTestCNContact(
+      givenName: "J.D. Salinger",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0352")]
+    )
+
+    let splitSuggestions = CardPolishEngine.detectItems(
+      from: [hyphenDoCard, hyphenSurnameCard, leadingInitialsCard],
+      defaultRegionCode: "US"
+    )
+    #expect(splitSuggestions.count == 3)
+
+    let kimSplit = try #require(
+      splitSuggestions.first { item in
+        return item.id == hyphenDoCard.identifier
+      }
+    )
+    #expect(kimSplit.updatedMutableContact.givenName == "Kim")
+    #expect(kimSplit.updatedMutableContact.familyName == "D-O")
+
+    let sarahSplit = try #require(
+      splitSuggestions.first { item in
+        return item.id == hyphenSurnameCard.identifier
+      }
+    )
+    #expect(sarahSplit.updatedMutableContact.givenName == "Sarah")
+    #expect(sarahSplit.updatedMutableContact.familyName == "Smith-Jones")
+
+    let salingerSplit = try #require(
+      splitSuggestions.first { item in
+        return item.id == leadingInitialsCard.identifier
+      }
+    )
+    #expect(salingerSplit.updatedMutableContact.givenName == "J.D.")
+    #expect(salingerSplit.updatedMutableContact.familyName == "Salinger")
+  }
 }

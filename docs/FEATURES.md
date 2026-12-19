@@ -217,14 +217,18 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     never NANP `.fixedLineOrMobile`).
   - **Name/org hygiene:** Trims whitespace; title-cases `ALL CAPS` (normalizing 2-letter
     words/particles across whole-name or per-field all-caps strings while keeping standalone
-    initials + `preservedUppercaseShortTokens` `*J`/suffix/credential/title acronyms) and
+    initials + dotted/undotted `preservedUppercaseShortTokens` `*J`/suffix/credential/org/title
+    acronyms) and
     `all lowercase` (keeping `lowercaseNobiliaryParticles` including middle particles, title-cased
     `compoundSurnamePrefixes` such as `Mac` and `St.`/`St`, `Mc` surnames >= 4 letters,
-    hyphenated/apostrophe tokens, possessive `'s`); splits single-field `givenName` person names
+    hyphenated/apostrophe tokens, possessive `'s`, and dotted credentials like `Ph.D.`/`M.D.`);
+    splits single-field `givenName` person names
     when `middleName`/`familyName` are empty (2-word `Ready to Polish` checked; 3-word
     `Needs Review` unchecked, grouping nobiliary/compound surname prefixes into `familyName`; skips
-    CJK/Kana/Bopomofo/Hangul family-first scripts, org keywords, matching `organizationName`,
-    prefixes, suffixes).
+    CJK/Kana/Bopomofo/Hangul family-first scripts, dotted/undotted org designators such as
+    `L.L.C.`/`P.L.L.C.`/`L.L.P.`/`P.C.`, matching `organizationName`, honorific prefixes, and
+    space- or comma-separated credentials/suffixes such as `M.D.`/`Ph.D.`/`D.D.S.` without
+    collapsing hyphenated surnames).
 - **Rationale:** Cleans intra-card sync clutter without churning CamelCase emails, NANP labels, or
   initials.
 - **Files:** `CardHygieneEngine.swift`, `CardHygieneSectionViews.swift`.
