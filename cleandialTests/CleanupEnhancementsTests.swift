@@ -3619,4 +3619,98 @@ struct CleanupEnhancementsTests {
     #expect(updatedUK.selectedCandidate.e164 == "+448007351234")
     #expect(updatedUK.isUserOverridden)
   }
+
+  @Test
+  func cardPolishPreservesNativeIPhoneAndAppleWatchLabelsAndNormalizesRawOther() throws {
+    // 1. Canonical CNLabelPhoneNumberiPhone ("iPhone") and CNLabelPhoneNumberAppleWatch
+    // ("Apple Watch") are rich native Apple labels: neither triggers false polish churn on a clean
+    // card, neither is overwritten by CNLabelHome/CNLabelWork during same-card deduplication, and
+    // both replace generic CNLabelOther.
+    let cleanAppleLabelsCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Lin",
+      phones: [
+        (label: CNLabelPhoneNumberiPhone, value: "+1 415-555-0101"),
+        (label: CNLabelPhoneNumberAppleWatch, value: "+1 415-555-0102"),
+      ]
+    )
+    #expect(
+      CardPolishEngine.detectItems(from: [cleanAppleLabelsCard], defaultRegionCode: "US").isEmpty
+    )
+
+    let iphoneFirstDupCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Lin",
+      phones: [
+        (label: CNLabelPhoneNumberiPhone, value: "+1 415-555-0110"),
+        (label: CNLabelHome, value: "(415) 555-0110"),
+      ]
+    )
+    let iphoneFirstPolished = try #require(
+      CardPolishEngine.detectItems(from: [iphoneFirstDupCard], defaultRegionCode: "US").first
+    )
+    #expect(iphoneFirstPolished.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(iphoneFirstPolished.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberiPhone)
+
+    let otherThenIphoneDupCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Lin",
+      phones: [
+        (label: CNLabelOther, value: "+1 415-555-0111"),
+        (label: CNLabelPhoneNumberiPhone, value: "(415) 555-0111"),
+      ]
+    )
+    let otherThenIphonePolished = try #require(
+      CardPolishEngine.detectItems(from: [otherThenIphoneDupCard], defaultRegionCode: "US").first
+    )
+    #expect(otherThenIphonePolished.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(
+      otherThenIphonePolished.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberiPhone
+    )
+
+    let watchFirstDupCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Lin",
+      phones: [
+        (label: CNLabelPhoneNumberAppleWatch, value: "+1 415-555-0112"),
+        (label: CNLabelWork, value: "(415) 555-0112"),
+      ]
+    )
+    let watchFirstPolished = try #require(
+      CardPolishEngine.detectItems(from: [watchFirstDupCard], defaultRegionCode: "US").first
+    )
+    #expect(
+      watchFirstPolished.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberAppleWatch
+    )
+
+    // 2. Non-canonical casing ("IPHONE", "iphone", "APPLE WATCH") normalizes to native CNLabel
+    // constants, and raw "OTHER" / "other" normalizes to CNLabelOther on NANP/landlines while
+    // upgrading to CNLabelPhoneNumberMobile on unambiguous mobile numbers.
+    let rawCasingCard = makeTestCNContact(
+      givenName: "Noah",
+      familyName: "Grant",
+      phones: [
+        (label: "IPHONE", value: "+1 415-555-0120"),
+        (label: "iphone", value: "+1 415-555-0121"),
+        (label: "APPLE WATCH", value: "+1 415-555-0122"),
+        (label: "OTHER", value: "+1 415-555-0123"),
+        (label: "other", value: "+44 20 7946 0958"),
+        (label: "OTHER", value: "+44 7400 123456"),
+      ]
+    )
+    let rawCasingPolished = try #require(
+      CardPolishEngine.detectItems(from: [rawCasingCard], defaultRegionCode: "US").first
+    )
+    let updatedLabels = rawCasingPolished.updatedMutableContact.phoneNumbers.map(\.label)
+    #expect(
+      updatedLabels == [
+        CNLabelPhoneNumberiPhone,
+        CNLabelPhoneNumberiPhone,
+        CNLabelPhoneNumberAppleWatch,
+        CNLabelOther,
+        CNLabelOther,
+        CNLabelPhoneNumberMobile,
+      ]
+    )
+  }
 }

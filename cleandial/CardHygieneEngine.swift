@@ -495,13 +495,57 @@ enum CardPolishEngine {
       return incoming
     }
 
+    if isGenericFallbackPhoneLabel(cleanExisting)
+      && !cleanIncoming.isEmpty
+      && !isGenericFallbackPhoneLabel(cleanIncoming)
+    {
+      return incoming
+    }
+
     return existing
   }
 
+  private static func isGenericFallbackPhoneLabel(_ label: String) -> Bool {
+    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || trimmed == CNLabelOther {
+      return true
+    }
+
+    let upper = trimmed.uppercased()
+    let genericTokens: Set<String> = ["OTHER", "VOICE", "TEL", "PREF"]
+    return genericTokens.contains(upper)
+  }
+
   private static func isRawSyncPhoneLabel(_ label: String) -> Bool {
-    let upper = label.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Native Apple phone label constants whose runtime values are plain display strings ("iPhone"
+    // and "Apple Watch", rather than "_$!<...>!$_") must be recognized as rich canonical labels.
+    if trimmed == CNLabelPhoneNumberiPhone || trimmed == CNLabelPhoneNumberAppleWatch {
+      return false
+    }
+
+    let upper = trimmed.uppercased()
     let rawLabels: Set<String> = [
-      "VOICE", "TEL", "CELL", "MOBILE", "IPHONE", "HOME", "WORK", "MAIN", "OTHER", "PREF", "FAX",
+      "VOICE",
+      "TEL",
+      "CELL",
+      "MOBILE",
+      "IPHONE",
+      "APPLE WATCH",
+      "APPLEWATCH",
+      "HOME",
+      "WORK",
+      "MAIN",
+      "OTHER",
+      "PREF",
+      "FAX",
+      "PAGER",
+      "HOME FAX",
+      "HOMEFAX",
+      "WORK FAX",
+      "WORKFAX",
+      "OTHER FAX",
+      "OTHERFAX",
     ]
     return rawLabels.contains(upper)
   }
@@ -511,23 +555,60 @@ enum CardPolishEngine {
     parsed: PhoneNumber?,
     isOrganizationCard: Bool
   ) -> String? {
-    let trimmed = (currentRawLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let raw = currentRawLabel ?? ""
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed == CNLabelPhoneNumberiPhone {
+      if raw != CNLabelPhoneNumberiPhone {
+        return CNLabelPhoneNumberiPhone
+      }
+
+      return nil
+    }
+
+    if trimmed == CNLabelPhoneNumberAppleWatch {
+      if raw != CNLabelPhoneNumberAppleWatch {
+        return CNLabelPhoneNumberAppleWatch
+      }
+
+      return nil
+    }
+
     let upper = trimmed.uppercased()
 
-    // 1. Normalize raw vCard / CardDAV uppercase label tokens into native iOS CNLabel constants.
+    // 1. Normalize raw vCard / CardDAV label tokens into native iOS CNLabel constants.
     switch upper {
     case "CELL", "MOBILE":
       return CNLabelPhoneNumberMobile
     case "IPHONE":
       return CNLabelPhoneNumberiPhone
+    case "APPLE WATCH", "APPLEWATCH":
+      return CNLabelPhoneNumberAppleWatch
     case "HOME":
       return CNLabelHome
     case "WORK":
       return CNLabelWork
     case "MAIN":
       return CNLabelPhoneNumberMain
-    case "FAX":
+    case "PAGER":
+      return CNLabelPhoneNumberPager
+    case "HOME FAX", "HOMEFAX":
+      return CNLabelPhoneNumberHomeFax
+    case "WORK FAX", "WORKFAX":
+      return CNLabelPhoneNumberWorkFax
+    case "OTHER FAX", "OTHERFAX", "FAX":
       return CNLabelPhoneNumberOtherFax
+    case "OTHER":
+      if let parsed {
+        if parsed.type == .mobile {
+          return CNLabelPhoneNumberMobile
+        }
+
+        if parsed.type == .pager {
+          return CNLabelPhoneNumberPager
+        }
+      }
+
+      return CNLabelOther
     case "VOICE", "TEL", "PREF":
       if let parsed {
         if parsed.type == .mobile {

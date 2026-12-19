@@ -206,8 +206,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   - **Same-card duplicates:** Collapses identical unambiguous E.164+ext phones (preferring `+`
     international strings + richer labels) and case-insensitive duplicate, whitespace-padded, or
     `ALL CAPS` emails.
-  - **Phone labels:** Normalizes uppercase vCard/CardDAV tokens (`isRawSyncPhoneLabel` → `CNLabel`
-    constants) and upgrades blank/`other` labels on unambiguous `.mobile` / `.pager` ranges
+  - **Phone labels:** Normalizes raw vCard/CardDAV tokens (including non-canonical `"IPHONE"` /
+    `"iphone"`, `"APPLE WATCH"`, and `"OTHER"` / `"other"` → `CNLabel` constants while preserving
+    canonical `CNLabelPhoneNumberiPhone` / `CNLabelPhoneNumberAppleWatch` as rich native labels) and
+    upgrades blank/`other`/`"OTHER"` labels on unambiguous `.mobile` / `.pager` ranges
     (including typed `+` parses, or `.fixedLine`/`.tollFree` → `main` on `.organization` cards;
     never NANP `.fixedLineOrMobile`).
   - **Name/org hygiene:** Trims whitespace; title-cases `ALL CAPS` (normalizing 2-letter
