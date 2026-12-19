@@ -87,9 +87,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   parses and collapse same-card `+` duplicates matching only repaired entries):
   - **Multi-number** (`/`, `,`, `;` non-ext, `\n`, `|`, `or`, `&`; 2–5 numbers, skipping `,,` / `;;`
     DTMF pauses): **Split into N** updates primary `CNLabeledValue` + inserts formatted siblings.
-  - **Label annotations** (unparenthesized leading/trailing phone label words such as `Fax`, `Work`,
-    `Home`, `Mobile`, `Tel:` on complete valid numbers): **Use `<International>`** strips the label
-    without translating label letters into keypad digits.
+  - **Label annotations** (unparenthesized leading/trailing single- or multi-word phone labels such
+    as `Fax`, `Work`, `Home`, `Mobile`, `Apple Watch`, `Company Main`, `Tel:` on complete valid
+    numbers): **Use `<International>`** strips the label without translating label letters into
+    keypad digits.
   - **Vanity** (`>= 2` leading digits + ITU E.161 letters; rejects plain words, phone label
     annotations, parenthetical letter notes, time-range notes): **Use `<International>`**.
   - **Misplaced email** (strips `mailto:`, rejects `sip:`): **Move to Email** → `emailAddresses`.

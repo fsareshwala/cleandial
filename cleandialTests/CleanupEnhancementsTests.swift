@@ -4139,4 +4139,111 @@ struct CleanupEnhancementsTests {
     #expect(salingerSplit.updatedMutableContact.givenName == "J.D.")
     #expect(salingerSplit.updatedMutableContact.familyName == "Salinger")
   }
+
+  @Test
+  func invalidNumberAnalyzerStripsMultiWordPhoneLabelsWithoutBlockingStandaloneAppleOrWatchVanity()
+    throws
+  {
+    // 1. Valid numbers with leading or trailing multi-word label annotations ("Apple Watch",
+    // "Company Main", "Home Fax", "Work Fax", "Other Fax", "Google Voice", "Voice Mail",
+    // "Front Desk", plus native "School") repair via .stripLabelAnnotation.
+    let annotatedCases: [(raw: String, region: String, expected: String)] = [
+      ("+1 415-555-0100 Apple Watch", "US", "+1 415-555-0100"),
+      ("Apple Watch: 415-555-0100", "US", "+1 415-555-0100"),
+      ("415-555-0100 - Apple Watch.", "US", "+1 415-555-0100"),
+      ("Apple-Watch: +1 415-555-0100", "US", "+1 415-555-0100"),
+      ("+1 415-555-0100 ext. 42 Apple Watch", "US", "+1 415-555-0100 ext. 42"),
+      ("+1 415-555-0100 Apple Watch ext. 42", "US", "+1 415-555-0100 ext. 42"),
+      ("+49 30 123456 Apple Watch", "DE", "+49 30 123456"),
+      ("+49 30 123 Apple Watch", "DE", "+49 30 123"),
+      ("Company Main: 415-555-0100", "US", "+1 415-555-0100"),
+      ("+1 415-555-0100 Company Main", "US", "+1 415-555-0100"),
+      ("Home Fax: 415-555-0100", "US", "+1 415-555-0100"),
+      ("+1 415-555-0100 Other Fax", "US", "+1 415-555-0100"),
+      ("+1 415-555-0100 Google Voice", "US", "+1 415-555-0100"),
+      ("Voice Mail: 415-555-0100", "US", "+1 415-555-0100"),
+      ("Front Desk: 415-555-0100", "US", "+1 415-555-0100"),
+      ("School: 415-555-0100", "US", "+1 415-555-0100"),
+    ]
+
+    for testCase in annotatedCases {
+      let card = makeTestCNContact(
+        givenName: "Annotated",
+        familyName: "Contact",
+        phones: [(label: CNLabelPhoneNumberAppleWatch, value: testCase.raw)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: testCase.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.diagnosis == "Phone label in number field")
+      #expect(analyzed.proposedPreview == testCase.expected)
+      #expect(analyzed.repairAction == .stripLabelAnnotation(formatted: testCase.expected))
+
+      let repaired = try #require(InvalidNumberAnalyzer.makeRepairedContact(for: analyzed))
+      #expect(repaired.phoneNumbers[0].value.stringValue == testCase.expected)
+    }
+
+    // 2. Incomplete numbers with multi-word label annotations (including "+49 30 12 Apple Watch",
+    // "+49 30 1 Apple Watch", and "+49 30 Apple Watch", where translating "Apple Watch" to
+    // "2775392824" would otherwise synthesize a dialable German fixed-line length) never convert
+    // to vanity keypad digits.
+    let incompleteMultiWordCases: [(raw: String, region: String)] = [
+      ("+49 30 12 Apple Watch", "DE"),
+      ("+49 30 1 Apple Watch", "DE"),
+      ("+49 30 Apple Watch", "DE"),
+      ("030 Apple Watch", "DE"),
+      ("415-2345 Apple Watch", "US"),
+      ("415-23 Apple-Watch", "US"),
+      ("415-2345 Company Main", "US"),
+      ("+49 30 Google Voice", "DE"),
+      ("+49 30 Voice Mail", "DE"),
+      ("+49 30 Front Desk", "DE"),
+      ("415-2345 School", "US"),
+    ]
+
+    for testCase in incompleteMultiWordCases {
+      let card = makeTestCNContact(
+        givenName: "Incomplete",
+        familyName: "Watch",
+        phones: [(label: CNLabelPhoneNumberAppleWatch, value: testCase.raw)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: testCase.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+      #expect(analyzed.proposedPreview == nil)
+      #expect(analyzed.diagnosis == "Contains non-phone text")
+    }
+
+    // 3. Legitimate vanity phone numbers containing standalone "APPLE" or "WATCH" continue to
+    // repair via .convertVanity.
+    let vanityCases: [(raw: String, expected: String)] = [
+      ("1-800-MY-APPLE", "+1 800-692-7753"),
+      ("+1 (800) MY-APPLE", "+1 800-692-7753"),
+      ("1-800-MY-WATCH", "+1 800-699-2824"),
+    ]
+
+    for vanityCase in vanityCases {
+      let card = makeTestCNContact(
+        givenName: "Apple",
+        familyName: "Store",
+        phones: [(label: CNLabelPhoneNumberMain, value: vanityCase.raw)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.diagnosis == "Vanity phone number")
+      #expect(analyzed.proposedPreview == vanityCase.expected)
+      #expect(analyzed.repairAction == .convertVanity(formatted: vanityCase.expected))
+    }
+  }
 }

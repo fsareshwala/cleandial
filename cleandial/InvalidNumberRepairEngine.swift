@@ -404,6 +404,7 @@ enum InvalidNumberAnalyzer {
     "cellphone",
     "cellular",
     "company",
+    "companymain",
     "corporate",
     "desk",
     "dir",
@@ -413,6 +414,7 @@ enum InvalidNumberAnalyzer {
     "fax",
     "hm",
     "home",
+    "homefax",
     "hq",
     "iphone",
     "landline",
@@ -422,6 +424,7 @@ enum InvalidNumberAnalyzer {
     "ofc",
     "office",
     "other",
+    "otherfax",
     "pager",
     "personal",
     "pgr",
@@ -431,6 +434,7 @@ enum InvalidNumberAnalyzer {
     "primary",
     "private",
     "reception",
+    "school",
     "signal",
     "sms",
     "switchboard",
@@ -445,6 +449,36 @@ enum InvalidNumberAnalyzer {
     "whatsapp",
     "wk",
     "work",
+    "workfax",
+  ]
+
+  /// Multi-word phone label phrases (such as native `CNLabelPhoneNumberAppleWatch` `"Apple Watch"`,
+  /// `"Company Main"`, `"Home Fax"`, `"Work Fax"`, `"Other Fax"`, `"Google Voice"`, `"Voice Mail"`,
+  /// etc.) whose constituent words are not all standalone `phoneLabelAnnotationTokens` (preserving
+  /// legitimate vanity numbers like `"1-800-MY-APPLE"` or `"1-800-MY-WATCH"`).
+  private static let phoneLabelAnnotationPhrases: Set<[String]> = [
+    ["apple", "watch"],
+    ["cell", "phone"],
+    ["company", "main"],
+    ["desk", "phone"],
+    ["direct", "line"],
+    ["face", "time"],
+    ["front", "desk"],
+    ["google", "voice"],
+    ["home", "fax"],
+    ["home", "phone"],
+    ["land", "line"],
+    ["main", "line"],
+    ["main", "phone"],
+    ["mobile", "phone"],
+    ["office", "phone"],
+    ["other", "fax"],
+    ["voice", "mail"],
+    ["whats", "app"],
+    ["work", "fax"],
+    ["work", "mobile"],
+    ["work", "pager"],
+    ["work", "phone"],
   ]
 
   private static func detectLabelAnnotatedPhoneNumber(
@@ -520,37 +554,7 @@ enum InvalidNumberAnalyzer {
     var removedCount = 0
 
     while removedCount < 3 && !working.isEmpty {
-      var wordEnd = working.startIndex
-      while wordEnd < working.endIndex && isASCIILetter(working[wordEnd]) {
-        wordEnd = working.index(after: wordEnd)
-      }
-
-      if wordEnd == working.startIndex || wordEnd == working.endIndex {
-        break
-      }
-
-      let token = String(working[working.startIndex..<wordEnd]).lowercased()
-      guard phoneLabelAnnotationTokens.contains(token) else {
-        break
-      }
-
-      let nextChar = working[wordEnd]
-      guard nextChar == "." || isEdgeLabelDelimiter(nextChar) else {
-        break
-      }
-
-      var remainderStart = wordEnd
-      if working[remainderStart] == "." {
-        remainderStart = working.index(after: remainderStart)
-      }
-
-      var sawDelimiter = (nextChar == ".")
-      while remainderStart < working.endIndex && isEdgeLabelDelimiter(working[remainderStart]) {
-        sawDelimiter = true
-        remainderStart = working.index(after: remainderStart)
-      }
-
-      guard sawDelimiter && remainderStart < working.endIndex else {
+      guard let remainderStart = matchLeadingLabelPhraseOrToken(in: working) else {
         break
       }
 
@@ -561,6 +565,99 @@ enum InvalidNumberAnalyzer {
     return (working, removedCount)
   }
 
+  private static func matchLeadingLabelPhraseOrToken(in working: String) -> String.Index? {
+    var firstWordEnd = working.startIndex
+    while firstWordEnd < working.endIndex && isASCIILetter(working[firstWordEnd]) {
+      firstWordEnd = working.index(after: firstWordEnd)
+    }
+
+    if firstWordEnd == working.startIndex || firstWordEnd == working.endIndex {
+      return nil
+    }
+
+    let firstWord = String(working[working.startIndex..<firstWordEnd]).lowercased()
+
+    if let secondWordStart = scanForwardPhraseWordSeparator(in: working, from: firstWordEnd) {
+      var secondWordEnd = secondWordStart
+      while secondWordEnd < working.endIndex && isASCIILetter(working[secondWordEnd]) {
+        secondWordEnd = working.index(after: secondWordEnd)
+      }
+
+      if secondWordEnd > secondWordStart && secondWordEnd < working.endIndex {
+        let secondWord = String(working[secondWordStart..<secondWordEnd]).lowercased()
+        if phoneLabelAnnotationPhrases.contains([firstWord, secondWord]) {
+          if let remainderStart = consumeLeadingLabelBoundary(in: working, from: secondWordEnd) {
+            return remainderStart
+          }
+        }
+      }
+    }
+
+    guard phoneLabelAnnotationTokens.contains(firstWord) else {
+      return nil
+    }
+
+    return consumeLeadingLabelBoundary(in: working, from: firstWordEnd)
+  }
+
+  private static func scanForwardPhraseWordSeparator(
+    in text: String,
+    from start: String.Index
+  ) -> String.Index? {
+    var cursor = start
+    while cursor < text.endIndex && text[cursor].isWhitespace {
+      cursor = text.index(after: cursor)
+    }
+
+    if cursor < text.endIndex && text[cursor] == "-" {
+      cursor = text.index(after: cursor)
+      while cursor < text.endIndex && text[cursor].isWhitespace {
+        cursor = text.index(after: cursor)
+      }
+    }
+
+    if cursor > start && cursor < text.endIndex {
+      return cursor
+    }
+
+    return nil
+  }
+
+  private static func consumeLeadingLabelBoundary(
+    in working: String,
+    from wordEnd: String.Index
+  ) -> String.Index? {
+    guard wordEnd < working.endIndex else {
+      return nil
+    }
+
+    let nextChar = working[wordEnd]
+    guard nextChar == "." || isEdgeLabelDelimiter(nextChar) else {
+      return nil
+    }
+
+    var remainderStart = wordEnd
+    if working[remainderStart] == "." {
+      remainderStart = working.index(after: remainderStart)
+    }
+
+    var sawDelimiter = false
+    if nextChar == "." {
+      sawDelimiter = true
+    }
+
+    while remainderStart < working.endIndex && isEdgeLabelDelimiter(working[remainderStart]) {
+      sawDelimiter = true
+      remainderStart = working.index(after: remainderStart)
+    }
+
+    guard sawDelimiter && remainderStart < working.endIndex else {
+      return nil
+    }
+
+    return remainderStart
+  }
+
   private static func stripTrailingUnparenthesizedLabels(
     from text: String
   ) -> (stripped: String, count: Int) {
@@ -568,51 +665,7 @@ enum InvalidNumberAnalyzer {
     var removedCount = 0
 
     while removedCount < 3 && !working.isEmpty {
-      var wordEnd = working.endIndex
-      let lastIndex = working.index(before: wordEnd)
-      if working[lastIndex] == "." {
-        wordEnd = lastIndex
-      }
-
-      if wordEnd == working.startIndex {
-        break
-      }
-
-      var wordStart = wordEnd
-      while wordStart > working.startIndex {
-        let prevIndex = working.index(before: wordStart)
-        if isASCIILetter(working[prevIndex]) {
-          wordStart = prevIndex
-        } else {
-          break
-        }
-      }
-
-      if wordStart == wordEnd || wordStart == working.startIndex {
-        break
-      }
-
-      let token = String(working[wordStart..<wordEnd]).lowercased()
-      guard phoneLabelAnnotationTokens.contains(token) else {
-        break
-      }
-
-      let precedingIndex = working.index(before: wordStart)
-      guard isEdgeLabelDelimiter(working[precedingIndex]) else {
-        break
-      }
-
-      var trimmedEnd = wordStart
-      while trimmedEnd > working.startIndex {
-        let idx = working.index(before: trimmedEnd)
-        if isEdgeLabelDelimiter(working[idx]) {
-          trimmedEnd = idx
-        } else {
-          break
-        }
-      }
-
-      guard trimmedEnd > working.startIndex else {
+      guard let trimmedEnd = matchTrailingLabelPhraseOrToken(in: working) else {
         break
       }
 
@@ -621,6 +674,127 @@ enum InvalidNumberAnalyzer {
     }
 
     return (working, removedCount)
+  }
+
+  private static func matchTrailingLabelPhraseOrToken(in working: String) -> String.Index? {
+    var lastWordEnd = working.endIndex
+    let lastIndex = working.index(before: lastWordEnd)
+    if working[lastIndex] == "." {
+      lastWordEnd = lastIndex
+    }
+
+    if lastWordEnd == working.startIndex {
+      return nil
+    }
+
+    var lastWordStart = lastWordEnd
+    while lastWordStart > working.startIndex {
+      let prevIndex = working.index(before: lastWordStart)
+      if isASCIILetter(working[prevIndex]) {
+        lastWordStart = prevIndex
+      } else {
+        break
+      }
+    }
+
+    if lastWordStart == lastWordEnd || lastWordStart == working.startIndex {
+      return nil
+    }
+
+    let lastWord = String(working[lastWordStart..<lastWordEnd]).lowercased()
+
+    if let prevWordEnd = scanBackwardPhraseWordSeparator(in: working, before: lastWordStart) {
+      var prevWordStart = prevWordEnd
+      while prevWordStart > working.startIndex {
+        let prevIndex = working.index(before: prevWordStart)
+        if isASCIILetter(working[prevIndex]) {
+          prevWordStart = prevIndex
+        } else {
+          break
+        }
+      }
+
+      if prevWordStart < prevWordEnd && prevWordStart > working.startIndex {
+        let prevWord = String(working[prevWordStart..<prevWordEnd]).lowercased()
+        if phoneLabelAnnotationPhrases.contains([prevWord, lastWord]) {
+          if let trimmedEnd = consumeTrailingLabelBoundary(in: working, before: prevWordStart) {
+            return trimmedEnd
+          }
+        }
+      }
+    }
+
+    guard phoneLabelAnnotationTokens.contains(lastWord) else {
+      return nil
+    }
+
+    return consumeTrailingLabelBoundary(in: working, before: lastWordStart)
+  }
+
+  private static func scanBackwardPhraseWordSeparator(
+    in text: String,
+    before end: String.Index
+  ) -> String.Index? {
+    var cursor = end
+    while cursor > text.startIndex {
+      let prev = text.index(before: cursor)
+      if text[prev].isWhitespace {
+        cursor = prev
+      } else {
+        break
+      }
+    }
+
+    if cursor > text.startIndex {
+      let prev = text.index(before: cursor)
+      if text[prev] == "-" {
+        cursor = prev
+        while cursor > text.startIndex {
+          let beforeHyphen = text.index(before: cursor)
+          if text[beforeHyphen].isWhitespace {
+            cursor = beforeHyphen
+          } else {
+            break
+          }
+        }
+      }
+    }
+
+    if cursor < end && cursor > text.startIndex {
+      return cursor
+    }
+
+    return nil
+  }
+
+  private static func consumeTrailingLabelBoundary(
+    in working: String,
+    before wordStart: String.Index
+  ) -> String.Index? {
+    guard wordStart > working.startIndex else {
+      return nil
+    }
+
+    let precedingIndex = working.index(before: wordStart)
+    guard isEdgeLabelDelimiter(working[precedingIndex]) else {
+      return nil
+    }
+
+    var trimmedEnd = wordStart
+    while trimmedEnd > working.startIndex {
+      let idx = working.index(before: trimmedEnd)
+      if isEdgeLabelDelimiter(working[idx]) {
+        trimmedEnd = idx
+      } else {
+        break
+      }
+    }
+
+    guard trimmedEnd > working.startIndex else {
+      return nil
+    }
+
+    return trimmedEnd
   }
 
   private static func hasBalancedParentheses(in text: String) -> Bool {
@@ -694,13 +868,19 @@ enum InvalidNumberAnalyzer {
     var parenDepth = 0
     var translatedBody = ""
     var currentWord = ""
-    var alphabeticWords: [String] = []
+    var currentWordRun: [String] = []
+    var alphabeticWordRuns: [[String]] = []
 
     for scalar in body.unicodeScalars {
       if scalar == "(" || scalar == "\u{FF08}" {
         if !currentWord.isEmpty {
-          alphabeticWords.append(currentWord)
+          currentWordRun.append(currentWord)
           currentWord = ""
+        }
+
+        if !currentWordRun.isEmpty {
+          alphabeticWordRuns.append(currentWordRun)
+          currentWordRun = []
         }
 
         parenDepth += 1
@@ -710,8 +890,13 @@ enum InvalidNumberAnalyzer {
 
       if scalar == ")" || scalar == "\u{FF09}" {
         if !currentWord.isEmpty {
-          alphabeticWords.append(currentWord)
+          currentWordRun.append(currentWord)
           currentWord = ""
+        }
+
+        if !currentWordRun.isEmpty {
+          alphabeticWordRuns.append(currentWordRun)
+          currentWordRun = []
         }
 
         if parenDepth == 0 {
@@ -733,11 +918,16 @@ enum InvalidNumberAnalyzer {
         translatedBody.append(mapped)
       } else {
         if !currentWord.isEmpty {
-          alphabeticWords.append(currentWord)
+          currentWordRun.append(currentWord)
           currentWord = ""
         }
 
         if scalar.value >= 48 && scalar.value <= 57 {
+          if !currentWordRun.isEmpty {
+            alphabeticWordRuns.append(currentWordRun)
+            currentWordRun = []
+          }
+
           if !hasKeypadLetter {
             leadingPrefixDigitCount += 1
           }
@@ -750,15 +940,16 @@ enum InvalidNumberAnalyzer {
     }
 
     if !currentWord.isEmpty {
-      alphabeticWords.append(currentWord)
+      currentWordRun.append(currentWord)
     }
 
-    // Never translate phone label / annotation words ("Fax", "Work", "Home", "Mobile", etc.)
-    // into bogus vanity keypad digits.
-    let containsLabelWord = alphabeticWords.contains { word in
-      return phoneLabelAnnotationTokens.contains(word)
+    if !currentWordRun.isEmpty {
+      alphabeticWordRuns.append(currentWordRun)
     }
-    if containsLabelWord {
+
+    // Never translate single-word or multi-word phone label annotations ("Fax", "Work",
+    // "Apple Watch", "Company Main", "Google Voice", etc.) into bogus vanity keypad digits.
+    if containsPhoneLabelAnnotation(in: alphabeticWordRuns) {
       return nil
     }
 
@@ -783,6 +974,26 @@ enum InvalidNumberAnalyzer {
       countryProfile: countryProfile,
       phoneNumberUtility: phoneNumberUtility
     )
+  }
+
+  private static func containsPhoneLabelAnnotation(in wordRuns: [[String]]) -> Bool {
+    for run in wordRuns {
+      for word in run {
+        if phoneLabelAnnotationTokens.contains(word) {
+          return true
+        }
+      }
+
+      if run.count >= 2 {
+        for idx in 0..<(run.count - 1) {
+          if phoneLabelAnnotationPhrases.contains([run[idx], run[idx + 1]]) {
+            return true
+          }
+        }
+      }
+    }
+
+    return false
   }
 
   private static func resolveCandidatePhoneString(
