@@ -3062,12 +3062,6 @@ final class ContactListViewModel {
     }
   }
 
-  nonisolated private static let multiNumberSearchSeparatorRegex: NSRegularExpression? =
-    try? NSRegularExpression(
-      pattern:
-        #"(?i)(?:[/|\r\n•&]|;(?!\s*ext\s*=)|,(?!\s*\(?\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*[0-9])|\s+(?:or|and)\s+)"#
-    )
-
   nonisolated private static func isPlausiblePhoneBodyBeforeExtension(_ body: String) -> Bool {
     let digitCount = CountryCodeResolver.extractAllASCIIDigits(from: body).count
     guard digitCount >= 3 else {
@@ -3089,39 +3083,7 @@ final class ContactListViewModel {
   }
 
   nonisolated private static func splitMultiNumberSearchSegments(_ text: String) -> [String] {
-    guard let regex = multiNumberSearchSeparatorRegex else {
-      return [text]
-    }
-
-    let fullNSRange = NSRange(text.startIndex..<text.endIndex, in: text)
-    let matches = regex.matches(in: text, options: [], range: fullNSRange)
-    if matches.isEmpty {
-      return [text]
-    }
-
-    var segments: [String] = []
-    var currentStart = text.startIndex
-    for match in matches {
-      guard let separatorRange = Range(match.range, in: text) else {
-        continue
-      }
-
-      let piece = String(text[currentStart..<separatorRange.lowerBound])
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      if !piece.isEmpty {
-        segments.append(piece)
-      }
-
-      currentStart = separatorRange.upperBound
-    }
-
-    let trailingPiece = String(text[currentStart...])
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trailingPiece.isEmpty {
-      segments.append(trailingPiece)
-    }
-
-    return segments
+    return CountryCodeResolver.splitMultiNumberSegments(text)
   }
 
   nonisolated private static func fieldContainsExtensionDigits(

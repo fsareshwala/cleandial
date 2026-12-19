@@ -4795,4 +4795,151 @@ struct CleanupEnhancementsTests {
       #expect(analyzed.diagnosis == dtmfCase.expectedDiagnosis)
     }
   }
+
+  @MainActor
+  @Test
+  func liveSearchMatchesCommaPrefixedBracketedExtensionsOnNonTrailingMultiNumberSegments() async {
+    // 1. Direct segment-splitting assertions confirm ASCII and fullwidth square-bracketed,
+    // parenthesized, bare comma-prefixed, and ";ext=" extensions remain attached to their owning
+    // phone body across multi-number delimiters.
+    #expect(
+      CountryCodeResolver.splitMultiNumberSegments("415-555-0102, [ext. 2345], 415-555-0103")
+        == ["415-555-0102, [ext. 2345]", "415-555-0103"]
+    )
+    #expect(
+      CountryCodeResolver.splitMultiNumberSegments("415-555-0102, ［ext. ２３４５］, 415-555-0103")
+        == ["415-555-0102, [ext. 2345]", "415-555-0103"]
+    )
+    #expect(
+      CountryCodeResolver.splitMultiNumberSegments("415-555-0102, (ext. 2345), 415-555-0103")
+        == ["415-555-0102, (ext. 2345)", "415-555-0103"]
+    )
+    #expect(
+      CountryCodeResolver.splitMultiNumberSegments("415-555-0102, ext. 2345, 415-555-0103")
+        == ["415-555-0102, ext. 2345", "415-555-0103"]
+    )
+    #expect(
+      CountryCodeResolver.splitMultiNumberSegments("415-555-0102;ext=2345; 415-555-0103")
+        == ["415-555-0102;ext=2345", "415-555-0103"]
+    )
+
+    // 2. Include unrepairable second segments ("555-0199") so proposedPreview is nil and live
+    // search must match directly through raw multi-number segment splitting rather than preview
+    // bullets, alongside repairable multi-number items and decoys.
+    let asciiSquareUnrepairableCard = makeTestCNContact(
+      givenName: "AsciiSquare",
+      familyName: "Unrepairable",
+      phones: [(label: CNLabelWork, value: "415-555-0102, [ext. 2345], 555-0199")]
+    )
+    let fullwidthSquareUnrepairableCard = makeTestCNContact(
+      givenName: "FullwidthSquare",
+      familyName: "Unrepairable",
+      phones: [(label: CNLabelWork, value: "415-555-0103, ［ext. ３４５６］, 555-0199")]
+    )
+    let bracketHashUnrepairableCard = makeTestCNContact(
+      givenName: "BracketHash",
+      familyName: "Unrepairable",
+      phones: [(label: CNLabelWork, value: "415-555-0104, ［#4567］ / 555-0199")]
+    )
+    let roundParenUnrepairableCard = makeTestCNContact(
+      givenName: "RoundParen",
+      familyName: "Unrepairable",
+      phones: [(label: CNLabelWork, value: "415-555-0105, （ext. 5678）, 555-0199")]
+    )
+    let commaBareExtUnrepairableCard = makeTestCNContact(
+      givenName: "CommaBare",
+      familyName: "Unrepairable",
+      phones: [(label: CNLabelWork, value: "415-555-0106, ext. 6789, 555-0199")]
+    )
+    let semicolonExtUnrepairableCard = makeTestCNContact(
+      givenName: "SemicolonRFC",
+      familyName: "Unrepairable",
+      phones: [(label: CNLabelWork, value: "415-555-0107;ext=7890; 555-0199")]
+    )
+    let asciiSquareRepairableCard = makeTestCNContact(
+      givenName: "AsciiSquare",
+      familyName: "Repairable",
+      phones: [(label: CNLabelWork, value: "415-555-0108, [ext. 8901], 415-555-0109")]
+    )
+    let subscriberDecoyCard = makeTestCNContact(
+      givenName: "Subscriber",
+      familyName: "Decoy",
+      phones: [(label: CNLabelWork, value: "415-523-4500, [Work], 555-0199")]
+    )
+    let proseBodyDecoyCard = makeTestCNContact(
+      givenName: "ProseBody",
+      familyName: "Decoy",
+      phones: [(label: CNLabelWork, value: "Call, [ext. 9999], 415-555-0150")]
+    )
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    store.allRecords =
+      [
+        asciiSquareUnrepairableCard,
+        fullwidthSquareUnrepairableCard,
+        bracketHashUnrepairableCard,
+        roundParenUnrepairableCard,
+        commaBareExtUnrepairableCard,
+        semicolonExtUnrepairableCard,
+        asciiSquareRepairableCard,
+        subscriberDecoyCard,
+        proseBodyDecoyCard,
+      ]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(viewModel.invalidNumberItems.count == 9)
+
+    let unrepairableItems = viewModel.invalidNumberItems.filter { item in
+      if item.contact.name.hasSuffix("Unrepairable") {
+        return true
+      } else {
+        return false
+      }
+    }
+    #expect(unrepairableItems.count == 6)
+    for item in unrepairableItems {
+      #expect(item.proposedPreview == nil)
+    }
+
+    let expectedMatches: [(query: String, expectedName: String)] = [
+      ("ext 2345", "AsciiSquare Unrepairable"),
+      ("x 2345", "AsciiSquare Unrepairable"),
+      ("ext 3456", "FullwidthSquare Unrepairable"),
+      ("x 3456", "FullwidthSquare Unrepairable"),
+      ("ext 4567", "BracketHash Unrepairable"),
+      ("x 4567", "BracketHash Unrepairable"),
+      ("ext 5678", "RoundParen Unrepairable"),
+      ("x 5678", "RoundParen Unrepairable"),
+      ("ext 6789", "CommaBare Unrepairable"),
+      ("x 6789", "CommaBare Unrepairable"),
+      ("ext 7890", "SemicolonRFC Unrepairable"),
+      ("x 7890", "SemicolonRFC Unrepairable"),
+      ("ext 8901", "AsciiSquare Repairable"),
+      ("x 8901", "AsciiSquare Repairable"),
+    ]
+
+    for testCase in expectedMatches {
+      viewModel.searchText = testCase.query
+      #expect(
+        viewModel.filteredInvalidNumberItems.map(\.contact.name) == [testCase.expectedName]
+      )
+    }
+
+    for nonMatchingQuery in ["ext 9999", "x 9999"] {
+      viewModel.searchText = nonMatchingQuery
+      #expect(viewModel.filteredInvalidNumberItems.isEmpty)
+    }
+  }
 }

@@ -30,9 +30,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   0-count hidden).
 - At 0 items, `selectedCategory` auto-advances (or hides grid for `"All Clean"`) and clears search.
   `.searchable` filters by name, raw/stripped digits (including phone extensions and `ext`/`x`
-  queries across single and multi-number fields/previews), label, country/calling code, diagnosis,
-  or badge (`"No Matching Results"`), scoping **Select All** / **Deselect All**, counts, batch
-  actions,
+  queries across single and extension-preserving multi-number fields/previews, including `, ext.`,
+  `, (ext. ...)`, ASCII/fullwidth `, [ext. ...]`, and `;ext=`), label, country/calling code,
+  diagnosis, or badge (`"No Matching Results"`), scoping **Select All** / **Deselect All**, counts,
+  batch actions,
   and floating `safeAreaInset` CTAs (`.glassProminent` iOS 26+, `.borderedProminent` capsule iOS
   17–25; hidden at 0 matches; `.selection` tile-swap haptics) to visible matches. `Format Numbers`
   outputs `PhoneNumberFormat.international` (preserving extensions); E.164 is internal-only; bare
@@ -40,7 +41,7 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 - **Rationale:** Eliminates 0-count tile clutter while keeping `International` output readable,
   extension-safe, and roaming-dialable.
 - **Files:** `DashboardHeaderView.swift`, `CleanupCategory.swift`, `AddressBookHealth.swift`,
-  `Contact.swift`.
+  `Contact.swift`, `CountryCodeInference.swift`.
 
 ### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
