@@ -2173,4 +2173,124 @@ struct CleanupEnhancementsTests {
     #expect(adamMca.updatedMutableContact.givenName == "Adam")
     #expect(adamMca.updatedMutableContact.familyName == "Mca")
   }
+
+  @Test func duplicateMergeReconcilesPhoneticPersonNamesWithWinningAndMatchingComponents() throws {
+    let sharedHomePhone = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+81 3-1234-5678"))
+    ]
+
+    // Card A (richer survivor with email): 山田 太郎 (ヤマダ タロウ), middle 健 (ケン)
+    let taroMutable = CNMutableContact()
+    taroMutable.familyName = "山田"
+    taroMutable.middleName = "健"
+    taroMutable.givenName = "太郎"
+    taroMutable.phoneticFamilyName = "ヤマダ"
+    taroMutable.phoneticMiddleName = "ケン"
+    taroMutable.phoneticGivenName = "タロウ"
+    taroMutable.phoneNumbers = sharedHomePhone
+    taroMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "taro@example.jp" as NSString)
+    ]
+    let taroCard = taroMutable.copy() as! CNContact
+
+    // Card B (absorbed): 山田 花子 (no phoneticFamilyName, phoneticGivenName ハナコ, no middle)
+    let hanakoNoFamilyFuriganaMutable = CNMutableContact()
+    hanakoNoFamilyFuriganaMutable.familyName = "山田"
+    hanakoNoFamilyFuriganaMutable.givenName = "花子"
+    hanakoNoFamilyFuriganaMutable.phoneticGivenName = "ハナコ"
+    hanakoNoFamilyFuriganaMutable.phoneNumbers = sharedHomePhone
+    let hanakoCard = hanakoNoFamilyFuriganaMutable.copy() as! CNContact
+
+    let group = try #require(
+      DuplicateDetector.detectGroups(
+        from: [taroCard, hanakoCard],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(group.mergeOperation.survivorIdentifier == taroCard.identifier)
+    #expect(group.mergeOperation.survivorMutableContact.givenName == "太郎")
+    #expect(group.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ")
+
+    // 1. Selecting Hanako as Winning Name uses Hanako's phoneticGivenName ("ハナコ"), clears Taro's
+    // stale phoneticMiddleName ("ケン"), and backfills phoneticFamilyName ("ヤマダ") because both
+    // cards share familyName "山田".
+    var hanakoWinsName = DuplicateMergeCustomization()
+    hanakoWinsName.preferredNameSourceID = hanakoCard.identifier
+    let customizedHanako = ContactMerger.rebuildDuplicateGroup(
+      group,
+      with: hanakoWinsName,
+      defaultRegionCode: "JP"
+    )
+    #expect(customizedHanako.mergeOperation.survivorMutableContact.givenName == "花子")
+    #expect(customizedHanako.mergeOperation.survivorMutableContact.middleName.isEmpty)
+    #expect(customizedHanako.mergeOperation.survivorMutableContact.familyName == "山田")
+    #expect(customizedHanako.mergeOperation.survivorMutableContact.phoneticGivenName == "ハナコ")
+    #expect(customizedHanako.mergeOperation.survivorMutableContact.phoneticMiddleName.isEmpty)
+    #expect(customizedHanako.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ")
+
+    // 2. Selecting a Winning Name card that has NO phoneticGivenName must clear Taro's stale
+    // "タロウ" rather than retaining Furigana for a different person's given name.
+    let satoJiroMutable = CNMutableContact()
+    satoJiroMutable.familyName = "佐藤"
+    satoJiroMutable.givenName = "次郎"
+    satoJiroMutable.phoneNumbers = sharedHomePhone
+    let satoJiroCard = satoJiroMutable.copy() as! CNContact
+
+    let satoGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [taroCard, satoJiroCard],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    var jiroWinsName = DuplicateMergeCustomization()
+    jiroWinsName.preferredNameSourceID = satoJiroCard.identifier
+    let customizedJiro = ContactMerger.rebuildDuplicateGroup(
+      satoGroup,
+      with: jiroWinsName,
+      defaultRegionCode: "JP"
+    )
+    #expect(customizedJiro.mergeOperation.survivorMutableContact.givenName == "次郎")
+    #expect(customizedJiro.mergeOperation.survivorMutableContact.familyName == "佐藤")
+    #expect(customizedJiro.mergeOperation.survivorMutableContact.phoneticGivenName.isEmpty)
+    #expect(customizedJiro.mergeOperation.survivorMutableContact.phoneticMiddleName.isEmpty)
+    #expect(customizedJiro.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty)
+
+    // 3. Default primary-survivor merge never backfills Card B's phoneticGivenName ("ハナコ") onto
+    // Card A's different givenName ("太郎") when Card A lacks Furigana, while still backfilling
+    // matching familyName Furigana ("ヤマダ").
+    let taroNoFuriganaMutable = CNMutableContact()
+    taroNoFuriganaMutable.familyName = "山田"
+    taroNoFuriganaMutable.givenName = "太郎"
+    taroNoFuriganaMutable.phoneNumbers = sharedHomePhone
+    taroNoFuriganaMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "taro@example.jp" as NSString)
+    ]
+    let taroNoFuriganaCard = taroNoFuriganaMutable.copy() as! CNContact
+
+    let hanakoFullFuriganaMutable = CNMutableContact()
+    hanakoFullFuriganaMutable.familyName = "山田"
+    hanakoFullFuriganaMutable.givenName = "花子"
+    hanakoFullFuriganaMutable.phoneticFamilyName = "ヤマダ"
+    hanakoFullFuriganaMutable.phoneticGivenName = "ハナコ"
+    hanakoFullFuriganaMutable.phoneNumbers = sharedHomePhone
+    let hanakoFullFuriganaCard = hanakoFullFuriganaMutable.copy() as! CNContact
+
+    let defaultDifferentGivenGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [taroNoFuriganaCard, hanakoFullFuriganaCard],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(
+      defaultDifferentGivenGroup.mergeOperation.survivorIdentifier == taroNoFuriganaCard.identifier
+    )
+    #expect(defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.givenName == "太郎")
+    #expect(
+      defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.phoneticGivenName.isEmpty
+    )
+    #expect(defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.familyName == "山田")
+    #expect(
+      defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ"
+    )
+  }
 }

@@ -172,14 +172,16 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   name/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/birthday conflicts).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
   **Make Primary**, **Winning Name** (distinct person or org names, preserving person fields when an
-  org title wins), **Winning Photo** (source-card-indexed labels + checkmarks), phone/email/address
-  toggles (canonical address keys across primary switches, keeping `>= 1` contact point), and
-  **Reset**. `"Merge N Duplicate Groups"` CTA confirms via `.confirmationDialog` and runs
-  `ContactStoreService.mergeDuplicateGroups(_:)` (`MergeGroupUndoSnapshot` undo, `§13`):
-  `ContactMerger` updates survivor in-place (`settingLabel`/`settingValue`; preserves notes,
-  extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
-  numbers, yearless-birthday/postal enrichment, `.organization` → `.person` normalization, distinct
-  field unions, and `AGENTS.md §3` lazy full-res photos), atomically deletes absorbed cards in one
+  org title wins and reconciling phonetic/Furigana fields per matching name component so stale
+  phonetics never carry across different names), **Winning Photo** (source-card-indexed labels +
+  checkmarks), phone/email/address toggles (canonical address keys across primary switches, keeping
+  `>= 1` contact point), and **Reset**. `"Merge N Duplicate Groups"` CTA confirms via
+  `.confirmationDialog` and runs `ContactStoreService.mergeDuplicateGroups(_:)`
+  (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
+  (`settingLabel`/`settingValue`; preserves notes, extensions, vanity/SIP strings,
+  unresolved/area-code-less local landlines alongside foreign `+CC` numbers,
+  yearless-birthday/postal enrichment, `.organization` → `.person` normalization, distinct field
+  unions, and `AGENTS.md §3` lazy full-res photos), atomically deletes absorbed cards in one
   `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while
   giving field-level merge control without restricted notes entitlements.
