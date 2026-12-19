@@ -1491,4 +1491,53 @@ struct CleanupEnhancementsTests {
     #expect(merged.confidence == .high)
     #expect(merged.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
   }
+
+  @Test func conflictingNicknamesOnNamedPersonCardsRequireReviewInsteadOfAutoMerging() {
+    let robertSenior = CNMutableContact()
+    robertSenior.givenName = "Robert"
+    robertSenior.familyName = "Smith"
+    robertSenior.nickname = "Senior"
+    robertSenior.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+
+    let robertJunior = CNMutableContact()
+    robertJunior.givenName = "Robert"
+    robertJunior.familyName = "Smith"
+    robertJunior.nickname = "Junior"
+    robertJunior.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+
+    let fullNamedGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [robertSenior.copy() as! CNContact, robertJunior.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(fullNamedGroup.confidence == .needsReview)
+    #expect(!fullNamedGroup.isChecked)
+
+    let surnameMom = CNMutableContact()
+    surnameMom.familyName = "Smith"
+    surnameMom.nickname = "Mom"
+    surnameMom.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+
+    let johnSon = makeTestCNContact(
+      givenName: "John",
+      familyName: "Smith",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0100")]
+    )
+
+    let surnameNicknameGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [surnameMom.copy() as! CNContact, johnSon],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(surnameNicknameGroup.confidence == .needsReview)
+    #expect(!surnameNicknameGroup.isChecked)
+  }
 }

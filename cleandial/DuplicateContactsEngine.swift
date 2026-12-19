@@ -893,16 +893,16 @@ enum DuplicateDetector {
       return .distinctNames
     }
 
+    if !a.nicknameFolded.isEmpty && !b.nicknameFolded.isEmpty
+      && a.nicknameFolded != b.nicknameFolded
+    {
+      return .distinctNames
+    }
+
     let aHasPerson = !a.foldedPersonFullName.isEmpty
     let bHasPerson = !b.foldedPersonFullName.isEmpty
 
     if !aHasPerson && !bHasPerson {
-      if !a.nicknameFolded.isEmpty && !b.nicknameFolded.isEmpty
-        && a.nicknameFolded != b.nicknameFolded
-      {
-        return .distinctNames
-      }
-
       if a.foldedOrgName.isEmpty && b.foldedOrgName.isEmpty {
         if !a.nicknameFolded.isEmpty && a.nicknameFolded == b.nicknameFolded {
           return .exact
@@ -973,6 +973,14 @@ enum DuplicateDetector {
       if a.givenFolded.isEmpty || b.givenFolded.isEmpty {
         if (a.givenFolded.isEmpty && !a.prefixFolded.isEmpty)
           || (b.givenFolded.isEmpty && !b.prefixFolded.isEmpty)
+        {
+          return .distinctNames
+        }
+
+        if (a.givenFolded.isEmpty && !a.nicknameFolded.isEmpty
+          && a.nicknameFolded != b.givenFolded)
+          || (b.givenFolded.isEmpty && !b.nicknameFolded.isEmpty
+            && b.nicknameFolded != a.givenFolded)
         {
           return .distinctNames
         }
