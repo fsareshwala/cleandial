@@ -48,6 +48,7 @@ struct ContactListView: View {
   @State private var showingIncompleteRemovalConfirmation: Bool = false
   @State private var showingIgnoredItemsSheet: Bool = false
   @State private var showingUndoHistorySheet: Bool = false
+  @State private var pendingHistoryUndo: Bool = false
   @State private var backupDocumentToExport: VCardBackupDocument?
   @State private var showingBackupExporter: Bool = false
 
@@ -138,12 +139,20 @@ struct ContactListView: View {
           }
         )
       }
-      .sheet(isPresented: $showingUndoHistorySheet) {
+      .sheet(
+        isPresented: $showingUndoHistorySheet,
+        onDismiss: {
+          if pendingHistoryUndo {
+            pendingHistoryUndo = false
+            executeUndoLastAction()
+          }
+        }
+      ) {
         UndoHistorySheet(
           entries: viewModel.undoStack,
           isBusy: isOperationInProgress,
           onUndoMostRecent: {
-            executeUndoLastAction()
+            pendingHistoryUndo = true
           }
         )
       }

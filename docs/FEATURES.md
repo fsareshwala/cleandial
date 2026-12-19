@@ -237,7 +237,7 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   survivor fields, and removing newly donated `CNGroup` memberships from the survivor, remapping
   newly minted recreated IDs across queued undo entries, popping externally deleted targets, and
   scoping to succeeded IDs on partial failures), accessible via top-leading **Undo**, banner, and
-  `UndoHistorySheet`.
+  `UndoHistorySheet` (executing undo on sheet dismiss so alerts present cleanly).
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (enabled once initial load populates
   contacts) runs `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`)
   into `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).
