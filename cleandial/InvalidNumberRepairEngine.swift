@@ -339,30 +339,19 @@ enum InvalidNumberAnalyzer {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
   ) -> [String]? {
+    let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
     // Do not split multi-pause DTMF conference dial strings (such as "+16699006833,,8582345678")
     // or strings with unbalanced/mismatched grouping parentheses or brackets.
-    if raw.contains(",,") || raw.contains(";;") || !hasBalancedGroupingDelimiters(in: raw) {
+    if raw.contains(",,")
+      || raw.contains(";;")
+      || sanitized.contains(",,")
+      || sanitized.contains(";;")
+      || !hasBalancedGroupingDelimiters(in: sanitized)
+    {
       return nil
     }
 
-    // Preserve RFC3966 ";ext=" extensions instead of splitting them on semicolon.
-    let lowered = raw.lowercased()
-    var normalizedSeparators = raw
-    if !lowered.contains(";ext=") {
-      normalizedSeparators = normalizedSeparators.replacingOccurrences(of: ";", with: "|")
-    }
-
-    let textDelimiters = [" / ", "/", "\n", "\r", ",", " | ", "|", " or ", " OR ", " & "]
-    var working = normalizedSeparators
-    for delimiter in textDelimiters {
-      working = working.replacingOccurrences(of: delimiter, with: "\u{001F}")
-    }
-
-    let rawParts = working
-      .split(separator: "\u{001F}")
-      .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
-
+    let rawParts = CountryCodeResolver.splitMultiNumberSegments(sanitized)
     guard rawParts.count >= 2 && rawParts.count <= 5 else {
       return nil
     }

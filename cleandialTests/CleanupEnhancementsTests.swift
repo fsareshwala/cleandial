@@ -4655,4 +4655,144 @@ struct CleanupEnhancementsTests {
     #expect(ukFullwidthBracket.hasValidPhoneNumber)
     #expect(ukFullwidthBracket.formattedPhoneNumberIfNeeded() == "+44 7400 123456")
   }
+
+  @Test
+  func invalidNumberAnalyzerSplitsMultiNumbersPreservingExtensionsAndRejectsDTMFStrings() throws {
+    // 1. Comma-prefixed extensions (", ext.", ", x", ", (ext. ...)", ", [ext. ...]", fullwidth
+    // ", ［ext. ...］") and RFC 3966 ";ext=" combined with ";", ",", "/", "or", "and", "&", NBSP,
+    // and "•" separators split cleanly while preserving every segment's extension.
+    let multiCases: [(raw: String, expected: [String])] = [
+      (
+        "415-555-0102, ext. 2345, 415-555-0103",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103"]
+      ),
+      (
+        "415-555-0102, x2345, 415-555-0103, extn. 6789",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103 ext. 6789"]
+      ),
+      (
+        "415-555-0102, (ext. 2345), 415-555-0103",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103"]
+      ),
+      (
+        "415-555-0102, [ext. 2345] / 415-555-0103",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103"]
+      ),
+      (
+        "415-555-0102, [ext. 2345], 415-555-0103",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103"]
+      ),
+      (
+        "415-555-0102, ［ext. ２３４５］, 415-555-0103",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103"]
+      ),
+      (
+        "415-555-0102, （ext. 2345） / 415-555-0103",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103"]
+      ),
+      (
+        "415-555-0102, (#2345), 415-555-0103, [#6789]",
+        ["+1 415-555-0102 ext. 2345", "+1 415-555-0103 ext. 6789"]
+      ),
+      (
+        "415-555-0106;ext=4567; 415-555-0107",
+        ["+1 415-555-0106 ext. 4567", "+1 415-555-0107"]
+      ),
+      (
+        "415-555-0106;EXT=4567;415-555-0107;ext=8901",
+        ["+1 415-555-0106 ext. 4567", "+1 415-555-0107 ext. 8901"]
+      ),
+      (
+        "+44 20 7946 0958;ext=101; +1 415-555-0107, [ext. 202]",
+        ["+44 20 7946 0958 x101", "+1 415-555-0107 ext. 202"]
+      ),
+      (
+        "415-555-0108\u{00A0}Or\u{00A0}415-555-0109",
+        ["+1 415-555-0108", "+1 415-555-0109"]
+      ),
+      (
+        "415-555-0108 and 415-555-0109",
+        ["+1 415-555-0108", "+1 415-555-0109"]
+      ),
+      (
+        "415-555-0108\u{00A0}AND\u{00A0}415-555-0109",
+        ["+1 415-555-0108", "+1 415-555-0109"]
+      ),
+      (
+        "415-555-0108\u{202F}&\u{202F}415-555-0109",
+        ["+1 415-555-0108", "+1 415-555-0109"]
+      ),
+      (
+        "415-555-0108&415-555-0109",
+        ["+1 415-555-0108", "+1 415-555-0109"]
+      ),
+      (
+        "415-555-0108\nor 415-555-0109",
+        ["+1 415-555-0108", "+1 415-555-0109"]
+      ),
+      (
+        "415-555-0108 • 415-555-0109",
+        ["+1 415-555-0108", "+1 415-555-0109"]
+      ),
+    ]
+
+    for multiCase in multiCases {
+      let card = makeTestCNContact(
+        givenName: "Multi",
+        familyName: "Extension",
+        phones: [(label: CNLabelWork, value: multiCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(!contact.hasValidPhoneNumber)
+
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.diagnosis == "\(multiCase.expected.count) numbers in one field")
+      #expect(analyzed.proposedPreview == multiCase.expected.joined(separator: " • "))
+      #expect(analyzed.repairAction == .splitNumbers(multiCase.expected))
+
+      let repaired = try #require(InvalidNumberAnalyzer.makeRepairedContact(for: analyzed))
+      #expect(repaired.phoneNumbers.map(\.value.stringValue) == multiCase.expected)
+    }
+
+    // 2. DTMF pause/wait dial strings (single and multi-pause, with or without ";ext=" or "#")
+    // remain unsplit with nil repairAction and unchanged diagnostics.
+    let dtmfCases: [(raw: String, expectedDiagnosis: String)] = [
+      ("415-555-0100,1234", "Unrecognized number format"),
+      ("415-555-0100;1234", "Unrecognized number format"),
+      ("+1 415-555-0100,1234", "Unrecognized number format"),
+      ("+1 415-555-0100;1234", "Unrecognized number format"),
+      ("(800) 555-0199,1234#", "Unrecognized number format"),
+      ("+16699006833,,8582345678", "Too long (21 digits)"),
+      ("+16699006833;;8582345678", "Too long (21 digits)"),
+      ("415-555-0100;ext=1234,,8582345678", "Contains non-phone text"),
+      ("415-555-0100;ext=1234;5678", "Contains non-phone text"),
+      ("415-555-0100,1234;ext=5678", "Unrecognized number format"),
+    ]
+
+    for dtmfCase in dtmfCases {
+      let card = makeTestCNContact(
+        givenName: "Conference",
+        familyName: "Bridge",
+        phones: [(label: CNLabelWork, value: dtmfCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(!contact.hasValidPhoneNumber)
+      #expect(CountryCodeResolver.resolve(for: contact, defaultRegionCode: "US") == nil)
+
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+      #expect(analyzed.proposedPreview == nil)
+      #expect(analyzed.diagnosis == dtmfCase.expectedDiagnosis)
+    }
+  }
 }

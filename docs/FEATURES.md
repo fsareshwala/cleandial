@@ -87,8 +87,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   **Keep As-Is**; phone repairs require stack-balanced ASCII/fullwidth `()` / `[]` grouping
   delimiters plus high-confidence or strict `+CC`-typed `PhoneNumberKit` parses and collapse
   same-card `+` duplicates matching only repaired entries):
-  - **Multi-number** (`/`, `,`, `;` non-ext, `\n`, `|`, `or`, `&`; 2–5 numbers, skipping `,,` / `;;`
-    DTMF pauses): **Split into N** updates primary `CNLabeledValue` + inserts formatted siblings.
+  - **Multi-number** (`/`, `,`, `;`, `\n`, `|`, `•`, `&`, `or`, `and` on sanitized input; 2–5
+    numbers, preserving per-segment `, ext.` / `, (ext. ...)` / `, [ext. ...]` and `;ext=`
+    extensions while skipping `,,` / `;;` DTMF pauses): **Split into N** updates primary
+    `CNLabeledValue` + inserts formatted siblings.
   - **Label annotations** (unparenthesized leading/trailing single- or multi-word phone labels such
     as `Fax`, `Work`, `Home`, `Mobile`, `Apple Watch`, `Company Main`, `Tel:` on complete valid
     numbers): **Use `<International>`** strips the label without translating label letters into

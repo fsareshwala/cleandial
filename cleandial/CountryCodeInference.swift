@@ -2437,6 +2437,56 @@ enum CountryCodeResolver {
       #"(?i)(?:\s*,?\s*\(\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\)\s*$|\s*,?\s*\[\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\]\s*$|(?:;ext=\s*|(?:(?<=[0-9\)\]])\s*,\s*|\s+)(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)\]])\s*(?:extn\.?|ext\.?|x|#)\s*:?\s*)([0-9]{1,7})\s*$)"#
   )
 
+  private static let multiNumberSeparatorRegex: NSRegularExpression? = try? NSRegularExpression(
+    pattern:
+      #"(?i)(?:\s+(?:or|and)\s+|[/|\r\n•&]|;(?!ext=[^\S\r\n]*[0-9]{1,7}(?![0-9]))|,(?![^\S\r\n]*(?:\([^\S\r\n]*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)[^\S\r\n]*:?[^\S\r\n]*[0-9]{1,7}[^\S\r\n]*\)|\[[^\S\r\n]*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)[^\S\r\n]*:?[^\S\r\n]*[0-9]{1,7}[^\S\r\n]*\]|(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)[^\S\r\n]*:?[^\S\r\n]*[0-9]{1,7}(?![0-9]))))"#
+  )
+
+  /// Splits a multi-number field or preview string across phone separators (`/`, `|`, newlines,
+  /// `•`, `&`, `or`, `and`, `;`, `,`) after sanitizing fullwidth punctuation/digits and Unicode
+  /// whitespace, while keeping attached `, ext...`, `, (ext...)`, `, [ext...]`, and `;ext=...`
+  /// extensions intact on their owning segment.
+  static func splitMultiNumberSegments(_ rawOrSanitized: String) -> [String] {
+    let sanitized = sanitizeRawPhoneString(rawOrSanitized)
+    guard !sanitized.isEmpty else {
+      return []
+    }
+
+    guard let regex = multiNumberSeparatorRegex else {
+      return [sanitized]
+    }
+
+    let fullNSRange = NSRange(sanitized.startIndex..<sanitized.endIndex, in: sanitized)
+    let matches = regex.matches(in: sanitized, options: [], range: fullNSRange)
+    if matches.isEmpty {
+      return [sanitized]
+    }
+
+    var segments: [String] = []
+    var currentStart = sanitized.startIndex
+    for match in matches {
+      guard let separatorRange = Range(match.range, in: sanitized) else {
+        continue
+      }
+
+      let piece = String(sanitized[currentStart..<separatorRange.lowerBound])
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      if !piece.isEmpty {
+        segments.append(piece)
+      }
+
+      currentStart = separatorRange.upperBound
+    }
+
+    let trailingPiece = String(sanitized[currentStart...])
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trailingPiece.isEmpty {
+      segments.append(trailingPiece)
+    }
+
+    return segments
+  }
+
   /// Splits a sanitized phone string into its base dialable body and optional numeric extension
   /// (capped at 7 digits to match `libphonenumber` / `PhoneNumberKit` extension parsing).
   static func splitPhoneBodyAndExtension(
