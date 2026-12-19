@@ -144,8 +144,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   (`CountryCodePreferences`) + **Active Countries** (auto-detected + pinned ~240 ISO territories;
   swipe-unpin; search by name, ISO, or `+callingCode` including bare `+`).
 - Using `§3` parsing, `CountryCodeResolver` evaluates the candidate pool (default + address-book
-  `+CC`/postal + pinned + contact hints), `00` / `00X` / `00XX` / `011` IDD prefixes (territory
-  `internationalPrefix` patterns + leading IDD groups), and embedded calling codes (rejecting
+  `+CC`/postal + pinned + contact hints), `00` / `00X` / `00XX` / `011` IDD prefixes (group-aligned
+  territory `internationalPrefix` patterns + leading IDD groups with ITU `00` fallback and ungrouped
+  overlap review), and embedded calling codes (rejecting
   mid-group area-code splits and area-code-less local numbers), enforces territory ownership,
   deduplicates by E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts
   (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (`.uk` → `GB`),

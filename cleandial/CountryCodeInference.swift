@@ -1517,6 +1517,26 @@ enum CountryCodeResolver {
       defaultAllowsPlain00 = false
     }
 
+    let plain00Plus = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
+    let plainCandidate = makeDirectPlusCandidate(
+      plusString: plain00Plus,
+      reason: "International 00 prefix",
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility
+    )
+
+    var alignedPlainCandidate: CountryCodeCandidate?
+    if let plainCandidate {
+      if rawGroups.count <= 1 {
+        alignedPlainCandidate = plainCandidate
+      } else if let firstGroupLen = rawGroups.first {
+        let plainCCLen = String(plainCandidate.callingCode).count
+        if firstGroupLen == 2 || firstGroupLen == 2 + plainCCLen {
+          alignedPlainCandidate = plainCandidate
+        }
+      }
+    }
+
     var defaultLongIDDLength: Int?
     if let defaultPattern, !defaultPattern.isEmpty,
       let regex = try? NSRegularExpression(pattern: "^(?:\(defaultPattern))")
@@ -1524,7 +1544,8 @@ enum CountryCodeResolver {
       let range = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
       if let match = regex.firstMatch(in: rawDigits, options: [], range: range),
         match.range.length >= 3,
-        rawDigits.count - match.range.length >= 7
+        rawDigits.count - match.range.length >= 7,
+        rawGroups.count <= 1 || rawGroups.first == match.range.length
       {
         defaultLongIDDLength = match.range.length
       }
@@ -1533,36 +1554,20 @@ enum CountryCodeResolver {
     if let longLen = defaultLongIDDLength {
       let prefixDigits = String(rawDigits.prefix(longLen))
       let longPlus = "+" + String(rawDigits.dropFirst(longLen)) + extensionSuffix
-      let longCandidate = makeDirectPlusCandidate(
+      if let longCandidate = makeDirectPlusCandidate(
         plusString: longPlus,
         reason: "International \(prefixDigits) prefix",
         defaultRegionCode: defaultRegionCode,
         phoneNumberUtility: phoneNumberUtility
-      )
-
-      if !defaultAllowsPlain00 {
-        if let longCandidate {
-          return CountryCodeResolution(
-            selectedCandidate: longCandidate,
-            candidates: [longCandidate],
-            confidence: .high
-          )
-        }
-
-        return nil
-      }
-
-      if let longCandidate {
-        let plain00Plus = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
-        if let plainCandidate = makeDirectPlusCandidate(
-          plusString: plain00Plus,
-          reason: "International 00 prefix",
-          defaultRegionCode: defaultRegionCode,
-          phoneNumberUtility: phoneNumberUtility
-        ),
-          plainCandidate.e164 != longCandidate.e164
+      ) {
+        let shouldComparePlain00 = defaultAllowsPlain00 || rawGroups.count <= 1
+        if shouldComparePlain00,
+          let alignedPlainCandidate,
+          alignedPlainCandidate.e164 != longCandidate.e164
         {
-          let combined = deduplicateCandidatesPreservingOrder([longCandidate, plainCandidate])
+          let combined = deduplicateCandidatesPreservingOrder(
+            [longCandidate, alignedPlainCandidate]
+          )
           return buildResolution(from: combined, forceNeedsReview: true)
         }
 
@@ -1573,14 +1578,6 @@ enum CountryCodeResolver {
         )
       }
     }
-
-    let plain00Plus = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
-    let plainCandidate = makeDirectPlusCandidate(
-      plusString: plain00Plus,
-      reason: "International 00 prefix",
-      defaultRegionCode: defaultRegionCode,
-      phoneNumberUtility: phoneNumberUtility
-    )
 
     // When explicit digit grouping starts with a 3- or 4-digit "00X"/"00XX" prefix (such as
     // "001 65 9234 5678", "002 66 2 212 3456", or "0011 65 9234 5678"), check whether that full
@@ -1598,16 +1595,8 @@ enum CountryCodeResolver {
         )
       }
 
-      var validPlainCandidate: CountryCodeCandidate?
-      if let plainCandidate {
-        let plainCCLen = String(plainCandidate.callingCode).count
-        if firstGroupLen == 2 + plainCCLen {
-          validPlainCandidate = plainCandidate
-        }
-      }
-
-      if let leadingGroupIDDCandidate, let validPlainCandidate {
-        if leadingGroupIDDCandidate.e164 == validPlainCandidate.e164 {
+      if let leadingGroupIDDCandidate, let alignedPlainCandidate {
+        if leadingGroupIDDCandidate.e164 == alignedPlainCandidate.e164 {
           return CountryCodeResolution(
             selectedCandidate: leadingGroupIDDCandidate,
             candidates: [leadingGroupIDDCandidate],
@@ -1616,15 +1605,15 @@ enum CountryCodeResolver {
         }
 
         let combined = deduplicateCandidatesPreservingOrder(
-          [leadingGroupIDDCandidate, validPlainCandidate]
+          [leadingGroupIDDCandidate, alignedPlainCandidate]
         )
         return buildResolution(from: combined, forceNeedsReview: true)
       }
 
-      if let validPlainCandidate {
+      if let alignedPlainCandidate {
         return CountryCodeResolution(
-          selectedCandidate: validPlainCandidate,
-          candidates: [validPlainCandidate],
+          selectedCandidate: alignedPlainCandidate,
+          candidates: [alignedPlainCandidate],
           confidence: .high
         )
       }
@@ -1636,13 +1625,13 @@ enum CountryCodeResolver {
       return nil
     }
 
-    guard let plainCandidate else {
+    guard let alignedPlainCandidate else {
       return nil
     }
 
     return CountryCodeResolution(
-      selectedCandidate: plainCandidate,
-      candidates: [plainCandidate],
+      selectedCandidate: alignedPlainCandidate,
+      candidates: [alignedPlainCandidate],
       confidence: .high
     )
   }

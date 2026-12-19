@@ -1961,4 +1961,102 @@ struct CleanupEnhancementsTests {
     )
     #expect(singleCardMultiPhones.summaryText == "2 numbers, 1 contact • 3 items to review")
   }
+
+  @Test func zeroZeroIDDRespectsGroupBoundariesFallsBackToPlain00AndFlagsUngroupedOverlaps() throws {
+    let dummyCard = makeTestCNContact(
+      givenName: "Global",
+      familyName: "Traveler",
+      phones: [
+        (label: CNLabelWork, value: "00 44 1223 456789"),
+        (label: CNLabelWork, value: "00 1 659-234-5678"),
+        (label: CNLabelWork, value: "0044 1223 456789"),
+        (label: CNLabelWork, value: "00 41 22 345 67 89"),
+        (label: CNLabelWork, value: "00442079460958"),
+        (label: CNLabelWork, value: "001442079460958"),
+        (label: CNLabelWork, value: "00441223456789"),
+        (label: CNLabelWork, value: "0016592345678"),
+      ]
+    )
+
+    // 1. Explicit "00" group boundary must not be sliced across by SG's 3-digit "0[0-3]\d" pattern
+    // ("00 44 1223 456789" -> UK +44, never Switzerland +41; "00 1 659-234-5678" -> US +1, never SG +65).
+    let groupedUK = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[0])
+    let sgGroupedUK = try #require(
+      CountryCodeResolver.resolve(for: groupedUK, defaultRegionCode: "SG")
+    )
+    #expect(sgGroupedUK.confidence == .high)
+    #expect(sgGroupedUK.selectedCandidate.e164 == "+441223456789")
+
+    let groupedUS = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[1])
+    let sgGroupedUS = try #require(
+      CountryCodeResolver.resolve(for: groupedUS, defaultRegionCode: "SG")
+    )
+    #expect(sgGroupedUS.confidence == .high)
+    #expect(sgGroupedUS.selectedCandidate.e164 == "+16592345678")
+
+    // 2. "0044 1223 456789" (first group length 4) and Brazil "00 41 22 345 67 89" (0041 carrier code)
+    // respect their explicit group boundaries and resolve cleanly via plain ITU "00".
+    let fused0044UK = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[2])
+    let sgFused0044UK = try #require(
+      CountryCodeResolver.resolve(for: fused0044UK, defaultRegionCode: "SG")
+    )
+    #expect(sgFused0044UK.confidence == .high)
+    #expect(sgFused0044UK.selectedCandidate.e164 == "+441223456789")
+
+    let groupedSwiss = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[3])
+    let brGroupedSwiss = try #require(
+      CountryCodeResolver.resolve(for: groupedSwiss, defaultRegionCode: "BR")
+    )
+    #expect(brGroupedSwiss.confidence == .high)
+    #expect(brGroupedSwiss.selectedCandidate.e164 == "+41223456789")
+
+    // 3. Ungrouped ITU "00" numbers in !defaultAllowsPlain00 regions fall back to plain "00" when
+    // the 3-digit carrier IDD slice fails validation ("004" -> "+42079460958" is invalid), while
+    // unambiguous ungrouped carrier IDD numbers ("001" -> "+442079460958") resolve at .high.
+    let ungroupedPlainUK = Contact(
+      deviceContact: dummyCard,
+      devicePhoneNumber: dummyCard.phoneNumbers[4]
+    )
+    let sgUngroupedPlainUK = try #require(
+      CountryCodeResolver.resolve(for: ungroupedPlainUK, defaultRegionCode: "SG")
+    )
+    #expect(sgUngroupedPlainUK.confidence == .high)
+    #expect(sgUngroupedPlainUK.selectedCandidate.e164 == "+442079460958")
+
+    let ungroupedCarrierUK = Contact(
+      deviceContact: dummyCard,
+      devicePhoneNumber: dummyCard.phoneNumbers[5]
+    )
+    let sgUngroupedCarrierUK = try #require(
+      CountryCodeResolver.resolve(for: ungroupedCarrierUK, defaultRegionCode: "SG")
+    )
+    #expect(sgUngroupedCarrierUK.confidence == .high)
+    #expect(sgUngroupedCarrierUK.selectedCandidate.e164 == "+442079460958")
+
+    // 4. Ungrouped numbers in !defaultAllowsPlain00 regions that parse validly under BOTH the
+    // carrier IDD prefix and plain ITU "00" for different countries route to .needsReview.
+    let ungroupedAmbiguousUKOrCH = Contact(
+      deviceContact: dummyCard,
+      devicePhoneNumber: dummyCard.phoneNumbers[6]
+    )
+    let sgAmbiguousUKOrCH = try #require(
+      CountryCodeResolver.resolve(for: ungroupedAmbiguousUKOrCH, defaultRegionCode: "SG")
+    )
+    #expect(sgAmbiguousUKOrCH.confidence == .needsReview)
+    #expect(
+      Set(sgAmbiguousUKOrCH.candidates.map(\.e164)) == ["+41223456789", "+441223456789"]
+    )
+
+    let ungroupedAmbiguousSGOrUS = Contact(
+      deviceContact: dummyCard,
+      devicePhoneNumber: dummyCard.phoneNumbers[7]
+    )
+    let sgAmbiguousSGOrUS = try #require(
+      CountryCodeResolver.resolve(for: ungroupedAmbiguousSGOrUS, defaultRegionCode: "SG")
+    )
+    #expect(sgAmbiguousSGOrUS.confidence == .needsReview)
+    #expect(
+      Set(sgAmbiguousSGOrUS.candidates.map(\.e164)) == ["+6592345678", "+16592345678"]
+    )
+  }
 }
