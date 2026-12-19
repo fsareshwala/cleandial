@@ -83,11 +83,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 - `Invalid` maps unparseable numbers via `InvalidNumberAnalyzer` → `InvalidNumberItem`
   (`SmartInvalidContactRowView`: amber monogram, diff preview, diagnosis, 1-tap repair + **Edit** +
   **Keep As-Is**):
-  - **Multi-number** (`/`, `,`, `;` non-ext, `\n`, `|`, `or`, `&`; 2–5 high-confidence numbers,
-    skipping `,,` / `;;` DTMF pauses): **Split into N** updates primary `CNLabeledValue` and inserts
-    formatted siblings.
-  - **Vanity** (`>= 2` leading digits + ITU E.161 letters validated at high confidence by
-    `PhoneNumberKit` → **Use `<International>`**; rejects plain words and time-range notes).
+  - **Multi-number** (`/`, `,`, `;` non-ext, `\n`, `|`, `or`, `&`; 2–5 high-confidence or strictly
+    typed `+CC` numbers, skipping `,,` / `;;` DTMF pauses): **Split into N** updates primary
+    `CNLabeledValue` and inserts formatted siblings.
+  - **Vanity** (`>= 2` leading digits + ITU E.161 letters validated at high confidence or strict
+    `+CC` type by `PhoneNumberKit` → **Use `<International>`**; rejects plain words, parenthetical
+    letter notes, and time-range notes).
   - **Misplaced email** (`user@domain.tld`, stripping `mailto:`, rejecting `sip:` URIs): **Move to
     Email** shifts into `emailAddresses`.
   - **Short / service codes** (`*86`, `#646#`, 3–6 digit `611`): **Keep Code** (`§13`).

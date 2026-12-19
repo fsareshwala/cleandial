@@ -1810,4 +1810,45 @@ struct CleanupEnhancementsTests {
     #expect(trimmed.updatedMutableContact.givenName == "山田 太郎")
     #expect(trimmed.updatedMutableContact.familyName.isEmpty)
   }
+
+  @Test func invalidNumberAnalyzerRejectsParentheticalNotesAndUnassignedPlusCandidates() {
+    for validVanity in ["(800) FLOWERS", "+1 (800) MY-APPLE"] {
+      let card = makeTestCNContact(
+        givenName: "Valid",
+        familyName: "Vanity",
+        phones: [(label: CNLabelPhoneNumberMain, value: validVanity)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      if case .convertVanity = analyzed.repairAction {
+        // Expected valid vanity conversion
+      } else {
+        Issue.record("Expected vanity repair for \(validVanity), got \(String(describing: analyzed.repairAction))")
+      }
+    }
+
+    for invalidCandidate in [
+      "415-2345 (Fax)",
+      "+49 30 123456 (Work)",
+      "+1 200-FLOWERS",
+      "+44 7911 1234 / +44 7911 123456",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Not",
+        familyName: "Vanity",
+        phones: [(label: CNLabelWork, value: invalidCandidate)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+    }
+  }
 }

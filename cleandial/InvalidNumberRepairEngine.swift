@@ -387,9 +387,30 @@ enum InvalidNumberAnalyzer {
 
     var hasKeypadLetter = false
     var leadingPrefixDigitCount = 0
+    var parenDepth = 0
     var translatedBody = ""
 
     for scalar in body.unicodeScalars {
+      if scalar == "(" || scalar == "\u{FF08}" {
+        parenDepth += 1
+        translatedBody.unicodeScalars.append(scalar)
+        continue
+      }
+
+      if scalar == ")" || scalar == "\u{FF09}" {
+        if parenDepth == 0 {
+          return nil
+        }
+
+        parenDepth -= 1
+        translatedBody.unicodeScalars.append(scalar)
+        continue
+      }
+
+      if parenDepth > 0 && scalar.properties.isAlphabetic {
+        return nil
+      }
+
       if let mapped = mapVanityLetterToDigit(scalar) {
         hasKeypadLetter = true
         translatedBody.append(mapped)
@@ -406,9 +427,10 @@ enum InvalidNumberAnalyzer {
       }
     }
 
-    // Require at least 2 leading numeric prefix digits before the first vanity letter (such as
-    // 800, 1-800, 0800, +1 888) so notes like "Call 9am-5pm" or "Office" are never converted.
-    guard hasKeypadLetter && leadingPrefixDigitCount >= 2 else {
+    // Require balanced parentheses and at least 2 leading numeric prefix digits before the first
+    // vanity letter (such as 800, 1-800, 0800, +1 888) so notes like "Call 9am-5pm", "Office", or
+    // "415-2345 (Fax)" are never converted.
+    guard parenDepth == 0 && hasKeypadLetter && leadingPrefixDigitCount >= 2 else {
       return nil
     }
 
@@ -448,11 +470,29 @@ enum InvalidNumberAnalyzer {
     )
 
     if candidateContact.hasExplicitCountryCode {
-      if candidateContact.hasValidPhoneNumber {
-        return candidateContact.formatPhoneNumber()
+      guard candidateContact.hasValidPhoneNumber else {
+        return nil
       }
 
-      return nil
+      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(rawCandidate)
+      let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+      let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(sanitized)
+      guard
+        let strictParsed = try? phoneNumberUtility.parse(
+          normalizedInput,
+          withRegion: safeRegion,
+          ignoreType: false
+        ),
+        CountryCodeResolver.isValidExplicitPlusParse(
+          strictParsed,
+          forSanitized: sanitized,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      else {
+        return nil
+      }
+
+      return candidateContact.formatPhoneNumber()
     }
 
     if let resolution = CountryCodeResolver.resolve(
