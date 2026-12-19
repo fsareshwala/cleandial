@@ -1884,4 +1884,60 @@ struct CleanupEnhancementsTests {
     )
     #expect(repaired.phoneNumbers[2].label == CNLabelPhoneNumberMain)
   }
+
+  @MainActor
+  @Test func resettingDuplicateCustomizationDuringInFlightReevaluationDoesNotRestoreStaleOverride()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let richerPrimary = makeTestCNContact(
+      givenName: "Jordan",
+      familyName: "Taylor",
+      organizationName: "Acme Labs",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0144")],
+      emails: [(label: CNLabelWork, value: "jordan@acmelabs.com")]
+    )
+    let sparserSecondary = makeTestCNContact(
+      givenName: "Jordan",
+      familyName: "Taylor",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0144")]
+    )
+
+    store.allRecords =
+      makePhoneContacts(from: richerPrimary).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: sparserSecondary).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let initialGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(initialGroup.mergeOperation.survivorIdentifier == richerPrimary.identifier)
+
+    var customPrimary = DuplicateMergeCustomization()
+    customPrimary.preferredSurvivorID = sparserSecondary.identifier
+    viewModel.updateDuplicateGroupCustomization(customPrimary, for: initialGroup.id)
+    #expect(viewModel.duplicateGroups.first?.mergeOperation.survivorIdentifier == sparserSecondary.identifier)
+
+    // Trigger an off-thread re-evaluation while customPrimary is active, then immediately reset the
+    // customization on MainActor before the detached worker publishes its snapshot.
+    viewModel.togglePinnedCountryRegionCode("GB")
+    viewModel.updateDuplicateGroupCustomization(DuplicateMergeCustomization(), for: initialGroup.id)
+    await viewModel.reevaluationTask?.value
+
+    let settledGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(settledGroup.customization.isDefault)
+    #expect(settledGroup.mergeOperation.survivorIdentifier == richerPrimary.identifier)
+  }
 }

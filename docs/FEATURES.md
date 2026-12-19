@@ -54,7 +54,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems`, `invalidContacts` /
   `InvalidNumberAnalyzer` (`§5`), `duplicateGroups` (`§10`), `cardPolishItems` (`§11`), and
   `incompleteCardItems` (`§12`) off-thread—filtering ignored digests (`§13`), preserving
-  selections/overrides/customizations across container switches and region changes, and reloading on
+  selections/overrides/customizations (and mid-scan customization resets) across container switches
+  and region changes, and reloading on
   appearance, `.active` `scenePhase`, `.refreshable`, container switch, detail dismiss, and
   save/undo.
 - **Rationale:** Reflects external edits immediately while keeping 6-category resolution off-thread.

@@ -120,7 +120,7 @@ final class ContactListViewModel {
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
   private var activeFetchSession: FetchLoopSession?
-  private var reevaluationTask: Task<Void, Never>?
+  private(set) var reevaluationTask: Task<Void, Never>?
   private let batchSize: Int
   private var allValidContactsCache: [Contact] = []
   private var explicitInvalidContactsCache: [Contact] = []
@@ -2709,10 +2709,11 @@ final class ContactListViewModel {
   ) {
     for index in groups.indices {
       let groupID = groups[index].id
-      if let custom = customizations[groupID], !custom.isDefault {
+      let desiredCustomization = customizations[groupID] ?? DuplicateMergeCustomization()
+      if groups[index].customization != desiredCustomization {
         groups[index] = ContactMerger.rebuildDuplicateGroup(
           groups[index],
-          with: custom,
+          with: desiredCustomization,
           defaultRegionCode: defaultRegionCode,
           pinnedRegionCodes: pinnedRegionCodes,
           countryProfile: countryProfile
