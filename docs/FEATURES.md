@@ -231,10 +231,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   `"N ignored • Manage"` footer).
 - **Session Undo (`UndoJournal`):** Succeeded saves, repairs, polishes, merges, and deletions push
   an in-memory `CleanupUndoEntry` (`ContactUndoOperation`: `.restoreModifiedContacts`,
-  `.recreateDeletedContacts` via per-constituent `CNMutableContact` copies into original
-  containers/groups, or `.revertDuplicateMerges` restoring survivor photos and recreating absorbed
-  cards before reverting survivor fields, scoped to succeeded IDs on partial failures), accessible
-  via top-leading **Undo**, banner, and `UndoHistorySheet`.
+  `.recreateDeletedContacts` via per-constituent `CNMutableContact` copies resolved through a single
+  ID-only constituent scan + targeted photo fetch into original containers/groups, or
+  `.revertDuplicateMerges` restoring survivor photos and recreating absorbed cards before reverting
+  survivor fields, scoped to succeeded IDs on partial failures), accessible via top-leading
+  **Undo**, banner, and `UndoHistorySheet`.
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (enabled once initial load populates
   contacts) runs `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`)
   into `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).

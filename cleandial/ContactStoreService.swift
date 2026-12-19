@@ -634,17 +634,33 @@ struct ContactStoreService: ContactStoreProviding {
       var snapshots: [DeletedContactUndoSnapshot] = []
       snapshots.reserveCapacity(contacts.count)
 
+      var containerIDByContactID: [String: String] = [:]
+      var unifiedTargets: [CNContact] = []
+      var seenUnifiedTargetIDs: Set<String> = []
       for contact in contacts {
         let containerPredicate = CNContainer.predicateForContainerOfContact(
           withIdentifier: contact.identifier
         )
-        let containerID = try? store.containers(matching: containerPredicate).first?.identifier
+        if let resolvedContainerID = try? store.containers(matching: containerPredicate)
+          .first?.identifier
+        {
+          containerIDByContactID[contact.identifier] = resolvedContainerID
+        } else if !seenUnifiedTargetIDs.contains(contact.identifier) {
+          seenUnifiedTargetIDs.insert(contact.identifier)
+          unifiedTargets.append(contact)
+        }
+      }
+
+      let constituentsByUnifiedID = Self.fetchConstituentsByUnifiedID(
+        forUnifiedContacts: unifiedTargets,
+        keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
+        in: store
+      )
+
+      for contact in contacts {
+        let containerID = containerIDByContactID[contact.identifier]
         if containerID == nil {
-          let constituents = Self.fetchConstituentContacts(
-            forUnified: contact,
-            keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
-            in: store
-          )
+          let constituents = constituentsByUnifiedID[contact.identifier] ?? []
           if !constituents.isEmpty {
             for constituent in constituents {
               let cPred = CNContainer.predicateForContainerOfContact(
@@ -1357,23 +1373,98 @@ struct ContactStoreService: ContactStoreProviding {
     return try? store.unifiedContacts(matching: predicate, keysToFetch: keysToFetch).first
   }
 
-  private static func fetchConstituentContacts(
-    forUnified unifiedContact: CNContact,
+  static func resolveConstituentsByUnifiedID(
+    forUnifiedContacts unifiedContacts: [CNContact],
     keysToFetch: [any CNKeyDescriptor],
-    in store: CNContactStore
-  ) -> [CNContact] {
-    let request = CNContactFetchRequest(keysToFetch: keysToFetch)
-    request.unifyResults = false
-    var constituents: [CNContact] = []
-    try? store.enumerateContacts(with: request) { candidate, _ in
-      if candidate.identifier == unifiedContact.identifier
-        || unifiedContact.isUnifiedWithContact(withIdentifier: candidate.identifier)
-      {
-        constituents.append(candidate)
+    isUnifiedMatch: (CNContact, String) -> Bool = { unified, candidateID in
+      if candidateID == unified.identifier {
+        return true
+      }
+
+      return unified.isUnifiedWithContact(withIdentifier: candidateID)
+    },
+    enumerateAllConstituentIDs: () -> [String],
+    fetchConstituentsMatchingIDs: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [String: [CNContact]] {
+    guard !unifiedContacts.isEmpty else {
+      return [:]
+    }
+
+    let allConstituentIDs = enumerateAllConstituentIDs()
+    var constituentIDsByUnifiedID: [String: [String]] = [:]
+    var uniqueMatchedIDs: [String] = []
+    var seenMatchedIDs: Set<String> = []
+
+    for candidateID in allConstituentIDs {
+      for unified in unifiedContacts {
+        if isUnifiedMatch(unified, candidateID) {
+          constituentIDsByUnifiedID[unified.identifier, default: []].append(candidateID)
+          if !seenMatchedIDs.contains(candidateID) {
+            seenMatchedIDs.insert(candidateID)
+            uniqueMatchedIDs.append(candidateID)
+          }
+        }
       }
     }
 
-    return constituents
+    guard !uniqueMatchedIDs.isEmpty else {
+      return [:]
+    }
+
+    let fetchedConstituents = fetchConstituentsMatchingIDs(uniqueMatchedIDs, keysToFetch)
+    var fetchedByID: [String: CNContact] = [:]
+    for fetched in fetchedConstituents {
+      fetchedByID[fetched.identifier] = fetched
+    }
+
+    var result: [String: [CNContact]] = [:]
+    for (unifiedID, matchedIDs) in constituentIDsByUnifiedID {
+      var ordered: [CNContact] = []
+      for matchedID in matchedIDs {
+        if let contact = fetchedByID[matchedID] {
+          ordered.append(contact)
+        }
+      }
+
+      if !ordered.isEmpty {
+        result[unifiedID] = ordered
+      }
+    }
+
+    return result
+  }
+
+  private static func fetchConstituentsByUnifiedID(
+    forUnifiedContacts unifiedContacts: [CNContact],
+    keysToFetch: [any CNKeyDescriptor],
+    in store: CNContactStore
+  ) -> [String: [CNContact]] {
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    return resolveConstituentsByUnifiedID(
+      forUnifiedContacts: unifiedContacts,
+      keysToFetch: keysToFetch,
+      enumerateAllConstituentIDs: {
+        let idRequest = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+        idRequest.unifyResults = false
+        var identifiers: [String] = []
+        try? store.enumerateContacts(with: idRequest) { candidate, _ in
+          identifiers.append(candidate.identifier)
+        }
+
+        return identifiers
+      },
+      fetchConstituentsMatchingIDs: { matchedIDs, keys in
+        let targetedRequest = CNContactFetchRequest(keysToFetch: keys)
+        targetedRequest.unifyResults = false
+        targetedRequest.predicate = CNContact.predicateForContacts(withIdentifiers: matchedIDs)
+        var fetched: [CNContact] = []
+        try? store.enumerateContacts(with: targetedRequest) { contact, _ in
+          fetched.append(contact)
+        }
+
+        return fetched
+      }
+    )
   }
 
   private static func loadGroupsByContactIdentifier(

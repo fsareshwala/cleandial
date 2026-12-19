@@ -1287,4 +1287,68 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.actionableCategories.isEmpty)
     #expect(!viewModel.isSearchActive)
   }
+
+  @Test func unifiedConstituentResolutionScansIdentifiersOnceAndFetchesImagesOnlyForMatches() {
+    let unifiedA = makeTestCNContact(givenName: "Unified", familyName: "One")
+    let unifiedB = makeTestCNContact(givenName: "Unified", familyName: "Two")
+    let constituentA1 = makeTestCNContact(givenName: "Unified", familyName: "One", hasPhoto: true)
+    let constituentA2 = makeTestCNContact(givenName: "Unified", familyName: "One")
+    let constituentB1 = makeTestCNContact(givenName: "Unified", familyName: "Two", hasPhoto: true)
+    let unrelated = makeTestCNContact(givenName: "Other", familyName: "Person", hasPhoto: true)
+
+    let links: [String: Set<String>] = [
+      unifiedA.identifier: [constituentA1.identifier, constituentA2.identifier],
+      unifiedB.identifier: [constituentB1.identifier],
+    ]
+    let allRecordsByID: [String: CNContact] = [
+      constituentA1.identifier: constituentA1,
+      constituentA2.identifier: constituentA2,
+      constituentB1.identifier: constituentB1,
+      unrelated.identifier: unrelated,
+    ]
+
+    var idScanCallCount = 0
+    var requestedFullFetchIDs: [[String]] = []
+    let keys = ContactStoreService.bulkEnumerationKeys() + [
+      CNContactImageDataKey as any CNKeyDescriptor
+    ]
+
+    let resolved = ContactStoreService.resolveConstituentsByUnifiedID(
+      forUnifiedContacts: [unifiedA, unifiedB],
+      keysToFetch: keys,
+      isUnifiedMatch: { unified, candidateID in
+        if links[unified.identifier]?.contains(candidateID) == true {
+          return true
+        } else {
+          return false
+        }
+      },
+      enumerateAllConstituentIDs: {
+        idScanCallCount += 1
+        return [
+          constituentA1.identifier,
+          unrelated.identifier,
+          constituentA2.identifier,
+          constituentB1.identifier,
+        ]
+      },
+      fetchConstituentsMatchingIDs: { matchedIDs, _ in
+        requestedFullFetchIDs.append(matchedIDs)
+        return matchedIDs.compactMap { allRecordsByID[$0] }
+      }
+    )
+
+    #expect(idScanCallCount == 1)
+    #expect(requestedFullFetchIDs.count == 1)
+    #expect(
+      requestedFullFetchIDs[0] == [
+        constituentA1.identifier,
+        constituentA2.identifier,
+        constituentB1.identifier,
+      ]
+    )
+    #expect(!requestedFullFetchIDs[0].contains(unrelated.identifier))
+    #expect(resolved[unifiedA.identifier]?.count == 2)
+    #expect(resolved[unifiedB.identifier]?.count == 1)
+  }
 }
