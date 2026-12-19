@@ -1356,7 +1356,7 @@ struct ContactStoreService: ContactStoreProviding {
       let raw = entry.value.stringValue
       let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
       guard
-        sanitized.hasPrefix("+"),
+        CountryCodeResolver.hasExplicitPlusPrefix(sanitized),
         !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
         let parsed = try? phoneNumberUtility.parse(
           CountryCodeResolver.normalizeExtensionForParsing(sanitized),

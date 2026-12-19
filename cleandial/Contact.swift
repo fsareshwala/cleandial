@@ -64,11 +64,8 @@ struct Contact: Identifiable, @unchecked Sendable {
     let rawPhoneNumber = devicePhoneNumber.value.stringValue
     self.phoneNumber = rawPhoneNumber
     let sanitizedPhoneNumber = CountryCodeResolver.sanitizeRawPhoneString(rawPhoneNumber)
-    if sanitizedPhoneNumber.hasPrefix("+") {
-      self.hasExplicitCountryCode = true
-    } else {
-      self.hasExplicitCountryCode = false
-    }
+    let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitizedPhoneNumber)
+    self.hasExplicitCountryCode = hasExplicitPlus
 
     let parsed: PhoneNumber
     if sanitizedPhoneNumber.isEmpty
@@ -85,7 +82,7 @@ struct Contact: Identifiable, @unchecked Sendable {
           withRegion: safeRegion,
           ignoreType: true
         )
-        if sanitizedPhoneNumber.hasPrefix("+") {
+        if hasExplicitPlus {
           if CountryCodeResolver.isValidExplicitPlusParse(
             candidate,
             forSanitized: sanitizedPhoneNumber,

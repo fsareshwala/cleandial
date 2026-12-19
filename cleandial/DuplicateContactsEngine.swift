@@ -513,7 +513,7 @@ enum DuplicateDetector {
     let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     var buckets: Set<String> = []
 
-    if sanitized.hasPrefix("+"),
+    if CountryCodeResolver.hasExplicitPlusPrefix(sanitized),
       !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
       let parsed = try? phoneNumberUtility.parse(
         CountryCodeResolver.normalizeExtensionForParsing(sanitized),
@@ -613,7 +613,7 @@ enum DuplicateDetector {
       && hasNonZeroDigit
       && !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized)
     {
-      let hasPlus = sanitized.hasPrefix("+")
+      let hasPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized)
       let rawBucket: String
       if hasPlus {
         rawBucket = "raw:+\(asciiDigits)"

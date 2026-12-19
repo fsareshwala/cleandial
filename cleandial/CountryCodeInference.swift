@@ -465,6 +465,10 @@ enum CountryCodeResolver {
 
       if v == 0xFF0B {
         output.append("+")
+      } else if v == 0xFF08 {
+        output.append("(")
+      } else if v == 0xFF09 {
+        output.append(")")
       } else if v >= 48 && v <= 57 {
         output.unicodeScalars.append(scalar)
       } else if scalar.properties.numericType == .decimal,
@@ -500,24 +504,94 @@ enum CountryCodeResolver {
     return false
   }
 
-  private static func extractParenthesizedPlusCallingDigits(from body: String) -> String? {
-    guard body.hasPrefix("+") else {
-      return nil
+  private static func hasLeadingParenthesizedPlus(_ sanitized: String) -> Bool {
+    guard sanitized.hasPrefix("(") else {
+      return false
     }
 
-    let scalars = body.unicodeScalars
+    let scalars = sanitized.unicodeScalars
     var index = scalars.index(after: scalars.startIndex)
-    while index < scalars.endIndex && isExplicitPlusPrefixSeparator(scalars[index]) {
+    while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index]) {
       index = scalars.index(after: index)
     }
 
-    guard index < scalars.endIndex && scalars[index] == "(" else {
-      return nil
+    if index < scalars.endIndex && scalars[index] == "+" {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  static func hasInvalidZeroCountryCallingPrefix(_ rawOrSanitized: String) -> Bool {
+    let sanitized = sanitizeRawPhoneString(rawOrSanitized)
+    guard hasExplicitPlusPrefix(sanitized) else {
+      return false
+    }
+
+    let scalars = sanitized.unicodeScalars
+    var index = scalars.startIndex
+    if scalars[index] == "(" {
+      index = scalars.index(after: index)
+      while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
+      {
+        index = scalars.index(after: index)
+      }
+    }
+
+    guard index < scalars.endIndex && scalars[index] == "+" else {
+      return false
     }
 
     index = scalars.index(after: index)
-    while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index]) {
+    while index < scalars.endIndex
+      && (isExplicitPlusPrefixSeparator(scalars[index]) || scalars[index] == "(")
+    {
       index = scalars.index(after: index)
+    }
+
+    if index < scalars.endIndex && scalars[index] == "0" {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func extractParenthesizedPlusCallingDigits(from body: String) -> String? {
+    let scalars = body.unicodeScalars
+    var index = scalars.startIndex
+
+    if body.hasPrefix("+") {
+      index = scalars.index(after: index)
+      while index < scalars.endIndex && isExplicitPlusPrefixSeparator(scalars[index]) {
+        index = scalars.index(after: index)
+      }
+
+      guard index < scalars.endIndex && scalars[index] == "(" else {
+        return nil
+      }
+
+      index = scalars.index(after: index)
+      while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
+      {
+        index = scalars.index(after: index)
+      }
+    } else if hasLeadingParenthesizedPlus(body) {
+      index = scalars.index(after: index)
+      while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
+      {
+        index = scalars.index(after: index)
+      }
+
+      guard index < scalars.endIndex && scalars[index] == "+" else {
+        return nil
+      }
+
+      index = scalars.index(after: index)
+      while index < scalars.endIndex && isExplicitPlusPrefixSeparator(scalars[index]) {
+        index = scalars.index(after: index)
+      }
+    } else {
+      return nil
     }
 
     var callingDigits = ""
@@ -545,6 +619,53 @@ enum CountryCodeResolver {
     _ body: String,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> String {
+    if hasLeadingParenthesizedPlus(body) {
+      let scalars = body.unicodeScalars
+      var index = scalars.index(after: scalars.startIndex)
+      while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
+      {
+        index = scalars.index(after: index)
+      }
+
+      guard index < scalars.endIndex && scalars[index] == "+" else {
+        return body
+      }
+
+      index = scalars.index(after: index)
+      while index < scalars.endIndex && isExplicitPlusPrefixSeparator(scalars[index]) {
+        index = scalars.index(after: index)
+      }
+
+      var callingDigits = ""
+      while index < scalars.endIndex && scalars[index].value >= 48 && scalars[index].value <= 57 {
+        callingDigits.unicodeScalars.append(scalars[index])
+        index = scalars.index(after: index)
+      }
+
+      guard
+        !callingDigits.isEmpty,
+        callingDigits.first != "0",
+        callingDigits.count <= 3,
+        let callingCode = UInt64(callingDigits),
+        phoneNumberUtility.mainCountry(forCode: callingCode) != nil
+      else {
+        return body
+      }
+
+      while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
+      {
+        index = scalars.index(after: index)
+      }
+
+      guard index < scalars.endIndex && scalars[index] == ")" else {
+        return body
+      }
+
+      let afterCloseParen = scalars.index(after: index)
+      let remainder = String(scalars[afterCloseParen...])
+      return "+\(callingDigits)\(remainder)"
+    }
+
     guard body.hasPrefix("+") else {
       return body
     }
@@ -635,9 +756,13 @@ enum CountryCodeResolver {
     let sanitized = sanitizeRawPhoneString(raw)
     if sanitized.hasPrefix("+") {
       return true
-    } else {
-      return false
     }
+
+    if hasLeadingParenthesizedPlus(sanitized) {
+      return true
+    }
+
+    return false
   }
 
   /// Verifies that `PhoneNumberKit` can format `parsed` internationally without emitting a literal
@@ -727,6 +852,14 @@ enum CountryCodeResolver {
       return false
     }
 
+    let normalizedBody = normalizeExplicitPlusPrefixForParsing(
+      split.body,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    guard normalizedBody.hasPrefix("+") else {
+      return false
+    }
+
     let bodyDigits = extractASCIIPhoneDigits(from: split.body)
     guard let firstDigit = bodyDigits.first, firstDigit != "0" else {
       return false
@@ -759,7 +892,7 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> CountryCodeResolution? {
     let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
-    guard !sanitized.isEmpty && !sanitized.hasPrefix("+") else {
+    guard !sanitized.isEmpty && !hasExplicitPlusPrefix(sanitized) else {
       return nil
     }
 

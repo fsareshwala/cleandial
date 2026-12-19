@@ -48,10 +48,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   phonetic, email, postal, URL, social, IM, relation, birthday, date, thumbnail, and `AGENTS.md §3`
   keys/flags. `Contact` / `CountryCodeResolver` call
   `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional scalars,
-  Unicode `.decimal` digits, post-`+` spacing/CC parens, and 1–7 digit extensions (`ext.`, `extn.`,
-  `x`, `#`, `, ext.`, `;ext=`, `(ext. ...)`), rejecting `+0...`, non-CC `+(areaCode)` prefixes,
-  unsplit `~` ranges, domestic-only `"NA"` international formats, multi-leading-zero truncations,
-  and DTMF/vanity/non-decimal text.
+  Unicode `.decimal` digits, fullwidth `+`/parens, post-`+` spacing and `+(CC)` / `(+CC)` parens,
+  and 1–7 digit extensions (`ext.`, `extn.`, `x`, `#`, `, ext.`, `;ext=`, `(ext. ...)`), rejecting
+  `+0...` / `(+0)...`, non-CC `+(areaCode)` / `(+areaCode)` prefixes, unsplit `~` ranges,
+  domestic-only `"NA"` international formats, multi-leading-zero truncations, and
+  DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
   (`§5`), `duplicateGroups` (`§10`), `cardPolishItems` (`§11`), and `incompleteCardItems` (`§12`)

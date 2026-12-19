@@ -538,7 +538,7 @@ enum InvalidNumberAnalyzer {
 
   private static func isShortOrServiceCode(_ raw: String) -> Bool {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
-    guard !sanitized.isEmpty && !sanitized.hasPrefix("+") else {
+    guard !sanitized.isEmpty && !CountryCodeResolver.hasExplicitPlusPrefix(sanitized) else {
       return false
     }
 
@@ -579,7 +579,7 @@ enum InvalidNumberAnalyzer {
       return "Empty phone number"
     }
 
-    if sanitized.hasPrefix("+0") {
+    if CountryCodeResolver.hasInvalidZeroCountryCallingPrefix(sanitized) {
       return "Invalid +0 country prefix"
     }
 

@@ -417,7 +417,8 @@ enum CardPolishEngine {
     let explicitExt = split.extensionDigits ?? ""
 
     let normalizedParseInput = CountryCodeResolver.normalizeExtensionForParsing(sanitized)
-    if sanitized.hasPrefix("+"),
+    let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized)
+    if hasExplicitPlus,
       !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
       let parsed = try? phoneNumberUtility.parse(
         normalizedParseInput,
@@ -474,7 +475,7 @@ enum CardPolishEngine {
     return CanonicalCardPhone(
       dedupKey: nil,
       parsed: nil,
-      hasExplicitPlus: sanitized.hasPrefix("+"),
+      hasExplicitPlus: hasExplicitPlus,
       formattedInternational: nil
     )
   }

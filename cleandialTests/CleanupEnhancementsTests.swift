@@ -2293,4 +2293,144 @@ struct CleanupEnhancementsTests {
       defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ"
     )
   }
+
+  @MainActor
+  @Test func parenthesizedExplicitPlusNumbersParseFormatDeduplicateAndContributeToCountryProfile()
+    async throws
+  {
+    // 1. Direct Contact.init & CountryCodeResolver explicit-plus handling across ASCII, spaced,
+    // extension, and fullwidth parenthesized (+CC) inputs.
+    let card = makeTestCNContact(
+      givenName: "Parenthesized",
+      familyName: "Plus",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "(+1) 415-555-0100"),
+        (label: CNLabelWork, value: "( +44 ) 20 7946 0958 ext. 123"),
+        (label: CNLabelHome, value: "(+49) 30 12345"),
+        (label: CNLabelWork, value: "（＋４４） ７４００ １２３４５６"),
+      ]
+    )
+
+    let usContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+    #expect(usContact.hasExplicitCountryCode)
+    #expect(usContact.hasValidPhoneNumber)
+    #expect(usContact.formattedPhoneNumberIfNeeded() == "+1 415-555-0100")
+    #expect(CountryCodeResolver.resolve(for: usContact, defaultRegionCode: "US") == nil)
+
+    let ukExtContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[1])
+    #expect(ukExtContact.hasExplicitCountryCode)
+    #expect(ukExtContact.hasValidPhoneNumber)
+    #expect(ukExtContact.formattedPhoneNumberIfNeeded() == "+44 20 7946 0958 x123")
+
+    let deContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[2])
+    #expect(deContact.hasExplicitCountryCode)
+    #expect(deContact.hasValidPhoneNumber)
+    #expect(deContact.formattedPhoneNumberIfNeeded() == "+49 30 12345")
+
+    let fullwidthUKContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[3])
+    #expect(fullwidthUKContact.hasExplicitCountryCode)
+    #expect(fullwidthUKContact.hasValidPhoneNumber)
+    #expect(fullwidthUKContact.formattedPhoneNumberIfNeeded() == "+44 7400 123456")
+
+    // 2. AddressBookCountryProfile counts regions from (+CC) numbers.
+    let profile = AddressBookCountryProfile.build(
+      from: [usContact, ukExtContact, deContact, fullwidthUKContact]
+    )
+    #expect(profile.regionCounts["US"] == 1)
+    #expect(profile.regionCounts["GB"] == 2)
+    #expect(profile.regionCounts["DE"] == 1)
+
+    // 3. CardPolishEngine deduplicates (+44) against bare/plus siblings and DuplicateDetector
+    // clusters (+1) against bare US numbers.
+    let dupPolishCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Bennett",
+      phones: [
+        (label: nil, value: "(+44) 7400 123456"),
+        (label: CNLabelPhoneNumberMobile, value: "07400 123456"),
+      ]
+    )
+    let polishItems = CardPolishEngine.detectItems(
+      from: [dupPolishCard],
+      defaultRegionCode: "GB"
+    )
+    let polished = try #require(polishItems.first)
+    #expect(polished.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(polished.updatedMutableContact.phoneNumbers[0].value.stringValue == "+44 7400 123456")
+    #expect(polished.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberMobile)
+
+    let barePeer = makeTestCNContact(
+      givenName: "Parenthesized",
+      familyName: "Plus",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "415-555-0100")]
+    )
+    let dupGroups = DuplicateDetector.detectGroups(
+      from: [
+        makeTestCNContact(
+          givenName: "Parenthesized",
+          familyName: "Plus",
+          phones: [(label: CNLabelPhoneNumberMobile, value: "(+1) 415-555-0100")]
+        ),
+        barePeer,
+      ],
+      defaultRegionCode: "US"
+    )
+    #expect(dupGroups.count == 1)
+    #expect(dupGroups.first?.confidence == .high)
+
+    // 4. Malformed (+0) and (+areaCode) strings stay explicit-plus invalid (never misrouted into
+    // Country Codes or domestic fallback), while (+1) vanity/multi-number repairs succeed.
+    let invalidPlusCard = makeTestCNContact(
+      givenName: "Malformed",
+      familyName: "Plus",
+      phones: [
+        (label: CNLabelWork, value: "(+0) 20 7946 0958"),
+        (label: CNLabelWork, value: "(+415) 555-0100"),
+        (label: CNLabelWork, value: "(+1) 800-FLOWERS"),
+      ]
+    )
+    let zeroPlus = Contact(deviceContact: invalidPlusCard, devicePhoneNumber: invalidPlusCard.phoneNumbers[0])
+    #expect(zeroPlus.hasExplicitCountryCode)
+    #expect(!zeroPlus.hasValidPhoneNumber)
+    let zeroItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: zeroPlus,
+      defaultRegionCode: "GB",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(zeroItem.diagnosis == "Invalid +0 country prefix")
+
+    let areaPlus = Contact(deviceContact: invalidPlusCard, devicePhoneNumber: invalidPlusCard.phoneNumbers[1])
+    #expect(areaPlus.hasExplicitCountryCode)
+    #expect(!areaPlus.hasValidPhoneNumber)
+    #expect(CountryCodeResolver.resolve(for: areaPlus, defaultRegionCode: "US") == nil)
+
+    let vanityPlus = Contact(deviceContact: invalidPlusCard, devicePhoneNumber: invalidPlusCard.phoneNumbers[2])
+    let vanityItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: vanityPlus,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(vanityItem.repairAction == .convertVanity(formatted: "+1 800-356-9377"))
+
+    // 5. End-to-end ViewModel routing: (+CC) numbers route strictly to Format Numbers, never
+    // Country Codes or Invalid Contacts.
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    store.allRecords = makePhoneContacts(from: card).map(StreamedContactRecord.phoneEntry)
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(viewModel.contactsNeedingFormatting.count == 4)
+    #expect(viewModel.countryCodeItems.isEmpty)
+    #expect(viewModel.invalidContacts.isEmpty)
+  }
 }
