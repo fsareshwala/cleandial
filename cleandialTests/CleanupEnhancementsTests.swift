@@ -4424,4 +4424,235 @@ struct CleanupEnhancementsTests {
     )
     #expect(mergedIDs == [reviewCard1.identifier, reviewCard2.identifier])
   }
+
+  @Test
+  func invalidNumberAnalyzerHandlesSquareBracketsAndBalancedDelimitersConsistently() throws {
+    // 1. ASCII and fullwidth square-bracketed notes on variable-length, complete, or partial
+    // numbers never translate bracketed letters into keypad digits and match parenthesized-note
+    // rejection behavior.
+    let bracketedAndParenthesizedNotePairs:
+      [(bracketed: String, parenthesized: String, region: String)] = [
+        ("+49 30 12345 [Mom]", "+49 30 12345 (Mom)", "DE"),
+        ("+49 30 12345 [Old]", "+49 30 12345 (Old)", "DE"),
+        ("+49 30 12345 ［VIP］", "+49 30 12345 （VIP）", "DE"),
+        ("415-555-0 [Dad]", "415-555-0 (Dad)", "US"),
+        ("+1 (415) 555-0100 [Work]", "+1 (415) 555-0100 (Work)", "US"),
+        ("+49 [DE] 30 12345", "+49 (DE) 30 12345", "DE"),
+        ("[Mom] +49 30 12345", "(Mom) +49 30 12345", "DE"),
+        ("+1 800-FLOWERS [Mom]", "+1 800-FLOWERS (Mom)", "US"),
+        ("+1 800-FLOWERS ［VIP］", "+1 800-FLOWERS （VIP）", "US"),
+        ("alice@example.com［Work］", "alice@example.com（Work）", "US"),
+      ]
+
+    for pair in bracketedAndParenthesizedNotePairs {
+      let card = makeTestCNContact(
+        givenName: "Annotated",
+        familyName: "Notes",
+        phones: [
+          (label: CNLabelWork, value: pair.bracketed),
+          (label: CNLabelWork, value: pair.parenthesized),
+        ]
+      )
+      let bracketContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let parenContact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[1])
+      #expect(!bracketContact.hasValidPhoneNumber)
+      #expect(!parenContact.hasValidPhoneNumber)
+
+      let bracketAnalyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: bracketContact,
+        defaultRegionCode: pair.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      let parenAnalyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: parenContact,
+        defaultRegionCode: pair.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+
+      #expect(bracketAnalyzed.repairAction == nil)
+      #expect(bracketAnalyzed.proposedPreview == nil)
+      #expect(bracketAnalyzed.diagnosis == "Contains non-phone text")
+      #expect(bracketAnalyzed.repairAction == parenAnalyzed.repairAction)
+      #expect(bracketAnalyzed.proposedPreview == parenAnalyzed.proposedPreview)
+      #expect(bracketAnalyzed.diagnosis == parenAnalyzed.diagnosis)
+    }
+
+    // 2. Unbalanced, cross-mismatched, or empty brackets/parentheses are rejected across vanity,
+    // label-stripping, and multi-number splitting rules.
+    let malformedDelimiterCases: [(raw: String, region: String)] = [
+      ("+1 [800 FLOWERS", "US"),
+      ("+1 (800] FLOWERS", "US"),
+      ("+1 [800) FLOWERS", "US"),
+      ("+1 ［800 FLOWERS", "US"),
+      ("+1 （800］ FLOWERS", "US"),
+      ("+1 800] FLOWERS", "US"),
+      ("+1 ([800)] FLOWERS", "US"),
+      ("+1 [] 800-FLOWERS", "US"),
+      ("+1 [415 555-0100 Fax", "US"),
+      ("+1 (415] 555-0100 Fax", "US"),
+      ("+1 ［415 555-0100 Work", "US"),
+      ("+1 [415 555-0100 / +1 415-555-0101", "US"),
+      ("+1 (415] 555-0100 / +1 415-555-0101", "US"),
+      ("+49 30 123 [45 / +49 30 54321]", "DE"),
+      ("+1 415-555-0100 (ext. 123]", "US"),
+      ("+1 415-555-0100 [ext. 123)", "US"),
+    ]
+
+    for testCase in malformedDelimiterCases {
+      let card = makeTestCNContact(
+        givenName: "Malformed",
+        familyName: "Brackets",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(!contact.hasValidPhoneNumber)
+
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: testCase.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+      #expect(analyzed.proposedPreview == nil)
+    }
+
+    // 3. Malformed square-bracketed explicit-plus prefixes stay explicit-plus invalid (diagnosing
+    // "+0" prefixes accurately and never misrouting into Country Codes).
+    for zeroBracketPlus in ["[+0] 20 7946 0958", "+[0] 20 7946 0958", "［＋０］ 20 7946 0958"] {
+      let card = makeTestCNContact(
+        givenName: "Zero",
+        familyName: "Bracket",
+        phones: [(label: CNLabelWork, value: zeroBracketPlus)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(contact.hasExplicitCountryCode)
+      #expect(!contact.hasValidPhoneNumber)
+      #expect(CountryCodeResolver.resolve(for: contact, defaultRegionCode: "GB") == nil)
+
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: "GB",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+      #expect(analyzed.diagnosis == "Invalid +0 country prefix")
+    }
+
+    for malformedPlusGroup in [
+      "[+415] 555-0100",
+      "+[323] 555-0199",
+      "+[491] 234567",
+      "(+1] 415-555-0100",
+      "+(1] 415-555-0100",
+      "+[1 415-555-0100",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Malformed",
+        familyName: "PlusBracket",
+        phones: [(label: CNLabelWork, value: malformedPlusGroup)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(contact.hasExplicitCountryCode)
+      #expect(!contact.hasValidPhoneNumber)
+      #expect(CountryCodeResolver.resolve(for: contact, defaultRegionCode: "US") == nil)
+      #expect(CountryCodeResolver.resolve(for: contact, defaultRegionCode: "DE") == nil)
+    }
+
+    // 4. Legitimate bracketed numeric area/country codes and extensions work cleanly across vanity
+    // repairs, unparenthesized label stripping, multi-number splitting, and Contact formatting.
+    let validBracketVanityCases: [(raw: String, region: String, expected: String)] = [
+      ("+1 [800] FLOWERS", "US", "+1 800-356-9377"),
+      ("+1 ［800］ FLOWERS", "US", "+1 800-356-9377"),
+      ("[800] 555-CARS", "US", "+1 800-555-2277"),
+      ("［800］ 555-CARS", "US", "+1 800-555-2277"),
+      ("[+1] 800-FLOWERS", "DE", "+1 800-356-9377"),
+      ("+[1] [800] MY-APPLE", "DE", "+1 800-692-7753"),
+      ("+1 [800] FLOWERS [ext. 123]", "US", "+1 800-356-9377 ext. 123"),
+    ]
+
+    for vanityCase in validBracketVanityCases {
+      let card = makeTestCNContact(
+        givenName: "Bracket",
+        familyName: "Vanity",
+        phones: [(label: CNLabelPhoneNumberMain, value: vanityCase.raw)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: vanityCase.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.diagnosis == "Vanity phone number")
+      #expect(analyzed.proposedPreview == vanityCase.expected)
+      #expect(analyzed.repairAction == .convertVanity(formatted: vanityCase.expected))
+
+      let repaired = try #require(InvalidNumberAnalyzer.makeRepairedContact(for: analyzed))
+      #expect(repaired.phoneNumbers[0].value.stringValue == vanityCase.expected)
+    }
+
+    for labeledBracketRaw in [
+      "+1 [415] 555-0100 Fax",
+      "+1 ［415］ 555-0100 Apple Watch",
+      "Tel: [415] 555-0100",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Bracket",
+        familyName: "Label",
+        phones: [(label: CNLabelWork, value: labeledBracketRaw)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == .stripLabelAnnotation(formatted: "+1 415-555-0100"))
+    }
+
+    let splitBracketCard = makeTestCNContact(
+      givenName: "Split",
+      familyName: "Bracket",
+      phones: [(label: CNLabelWork, value: "[415] 555-0100 / [415] 555-0101")]
+    )
+    let splitBracketItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(
+        deviceContact: splitBracketCard,
+        devicePhoneNumber: splitBracketCard.phoneNumbers[0]
+      ),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(
+      splitBracketItem.repairAction == .splitNumbers(["+1 415-555-0100", "+1 415-555-0101"])
+    )
+
+    let formatBracketCard = makeTestCNContact(
+      givenName: "Format",
+      familyName: "Bracket",
+      phones: [
+        (label: CNLabelWork, value: "[+44] 20 7946 0958 [ext. 123]"),
+        (label: CNLabelPhoneNumberMobile, value: "［＋４４］ ７４００ １２３４５６"),
+      ]
+    )
+    let ukBracketExt = Contact(
+      deviceContact: formatBracketCard,
+      devicePhoneNumber: formatBracketCard.phoneNumbers[0]
+    )
+    #expect(ukBracketExt.hasExplicitCountryCode)
+    #expect(ukBracketExt.hasValidPhoneNumber)
+    #expect(ukBracketExt.formattedPhoneNumberIfNeeded() == "+44 20 7946 0958 x123")
+
+    let ukFullwidthBracket = Contact(
+      deviceContact: formatBracketCard,
+      devicePhoneNumber: formatBracketCard.phoneNumbers[1]
+    )
+    #expect(ukFullwidthBracket.hasExplicitCountryCode)
+    #expect(ukFullwidthBracket.hasValidPhoneNumber)
+    #expect(ukFullwidthBracket.formattedPhoneNumberIfNeeded() == "+44 7400 123456")
+  }
 }

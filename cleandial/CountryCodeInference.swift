@@ -477,6 +477,10 @@ enum CountryCodeResolver {
         output.append("(")
       } else if v == 0xFF09 {
         output.append(")")
+      } else if v == 0xFF3B {
+        output.append("[")
+      } else if v == 0xFF3D {
+        output.append("]")
       } else if v >= 48 && v <= 57 {
         output.unicodeScalars.append(scalar)
       } else if scalar.properties.numericType == .decimal,
@@ -512,8 +516,48 @@ enum CountryCodeResolver {
     return false
   }
 
-  private static func hasLeadingParenthesizedPlus(_ sanitized: String) -> Bool {
-    guard sanitized.hasPrefix("(") else {
+  private static func matchingClosingGroupingScalar(
+    for openScalar: UnicodeScalar
+  ) -> UnicodeScalar? {
+    if openScalar == "(" || openScalar == "\u{FF08}" {
+      return ")"
+    }
+
+    if openScalar == "[" || openScalar == "\u{FF3B}" {
+      return "]"
+    }
+
+    return nil
+  }
+
+  private static func matchesClosingGroupingScalar(
+    _ actual: UnicodeScalar,
+    expectedClose: UnicodeScalar
+  ) -> Bool {
+    if expectedClose == ")" {
+      if actual == ")" || actual == "\u{FF09}" {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    if expectedClose == "]" {
+      if actual == "]" || actual == "\u{FF3D}" {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    return false
+  }
+
+  private static func hasLeadingGroupedPlus(_ sanitized: String) -> Bool {
+    guard
+      let firstScalar = sanitized.unicodeScalars.first,
+      matchingClosingGroupingScalar(for: firstScalar) != nil
+    else {
       return false
     }
 
@@ -523,7 +567,7 @@ enum CountryCodeResolver {
       index = scalars.index(after: index)
     }
 
-    if index < scalars.endIndex && scalars[index] == "+" {
+    if index < scalars.endIndex && (scalars[index] == "+" || scalars[index] == "\u{FF0B}") {
       return true
     } else {
       return false
@@ -538,7 +582,7 @@ enum CountryCodeResolver {
 
     let scalars = sanitized.unicodeScalars
     var index = scalars.startIndex
-    if scalars[index] == "(" {
+    if matchingClosingGroupingScalar(for: scalars[index]) != nil {
       index = scalars.index(after: index)
       while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
       {
@@ -552,7 +596,8 @@ enum CountryCodeResolver {
 
     index = scalars.index(after: index)
     while index < scalars.endIndex
-      && (isExplicitPlusPrefixSeparator(scalars[index]) || scalars[index] == "(")
+      && (isExplicitPlusPrefixSeparator(scalars[index])
+        || matchingClosingGroupingScalar(for: scalars[index]) != nil)
     {
       index = scalars.index(after: index)
     }
@@ -564,9 +609,10 @@ enum CountryCodeResolver {
     }
   }
 
-  private static func extractParenthesizedPlusCallingDigits(from body: String) -> String? {
+  private static func extractGroupedPlusCallingDigits(from body: String) -> String? {
     let scalars = body.unicodeScalars
     var index = scalars.startIndex
+    let expectedClose: UnicodeScalar
 
     if body.hasPrefix("+") {
       index = scalars.index(after: index)
@@ -574,16 +620,28 @@ enum CountryCodeResolver {
         index = scalars.index(after: index)
       }
 
-      guard index < scalars.endIndex && scalars[index] == "(" else {
+      guard
+        index < scalars.endIndex,
+        let closeScalar = matchingClosingGroupingScalar(for: scalars[index])
+      else {
         return nil
       }
 
+      expectedClose = closeScalar
       index = scalars.index(after: index)
       while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
       {
         index = scalars.index(after: index)
       }
-    } else if hasLeadingParenthesizedPlus(body) {
+    } else if hasLeadingGroupedPlus(body) {
+      guard
+        index < scalars.endIndex,
+        let closeScalar = matchingClosingGroupingScalar(for: scalars[index])
+      else {
+        return nil
+      }
+
+      expectedClose = closeScalar
       index = scalars.index(after: index)
       while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
       {
@@ -616,19 +674,59 @@ enum CountryCodeResolver {
       index = scalars.index(after: index)
     }
 
-    guard index < scalars.endIndex && scalars[index] == ")" else {
+    guard
+      index < scalars.endIndex
+        && matchesClosingGroupingScalar(scalars[index], expectedClose: expectedClose)
+    else {
       return nil
     }
 
     return callingDigits
   }
 
+  private static func hasMalformedPostPlusGrouping(
+    in body: String,
+    expectedCCDigits: String
+  ) -> Bool {
+    guard body.hasPrefix("+") else {
+      return false
+    }
+
+    let scalars = body.unicodeScalars
+    var index = scalars.index(after: scalars.startIndex)
+    while index < scalars.endIndex && isExplicitPlusPrefixSeparator(scalars[index]) {
+      index = scalars.index(after: index)
+    }
+
+    guard
+      index < scalars.endIndex,
+      matchingClosingGroupingScalar(for: scalars[index]) != nil
+    else {
+      return false
+    }
+
+    if let groupedCC = extractGroupedPlusCallingDigits(from: body),
+      groupedCC == expectedCCDigits
+    {
+      return false
+    } else {
+      return true
+    }
+  }
+
   private static func normalizeExplicitPlusPrefixForParsing(
     _ body: String,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> String {
-    if hasLeadingParenthesizedPlus(body) {
+    if hasLeadingGroupedPlus(body) {
       let scalars = body.unicodeScalars
+      guard
+        let firstScalar = scalars.first,
+        let expectedClose = matchingClosingGroupingScalar(for: firstScalar)
+      else {
+        return body
+      }
+
       var index = scalars.index(after: scalars.startIndex)
       while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
       {
@@ -665,12 +763,15 @@ enum CountryCodeResolver {
         index = scalars.index(after: index)
       }
 
-      guard index < scalars.endIndex && scalars[index] == ")" else {
+      guard
+        index < scalars.endIndex
+          && matchesClosingGroupingScalar(scalars[index], expectedClose: expectedClose)
+      else {
         return body
       }
 
-      let afterCloseParen = scalars.index(after: index)
-      let remainder = String(scalars[afterCloseParen...])
+      let afterCloseGroup = scalars.index(after: index)
+      let remainder = String(scalars[afterCloseGroup...])
       return "+\(callingDigits)\(remainder)"
     }
 
@@ -690,7 +791,7 @@ enum CountryCodeResolver {
       return body
     }
 
-    if scalars[index] == "(" {
+    if let expectedClose = matchingClosingGroupingScalar(for: scalars[index]) {
       index = scalars.index(after: index)
       while index < scalars.endIndex && CharacterSet.whitespacesAndNewlines.contains(scalars[index])
       {
@@ -717,12 +818,15 @@ enum CountryCodeResolver {
         index = scalars.index(after: index)
       }
 
-      guard index < scalars.endIndex && scalars[index] == ")" else {
+      guard
+        index < scalars.endIndex
+          && matchesClosingGroupingScalar(scalars[index], expectedClose: expectedClose)
+      else {
         return body
       }
 
-      let afterCloseParen = scalars.index(after: index)
-      let remainder = String(scalars[afterCloseParen...])
+      let afterCloseGroup = scalars.index(after: index)
+      let remainder = String(scalars[afterCloseGroup...])
       return "+\(callingDigits)\(remainder)"
     }
 
@@ -766,7 +870,7 @@ enum CountryCodeResolver {
       return true
     }
 
-    if hasLeadingParenthesizedPlus(sanitized) {
+    if hasLeadingGroupedPlus(sanitized) {
       return true
     }
 
@@ -874,8 +978,12 @@ enum CountryCodeResolver {
     }
 
     let ccDigits = String(parsed.countryCode)
-    if let parenthesizedCC = extractParenthesizedPlusCallingDigits(from: split.body),
-      parenthesizedCC != ccDigits
+    if hasMalformedPostPlusGrouping(in: split.body, expectedCCDigits: ccDigits) {
+      return false
+    }
+
+    if let groupedCC = extractGroupedPlusCallingDigits(from: split.body),
+      groupedCC != ccDigits
     {
       return false
     }
@@ -2326,7 +2434,7 @@ enum CountryCodeResolver {
 
   private static let trailingExtensionRegex: NSRegularExpression? = try? NSRegularExpression(
     pattern:
-      #"(?i)(?:\s*,?\s*\(\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\)\s*$|(?:;ext=\s*|(?:(?<=[0-9\)])\s*,\s*|\s+)(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)])\s*(?:extn\.?|ext\.?|x|#)\s*:?\s*)([0-9]{1,7})\s*$)"#
+      #"(?i)(?:\s*,?\s*\(\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\)\s*$|\s*,?\s*\[\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\]\s*$|(?:;ext=\s*|(?:(?<=[0-9\)\]])\s*,\s*|\s+)(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)\]])\s*(?:extn\.?|ext\.?|x|#)\s*:?\s*)([0-9]{1,7})\s*$)"#
   )
 
   /// Splits a sanitized phone string into its base dialable body and optional numeric extension
@@ -2345,13 +2453,13 @@ enum CountryCodeResolver {
       return (text, nil)
     }
 
-    let extRange: Range<String.Index>?
-    if match.range(at: 1).location != NSNotFound {
-      extRange = Range(match.range(at: 1), in: text)
-    } else if match.range(at: 2).location != NSNotFound {
-      extRange = Range(match.range(at: 2), in: text)
-    } else {
-      extRange = nil
+    var extRange: Range<String.Index>?
+    for groupIndex in 1..<match.numberOfRanges {
+      let groupNSRange = match.range(at: groupIndex)
+      if groupNSRange.location != NSNotFound {
+        extRange = Range(groupNSRange, in: text)
+        break
+      }
     }
 
     guard let extRange else {

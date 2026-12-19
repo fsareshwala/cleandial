@@ -50,11 +50,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   phonetic, email, postal, URL, social, IM, relation, birthday, date, thumbnail, and `AGENTS.md §3`
   keys/flags. `Contact` / `CountryCodeResolver` call
   `PhoneNumberUtility.parse(_:withRegion:ignoreType: true)` after normalizing directional scalars,
-  Unicode `.decimal` digits, fullwidth `+`/parens, post-`+` spacing and `+(CC)` / `(+CC)` parens,
-  and 1–7 digit extensions (`ext.`, `extn.`, `x`, `#`, `, ext.`, `;ext=`, `(ext. ...)`), rejecting
-  `+0...` / `(+0)...`, non-CC `+(areaCode)` / `(+areaCode)` prefixes, unsplit `~` ranges,
-  domestic-only `"NA"` international formats, multi-leading-zero truncations, and
-  DTMF/vanity/non-decimal text.
+  Unicode `.decimal` digits, fullwidth `+`/parens/brackets, post-`+` spacing and
+  `+(CC)` / `(+CC)` / `+[CC]` / `[+CC]` parens/brackets, and 1–7 digit extensions (`ext.`,
+  `extn.`, `x`, `#`, `, ext.`, `;ext=`, `(ext. ...)`, `[ext. ...]`), rejecting
+  `+0...` / `(+0)...` / `[+0]...`, non-CC `+(areaCode)` / `(+areaCode)` / `+[areaCode]` /
+  `[+areaCode]` or cross-mismatched prefixes, unsplit `~` ranges, domestic-only `"NA"`
+  international formats, multi-leading-zero truncations, and DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
   (`§5`), `duplicateGroups` (`§10`), `cardPolishItems` (`§11`), and `incompleteCardItems` (`§12`)
@@ -83,25 +84,29 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 - `Invalid` maps unparseable numbers via `InvalidNumberAnalyzer` → `InvalidNumberItem`
   (`SmartInvalidContactRowView`: amber monogram, diff preview, diagnosis, 1-tap repair + **Edit** +
-  **Keep As-Is**; phone repairs require high-confidence or strict `+CC`-typed `PhoneNumberKit`
-  parses and collapse same-card `+` duplicates matching only repaired entries):
+  **Keep As-Is**; phone repairs require stack-balanced ASCII/fullwidth `()` / `[]` grouping
+  delimiters plus high-confidence or strict `+CC`-typed `PhoneNumberKit` parses and collapse
+  same-card `+` duplicates matching only repaired entries):
   - **Multi-number** (`/`, `,`, `;` non-ext, `\n`, `|`, `or`, `&`; 2–5 numbers, skipping `,,` / `;;`
     DTMF pauses): **Split into N** updates primary `CNLabeledValue` + inserts formatted siblings.
   - **Label annotations** (unparenthesized leading/trailing single- or multi-word phone labels such
     as `Fax`, `Work`, `Home`, `Mobile`, `Apple Watch`, `Company Main`, `Tel:` on complete valid
     numbers): **Use `<International>`** strips the label without translating label letters into
     keypad digits.
-  - **Vanity** (`>= 2` leading digits + ITU E.161 letters; rejects plain words, phone label
-    annotations, parenthetical letter notes, time-range notes): **Use `<International>`**.
-  - **Misplaced email** (strips `mailto:`, rejects `sip:`): **Move to Email** → `emailAddresses`.
+  - **Vanity** (`>= 2` leading digits + ITU E.161 letters, including parenthesized or
+    square-bracketed numeric country/area prefixes; rejects plain words, phone label annotations,
+    parenthetical or square-bracketed letter notes, unbalanced/cross-mismatched brackets, and
+    time-range notes): **Use `<International>`**.
+  - **Misplaced email** (strips `mailto:`, rejects `sip:` and ASCII/fullwidth bracket delimiters):
+    **Move to Email** → `emailAddresses`.
   - **Short / service codes** (non-`+` `*`/`#` with 1–8 digits, or 3–6 digits): **Keep Code**
     (`§13`).
   - **Other typos**: `Empty phone number`, `Invalid +0 country prefix`, `Too short`, `Too long`,
     `Contains non-phone text`, `Unrecognized number format` + **Edit** (`AGENTS.md §3`).
 - **Rationale:** Repairs common invalid patterns in one reversible tap without
   `CNContactViewController` round-trips.
-- **Files:** `InvalidNumberRepairEngine.swift`, `CardHygieneSectionViews.swift`,
-  `ContactDetailView.swift`.
+- **Files:** `InvalidNumberRepairEngine.swift`, `CountryCodeInference.swift`,
+  `CardHygieneSectionViews.swift`, `ContactDetailView.swift`.
 
 ### 6. Modernized About Sheet, Privacy Policy & Other Apps
 

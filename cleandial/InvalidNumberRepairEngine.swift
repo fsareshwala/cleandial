@@ -296,9 +296,10 @@ enum InvalidNumberAnalyzer {
     }
 
     let disallowedDelimiters: Set<Character> = [
-      ":", "/", "\\", ";", ",", "<", ">", "\"", "(", ")", "[", "]",
+      ":", "/", "\\", ";", ",", "<", ">", "\"", "(", ")", "[", "]", "{", "}",
+      "\u{FF08}", "\u{FF09}", "\u{FF3B}", "\u{FF3D}",
     ]
-    if candidate.contains(where: { disallowedDelimiters.contains($0) }) {
+    if candidate.contains(where: { return disallowedDelimiters.contains($0) }) {
       return nil
     }
 
@@ -338,8 +339,9 @@ enum InvalidNumberAnalyzer {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
   ) -> [String]? {
-    // Do not split multi-pause DTMF conference dial strings (such as "+16699006833,,8582345678").
-    if raw.contains(",,") || raw.contains(";;") {
+    // Do not split multi-pause DTMF conference dial strings (such as "+16699006833,,8582345678")
+    // or strings with unbalanced/mismatched grouping parentheses or brackets.
+    if raw.contains(",,") || raw.contains(";;") || !hasBalancedGroupingDelimiters(in: raw) {
       return nil
     }
 
@@ -491,7 +493,10 @@ enum InvalidNumberAnalyzer {
     phoneNumberUtility: PhoneNumberUtility
   ) -> String? {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
-    guard !sanitized.isEmpty && !sanitized.contains("@") && hasBalancedParentheses(in: sanitized)
+    guard
+      !sanitized.isEmpty
+        && !sanitized.contains("@")
+        && hasBalancedGroupingDelimiters(in: sanitized)
     else {
       return nil
     }
@@ -797,21 +802,52 @@ enum InvalidNumberAnalyzer {
     return trimmedEnd
   }
 
-  private static func hasBalancedParentheses(in text: String) -> Bool {
-    var depth = 0
+  private enum GroupingDelimiterKind: Equatable {
+    case round
+    case square
+  }
+
+  private static func openingGroupingDelimiterKind(
+    for scalar: UnicodeScalar
+  ) -> GroupingDelimiterKind? {
+    if scalar == "(" || scalar == "\u{FF08}" {
+      return .round
+    }
+
+    if scalar == "[" || scalar == "\u{FF3B}" {
+      return .square
+    }
+
+    return nil
+  }
+
+  private static func closingGroupingDelimiterKind(
+    for scalar: UnicodeScalar
+  ) -> GroupingDelimiterKind? {
+    if scalar == ")" || scalar == "\u{FF09}" {
+      return .round
+    }
+
+    if scalar == "]" || scalar == "\u{FF3D}" {
+      return .square
+    }
+
+    return nil
+  }
+
+  private static func hasBalancedGroupingDelimiters(in text: String) -> Bool {
+    var stack: [GroupingDelimiterKind] = []
     for scalar in text.unicodeScalars {
-      if scalar == "(" || scalar == "\u{FF08}" || scalar == "[" {
-        depth += 1
-      } else if scalar == ")" || scalar == "\u{FF09}" || scalar == "]" {
-        if depth == 0 {
+      if let openKind = openingGroupingDelimiterKind(for: scalar) {
+        stack.append(openKind)
+      } else if let closeKind = closingGroupingDelimiterKind(for: scalar) {
+        guard let lastKind = stack.popLast(), lastKind == closeKind else {
           return false
         }
-
-        depth -= 1
       }
     }
 
-    if depth == 0 {
+    if stack.isEmpty {
       return true
     } else {
       return false
@@ -856,23 +892,31 @@ enum InvalidNumberAnalyzer {
     phoneNumberUtility: PhoneNumberUtility
   ) -> String? {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
-    guard !sanitized.isEmpty && !sanitized.contains("@") else {
+    guard
+      !sanitized.isEmpty
+        && !sanitized.contains("@")
+        && hasBalancedGroupingDelimiters(in: sanitized)
+    else {
       return nil
     }
 
     let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
     let body = split.body
+    guard hasBalancedGroupingDelimiters(in: body) else {
+      return nil
+    }
 
     var hasKeypadLetter = false
     var leadingPrefixDigitCount = 0
-    var parenDepth = 0
+    var delimiterStack: [GroupingDelimiterKind] = []
+    var groupHasDigitStack: [Bool] = []
     var translatedBody = ""
     var currentWord = ""
     var currentWordRun: [String] = []
     var alphabeticWordRuns: [[String]] = []
 
     for scalar in body.unicodeScalars {
-      if scalar == "(" || scalar == "\u{FF08}" {
+      if let openKind = openingGroupingDelimiterKind(for: scalar) {
         if !currentWord.isEmpty {
           currentWordRun.append(currentWord)
           currentWord = ""
@@ -883,12 +927,13 @@ enum InvalidNumberAnalyzer {
           currentWordRun = []
         }
 
-        parenDepth += 1
+        delimiterStack.append(openKind)
+        groupHasDigitStack.append(false)
         translatedBody.unicodeScalars.append(scalar)
         continue
       }
 
-      if scalar == ")" || scalar == "\u{FF09}" {
+      if let closeKind = closingGroupingDelimiterKind(for: scalar) {
         if !currentWord.isEmpty {
           currentWordRun.append(currentWord)
           currentWord = ""
@@ -899,16 +944,20 @@ enum InvalidNumberAnalyzer {
           currentWordRun = []
         }
 
-        if parenDepth == 0 {
+        guard
+          let lastKind = delimiterStack.popLast(),
+          lastKind == closeKind,
+          let groupHasDigit = groupHasDigitStack.popLast(),
+          groupHasDigit
+        else {
           return nil
         }
 
-        parenDepth -= 1
         translatedBody.unicodeScalars.append(scalar)
         continue
       }
 
-      if parenDepth > 0 && scalar.properties.isAlphabetic {
+      if !delimiterStack.isEmpty && scalar.properties.isAlphabetic {
         return nil
       }
 
@@ -926,6 +975,12 @@ enum InvalidNumberAnalyzer {
           if !currentWordRun.isEmpty {
             alphabeticWordRuns.append(currentWordRun)
             currentWordRun = []
+          }
+
+          if !groupHasDigitStack.isEmpty {
+            for index in groupHasDigitStack.indices {
+              groupHasDigitStack[index] = true
+            }
           }
 
           if !hasKeypadLetter {
@@ -953,10 +1008,10 @@ enum InvalidNumberAnalyzer {
       return nil
     }
 
-    // Require balanced parentheses and at least 2 leading numeric prefix digits before the first
-    // vanity letter (such as 800, 1-800, 0800, +1 888) so notes like "Call 9am-5pm", "Office", or
-    // "415-2345 (Fax)" are never converted.
-    guard parenDepth == 0 && hasKeypadLetter && leadingPrefixDigitCount >= 2 else {
+    // Require balanced parentheses/brackets and at least 2 leading numeric prefix digits before
+    // the first vanity letter (such as 800, 1-800, 0800, +1 888) so notes like "Call 9am-5pm",
+    // "Office", "415-2345 (Fax)", or "+49 30 12345 [Mom]" are never converted.
+    guard delimiterStack.isEmpty && hasKeypadLetter && leadingPrefixDigitCount >= 2 else {
       return nil
     }
 
@@ -1005,6 +1060,12 @@ enum InvalidNumberAnalyzer {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
   ) -> String? {
+    let sanitizedCandidate = CountryCodeResolver.sanitizeRawPhoneString(rawCandidate)
+    guard !sanitizedCandidate.isEmpty && hasBalancedGroupingDelimiters(in: sanitizedCandidate)
+    else {
+      return nil
+    }
+
     let labeled = CNLabeledValue(
       label: label,
       value: CNPhoneNumber(stringValue: rawCandidate)
@@ -1020,9 +1081,8 @@ enum InvalidNumberAnalyzer {
         return nil
       }
 
-      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(rawCandidate)
       let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
-      let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(sanitized)
+      let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(sanitizedCandidate)
       guard
         let strictParsed = try? phoneNumberUtility.parse(
           normalizedInput,
@@ -1031,7 +1091,7 @@ enum InvalidNumberAnalyzer {
         ),
         CountryCodeResolver.isValidExplicitPlusParse(
           strictParsed,
-          forSanitized: sanitized,
+          forSanitized: sanitizedCandidate,
           phoneNumberUtility: phoneNumberUtility
         )
       else {
