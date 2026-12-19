@@ -1451,4 +1451,44 @@ struct CleanupEnhancementsTests {
     let groupsToRemove = ContactStoreService.donatedGroupIdentifiersToRemove(for: mergeSnapshot)
     #expect(groupsToRemove == ["group-work", "group-soccer"])
   }
+
+  @Test func duplicateDetectorDoesNotMatchPlaceholdersZeroStringsOrShortCodesAsSharedPhones() {
+    for placeholder in ["-", "N/A", "None", "000-000-0000", "*86", "611"] {
+      let alice = makeTestCNContact(
+        givenName: "Alice",
+        familyName: "Chen",
+        phones: [(label: CNLabelWork, value: placeholder)],
+        emails: [(label: CNLabelWork, value: "alice@company-a.com")]
+      )
+      let unnamedImport = makeTestCNContact(
+        phones: [(label: CNLabelWork, value: placeholder)],
+        emails: [(label: CNLabelWork, value: "other@company-b.org")]
+      )
+      let groups = DuplicateDetector.detectGroups(
+        from: [alice, unnamedImport],
+        defaultRegionCode: "US"
+      )
+      #expect(groups.isEmpty)
+    }
+
+    // Two same-name cards that share a real email and also carry identical SIP/short-code entries
+    // still deduplicate the verbatim phone entry cleanly onto the merged survivor.
+    let card1 = makeTestCNContact(
+      givenName: "Elena",
+      familyName: "Rostova",
+      phones: [(label: CNLabelWork, value: "sip:elena@rostova.org")],
+      emails: [(label: CNLabelWork, value: "elena@rostova.org")]
+    )
+    let card2 = makeTestCNContact(
+      givenName: "Elena",
+      familyName: "Rostova",
+      phones: [(label: CNLabelWork, value: "SIP:ELENA@ROSTOVA.ORG")],
+      emails: [(label: CNLabelWork, value: "elena@rostova.org")]
+    )
+    let merged = try! #require(
+      DuplicateDetector.detectGroups(from: [card1, card2], defaultRegionCode: "US").first
+    )
+    #expect(merged.confidence == .high)
+    #expect(merged.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
+  }
 }

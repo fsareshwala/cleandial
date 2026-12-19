@@ -579,7 +579,13 @@ enum DuplicateDetector {
     }
 
     let asciiDigits = extractDigitsOnly(from: splitExt.body)
-    if asciiDigits.count >= 7 && !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized) {
+    let hasNonZeroDigit = asciiDigits.contains { digit in
+      return digit != "0"
+    }
+    if asciiDigits.count >= 7
+      && hasNonZeroDigit
+      && !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized)
+    {
       let hasPlus = sanitized.hasPrefix("+")
       let rawBucket: String
       if hasPlus {
@@ -609,17 +615,7 @@ enum DuplicateDetector {
       return (record, buckets)
     }
 
-    let verbatimKey = "verbatim:\(sanitized.lowercased())"
-    buckets.insert(verbatimKey)
-    let record = NormalizedPhoneRecord(
-      dedupKey: verbatimKey,
-      e164Base: nil,
-      candidateE164s: [],
-      nationalDigits: nil,
-      extensionDigits: explicitExt,
-      hasExplicitPlus: sanitized.hasPrefix("+")
-    )
-    return (record, buckets)
+    return (nil, [])
   }
 
   private static func comparePhoneLists(

@@ -162,8 +162,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 ### 10. Duplicate Contact Detection, Interactive Merge Customization & Non-Destructive Merging
 
 - `Duplicates` clusters unique `CNContact.identifier`s (including 0-phone cards; honors
-  `CNContactFetchRequest.unifyResults = true`, never matches distinct `+CC`s by national digits, and
-  blocks `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
+  `CNContactFetchRequest.unifyResults = true`, ignores non-phone placeholders/all-zero strings/short
+  codes during phone matching, never matches distinct `+CC`s by national digits, and blocks
+  `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email
   with compatible names and no prefix, nickname, middle-name, `Jr.`/`Sr.`, or birthday conflict) vs.
   **Needs Review** (unchecked; name-only, ambiguous bare digits, main vs. extension, org+person, or
