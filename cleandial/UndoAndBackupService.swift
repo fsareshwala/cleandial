@@ -21,6 +21,7 @@ struct ModifiedContactUndoSnapshot: @unchecked Sendable {
 /// session undo can recreate absorbed or removed cards without persisting PII to disk.
 struct DeletedContactUndoSnapshot: @unchecked Sendable {
   let contact: CNContact
+  var activeContactIdentifier: String
   let imageData: Data?
   let containerIdentifier: String?
   let groupIdentifiers: [String]
@@ -28,12 +29,14 @@ struct DeletedContactUndoSnapshot: @unchecked Sendable {
 
   init(
     contact: CNContact,
+    activeContactIdentifier: String? = nil,
     imageData: Data?,
     containerIdentifier: String?,
     groupIdentifiers: [String],
     sourceTargetIdentifier: String? = nil
   ) {
     self.contact = contact
+    self.activeContactIdentifier = activeContactIdentifier ?? contact.identifier
     self.imageData = imageData
     self.containerIdentifier = containerIdentifier
     self.groupIdentifiers = groupIdentifiers
@@ -103,13 +106,18 @@ enum ContactUndoOperation: @unchecked Sendable {
 
     case .recreateDeletedContacts(let snapshots):
       let updated = snapshots.map { item -> DeletedContactUndoSnapshot in
-        if let replacementID = mapping[item.sourceTargetIdentifier] {
-          var copy = item
-          copy.sourceTargetIdentifier = replacementID
-          return copy
+        var copy = item
+        if let replacementActiveID =
+          mapping[copy.activeContactIdentifier] ?? mapping[copy.contact.identifier]
+        {
+          copy.activeContactIdentifier = replacementActiveID
         }
 
-        return item
+        if let replacementSourceID = mapping[copy.sourceTargetIdentifier] {
+          copy.sourceTargetIdentifier = replacementSourceID
+        }
+
+        return copy
       }
       return .recreateDeletedContacts(updated)
 
@@ -120,18 +128,81 @@ enum ContactUndoOperation: @unchecked Sendable {
           copy.survivorTargetIdentifier = replacementID
         }
 
-        copy.absorbedSnapshots = copy.absorbedSnapshots.map { absorbed -> DeletedContactUndoSnapshot in
-          if let replacementID = mapping[absorbed.sourceTargetIdentifier] {
-            var updatedAbsorbed = absorbed
-            updatedAbsorbed.sourceTargetIdentifier = replacementID
-            return updatedAbsorbed
+        copy.absorbedSnapshots = copy.absorbedSnapshots.map {
+          absorbed -> DeletedContactUndoSnapshot in
+          var updatedAbsorbed = absorbed
+          if let replacementActiveID =
+            mapping[updatedAbsorbed.activeContactIdentifier]
+            ?? mapping[updatedAbsorbed.contact.identifier]
+          {
+            updatedAbsorbed.activeContactIdentifier = replacementActiveID
           }
 
-          return absorbed
+          if let replacementSourceID = mapping[updatedAbsorbed.sourceTargetIdentifier] {
+            updatedAbsorbed.sourceTargetIdentifier = replacementSourceID
+          }
+
+          return updatedAbsorbed
         }
         return copy
       }
       return .revertDuplicateMerges(updated)
+    }
+  }
+
+  func pruningCompletedIdentifiers(_ completedIdentifiers: Set<String>) -> ContactUndoOperation? {
+    guard !completedIdentifiers.isEmpty else {
+      return self
+    }
+
+    switch self {
+    case .restoreModifiedContacts(let items):
+      let remaining = items.filter { item in
+        if completedIdentifiers.contains(item.targetIdentifier)
+          || completedIdentifiers.contains(item.snapshot.identifier)
+        {
+          return false
+        } else {
+          return true
+        }
+      }
+      if remaining.isEmpty {
+        return nil
+      }
+
+      return .restoreModifiedContacts(remaining)
+
+    case .recreateDeletedContacts(let snapshots):
+      let remaining = snapshots.filter { item in
+        if completedIdentifiers.contains(item.activeContactIdentifier)
+          || completedIdentifiers.contains(item.contact.identifier)
+        {
+          return false
+        } else {
+          return true
+        }
+      }
+      if remaining.isEmpty {
+        return nil
+      }
+
+      return .recreateDeletedContacts(remaining)
+
+    case .revertDuplicateMerges(let merges):
+      let remaining = merges.filter { merge in
+        if completedIdentifiers.contains(merge.survivorTargetIdentifier)
+          || completedIdentifiers.contains(merge.originalSurvivor.identifier)
+        {
+          return false
+        } else {
+          return true
+        }
+      }
+      if remaining.isEmpty {
+        return nil
+      }
+
+      return .revertDuplicateMerges(remaining)
     }
   }
 }
@@ -165,6 +236,21 @@ struct CleanupUndoEntry: Identifiable, @unchecked Sendable {
       detail: detail,
       timestamp: timestamp,
       operation: operation.remappingIdentifiers(mapping)
+    )
+  }
+
+  func pruningCompletedIdentifiers(_ completedIdentifiers: Set<String>) -> CleanupUndoEntry? {
+    guard let remainingOperation = operation.pruningCompletedIdentifiers(completedIdentifiers)
+    else {
+      return nil
+    }
+
+    return CleanupUndoEntry(
+      id: id,
+      title: title,
+      detail: detail,
+      timestamp: timestamp,
+      operation: remainingOperation
     )
   }
 }

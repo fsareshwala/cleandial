@@ -918,26 +918,43 @@ final class ContactListViewModel {
     }
 
     let result = await contactStore.applyUndoOperation(latest.operation)
-    let shouldPopEntry: Bool
-    if result.succeededCount > 0 {
-      shouldPopEntry = true
-    } else if result.failedCount == 0 && result.missingTargetCount > 0 {
-      shouldPopEntry = true
-    } else {
-      shouldPopEntry = false
+    if !result.recreatedIdentifierMap.isEmpty {
+      for index in undoStack.indices {
+        undoStack[index] = undoStack[index].remappingIdentifiers(
+          result.recreatedIdentifierMap
+        )
+      }
     }
 
-    if shouldPopEntry {
-      undoStack.removeFirst()
-      if !result.recreatedIdentifierMap.isEmpty {
-        for index in undoStack.indices {
-          undoStack[index] = undoStack[index].remappingIdentifiers(
-            result.recreatedIdentifierMap
-          )
+    if result.failedCount == 0 {
+      let shouldPopEntry: Bool
+      if result.succeededCount > 0 {
+        shouldPopEntry = true
+      } else if result.missingTargetCount > 0 {
+        shouldPopEntry = true
+      } else {
+        shouldPopEntry = false
+      }
+
+      if shouldPopEntry {
+        undoStack.removeFirst()
+        latestUndoBannerTitle = nil
+        if result.succeededCount > 0 {
+          analytics.log(.undoCleanup)
+        }
+      }
+    } else {
+      if !result.succeededIdentifiers.isEmpty {
+        if let remainingEntry = undoStack[0].pruningCompletedIdentifiers(
+          result.succeededIdentifiers
+        ) {
+          undoStack[0] = remainingEntry
+        } else {
+          undoStack.removeFirst()
+          latestUndoBannerTitle = nil
         }
       }
 
-      latestUndoBannerTitle = nil
       if result.succeededCount > 0 {
         analytics.log(.undoCleanup)
       }

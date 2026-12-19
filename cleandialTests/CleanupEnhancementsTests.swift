@@ -91,6 +91,8 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var simulatedDeleteResult: SaveOperationResult?
   var simulatedMergeResult: SaveOperationResult?
   var simulatedUndoResult: SaveOperationResult?
+  var customUndoHandler: ((ContactUndoOperation) -> SaveOperationResult)?
+  var customDeletedSnapshotsByID: [String: (containerID: String?, groupIDs: [String])] = [:]
   private(set) var savedModifiedBatches: [[CNMutableContact]] = []
   private(set) var deletedBatches: [[CNContact]] = []
   private(set) var savedFormattedBatches: [[Contact]] = []
@@ -212,9 +214,34 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
     }
   }
 
+  func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+    return lock.withLock {
+      return contacts.map { contact in
+        let custom = customDeletedSnapshotsByID[contact.identifier]
+        let imageData: Data?
+        if contact.isKeyAvailable(CNContactImageDataKey) {
+          imageData = contact.imageData
+        } else {
+          imageData = nil
+        }
+
+        return DeletedContactUndoSnapshot(
+          contact: contact,
+          imageData: imageData,
+          containerIdentifier: custom?.containerID,
+          groupIdentifiers: custom?.groupIDs ?? []
+        )
+      }
+    }
+  }
+
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
     return lock.withLock {
       undoOperations.append(operation)
+      if let customUndoHandler {
+        return customUndoHandler(operation)
+      }
+
       if let simulatedUndoResult {
         return simulatedUndoResult
       }
@@ -2432,5 +2459,287 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.contactsNeedingFormatting.count == 4)
     #expect(viewModel.countryCodeItems.isEmpty)
     #expect(viewModel.invalidContacts.isEmpty)
+  }
+
+  @MainActor
+  @Test func retryingPartiallyFailedMergeUndoIsIdempotentWithoutDuplicatingAbsorbedContacts()
+    async throws
+  {
+    enum TestUndoError: Error {
+      case containerRejected
+      case survivorUpdateFailed
+    }
+
+    final class InMemoryUndoTestBackend: UndoStoreBackend {
+      var storedContactsByID: [String: CNContact] = [:]
+      var validContainers: Set<String> = ["icloud", "readonly-exchange"]
+      var rejectedAddContainers: Set<String> = []
+      var failingDefaultContainerGivenNames: Set<String> = []
+      var failingSurvivorIDs: Set<String> = []
+      var atomicAlwaysThrows = false
+      var mintedCounter = 0
+      var addedContactHistory: [(mintedID: String, department: String, containerID: String?)] = []
+      var removedDonatedGroupsBySurvivor: [String: [String]] = [:]
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedContactsByID[identifier]
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return validContainers
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        if let containerIdentifier, rejectedAddContainers.contains(containerIdentifier) {
+          throw TestUndoError.containerRejected
+        }
+
+        if containerIdentifier == nil
+          && failingDefaultContainerGivenNames.contains(mutable.departmentName)
+        {
+          throw TestUndoError.containerRejected
+        }
+
+        mintedCounter += 1
+        let newID = "minted-\(mintedCounter)-\(mutable.departmentName)"
+        storedContactsByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        addedContactHistory.append(
+          (mintedID: newID, department: mutable.departmentName, containerID: containerIdentifier)
+        )
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        if failingSurvivorIDs.contains(mutable.identifier) {
+          throw TestUndoError.survivorUpdateFailed
+        }
+
+        storedContactsByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        if atomicAlwaysThrows || failingSurvivorIDs.contains(survivorMutable.identifier) {
+          throw TestUndoError.survivorUpdateFailed
+        }
+
+        for addition in additions {
+          if let cid = addition.containerIdentifier, rejectedAddContainers.contains(cid) {
+            throw TestUndoError.containerRejected
+          }
+        }
+
+        var mintedIDs: [String] = []
+        for addition in additions {
+          mintedCounter += 1
+          let newID = "minted-\(mintedCounter)-\(addition.mutable.departmentName)"
+          storedContactsByID[newID] =
+            (addition.mutable.copy() as? CNContact) ?? addition.mutable
+          addedContactHistory.append(
+            (
+              mintedID: newID,
+              department: addition.mutable.departmentName,
+              containerID: addition.containerIdentifier
+            )
+          )
+          mintedIDs.append(newID)
+        }
+
+        storedContactsByID[survivorMutable.identifier] =
+          (survivorMutable.copy() as? CNContact) ?? survivorMutable
+        return mintedIDs
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {
+        removedDonatedGroupsBySurvivor[survivorIdentifier] = groupIdentifiers
+      }
+    }
+
+    func makeCardWithDepartment(
+      given: String,
+      family: String,
+      phone: String,
+      emails: [String],
+      org: String = "",
+      jobTitle: String = "",
+      department: String
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.givenName = given
+      mutable.familyName = family
+      mutable.organizationName = org
+      mutable.jobTitle = jobTitle
+      mutable.departmentName = department
+      mutable.phoneNumbers = [
+        CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: phone))
+      ]
+      mutable.emailAddresses = emails.map { addr in
+        CNLabeledValue(label: CNLabelWork, value: addr as NSString)
+      }
+      return mutable.copy() as! CNContact
+    }
+
+    // Group 1: Survivor S1 + absorbed A1; Group 2: Survivor S2 + absorbed B1 & B2.
+    let s1Orig = makeCardWithDepartment(
+      given: "Alice",
+      family: "One",
+      phone: "+1 415-555-0101",
+      emails: ["alice@primary.com"],
+      org: "Acme",
+      jobTitle: "Lead",
+      department: "PrimaryS1"
+    )
+    let a1Orig = makeCardWithDepartment(
+      given: "Alice",
+      family: "One",
+      phone: "+1 415-555-0101",
+      emails: ["alice1@work.com"],
+      department: "AbsorbedA1"
+    )
+    let s2Orig = makeCardWithDepartment(
+      given: "Bob",
+      family: "Two",
+      phone: "+1 415-555-0102",
+      emails: ["bob@primary.com"],
+      org: "Acme",
+      jobTitle: "Lead",
+      department: "PrimaryS2"
+    )
+    let b1Orig = makeCardWithDepartment(
+      given: "Bob",
+      family: "Two",
+      phone: "+1 415-555-0102",
+      emails: ["bob1@work.com"],
+      department: "AbsorbedB1"
+    )
+    let b2Orig = makeCardWithDepartment(
+      given: "Bob",
+      family: "Two",
+      phone: "+1 415-555-0102",
+      emails: ["bob2@home.com"],
+      department: "AbsorbedB2"
+    )
+
+    let backend = InMemoryUndoTestBackend()
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    store.customUndoHandler = { operation in
+      return ContactStoreService.executeUndoOperation(operation, in: backend)
+    }
+
+    store.customDeletedSnapshotsByID = [
+      b1Orig.identifier: (containerID: "readonly-exchange", groupIDs: ["donated-group-b1"]),
+      b2Orig.identifier: (containerID: "readonly-exchange", groupIDs: ["donated-group-b2"]),
+    ]
+
+    store.allRecords =
+      [s1Orig, a1Orig, s2Orig, b1Orig, b2Orig]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(viewModel.duplicateGroups.count == 2)
+
+    // Merge both duplicate groups in one batch.
+    await viewModel.mergeSelectedDuplicates()
+    #expect(viewModel.undoStack.count == 1)
+
+    // Populate backend with post-merge live survivors S1 and S2 (absorbed cards were deleted).
+    for op in store.mergedBatches.last ?? [] {
+      backend.storedContactsByID[op.survivorIdentifier] =
+        (op.survivorMutableContact.copy() as? CNContact) ?? op.survivorMutableContact
+    }
+
+    // Attempt #1: Group 1 succeeds atomically; Group 2's container "readonly-exchange" rejects
+    // atomic add, B1 succeeds via default-container fallback (minting a brand-new ID), while S2's
+    // survivor update fails!
+    backend.rejectedAddContainers = ["readonly-exchange"]
+    backend.failingSurvivorIDs = [s2Orig.identifier]
+
+    await viewModel.undoLastAction()
+
+    // Group 1 was pruned from undoStack[0], leaving ONLY Group 2 with B1's newly minted active ID!
+    #expect(viewModel.operationErrorMessage != nil)
+    let retainedEntry = try #require(viewModel.undoStack.first)
+    if case .revertDuplicateMerges(let remainingMerges) = retainedEntry.operation {
+      #expect(remainingMerges.count == 1)
+      #expect(remainingMerges[0].survivorTargetIdentifier == s2Orig.identifier)
+      let remappedB1 = try #require(
+        remainingMerges[0].absorbedSnapshots.first(where: {
+          return $0.contact.identifier == b1Orig.identifier
+        })
+      )
+      #expect(remappedB1.activeContactIdentifier != b1Orig.identifier)
+      #expect(remappedB1.activeContactIdentifier.hasSuffix("-AbsorbedB1"))
+      let remappedB2 = try #require(
+        remainingMerges[0].absorbedSnapshots.first(where: {
+          return $0.contact.identifier == b2Orig.identifier
+        })
+      )
+      #expect(remappedB2.activeContactIdentifier != b2Orig.identifier)
+      #expect(remappedB2.activeContactIdentifier.hasSuffix("-AbsorbedB2"))
+    } else {
+      Issue.record("Expected retained revertDuplicateMerges entry for failed Group 2")
+    }
+
+    // Attempt #2: S2 becomes writable and user retries Undo. Group 1 is NEVER re-run, B1 and B2
+    // are NEVER duplicated, S2 is reverted, donated groups from B1 & B2 are stripped, and
+    // undoStack[0] pops cleanly!
+    backend.failingSurvivorIDs = []
+    viewModel.operationErrorMessage = nil
+
+    await viewModel.undoLastAction()
+
+    #expect(viewModel.operationErrorMessage == nil)
+    #expect(viewModel.undoStack.isEmpty)
+    #expect(backend.addedContactHistory.count == 3)
+    #expect(
+      Set(backend.addedContactHistory.map(\.department)) == [
+        "AbsorbedA1",
+        "AbsorbedB1",
+        "AbsorbedB2",
+      ]
+    )
+    #expect(
+      Set(backend.removedDonatedGroupsBySurvivor[s2Orig.identifier] ?? []) == [
+        "donated-group-b1",
+        "donated-group-b2",
+      ]
+    )
+    #expect(
+      backend.storedContactsByID[s2Orig.identifier]?.emailAddresses.map { String($0.value) } == [
+        "bob@primary.com"
+      ]
+    )
   }
 }

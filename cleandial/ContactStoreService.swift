@@ -772,36 +772,45 @@ struct ContactStoreService: ContactStoreProviding {
   @discardableResult
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
     return await Task.detached {
-      let store = CNContactStore()
-      switch operation {
-      case .restoreModifiedContacts(let snapshots):
-        return Self.restoreContacts(snapshots, in: store)
-      case .recreateDeletedContacts(let deletedSnapshots):
-        return Self.recreateContacts(deletedSnapshots, in: store)
-      case .revertDuplicateMerges(let merges):
-        return Self.revertMerges(merges, in: store)
-      }
+      let backend = CNContactStoreUndoBackend(store: CNContactStore())
+      return Self.executeUndoOperation(operation, in: backend)
     }.value
   }
 
-  private static func restoreContacts(
+  static func executeUndoOperation(
+    _ operation: ContactUndoOperation,
+    in backend: any UndoStoreBackend
+  ) -> SaveOperationResult {
+    switch operation {
+    case .restoreModifiedContacts(let snapshots):
+      return restoreContacts(snapshots, in: backend)
+    case .recreateDeletedContacts(let deletedSnapshots):
+      return recreateContacts(deletedSnapshots, in: backend)
+    case .revertDuplicateMerges(let merges):
+      return revertMerges(merges, in: backend)
+    }
+  }
+
+  static func restoreContacts(
     _ snapshots: [ModifiedContactUndoSnapshot],
-    in store: CNContactStore
+    in backend: any UndoStoreBackend
   ) -> SaveOperationResult {
     let keys = bulkEnumerationKeys()
     var succeeded = 0
     var failed = 0
     var missingTargets = 0
+    var completedIdentifiers: Set<String> = []
 
     for item in snapshots {
       guard
-        let liveContact = fetchStoredContact(
+        let liveContact = backend.fetchStoredContact(
           withIdentifier: item.targetIdentifier,
-          keysToFetch: keys,
-          in: store
+          keysToFetch: keys
         )
       else {
         missingTargets += 1
+        completedIdentifiers.insert(item.targetIdentifier)
+        completedIdentifiers.insert(item.snapshot.identifier)
         continue
       }
 
@@ -814,12 +823,12 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       copyBulkMergedFields(from: snapshotMutable, to: liveMutable)
-      let saveRequest = CNSaveRequest()
-      saveRequest.update(liveMutable)
 
       do {
-        try store.execute(saveRequest)
+        try backend.updateContact(liveMutable)
         succeeded += 1
+        completedIdentifiers.insert(item.targetIdentifier)
+        completedIdentifiers.insert(item.snapshot.identifier)
       } catch {
         failed += 1
       }
@@ -828,33 +837,68 @@ struct ContactStoreService: ContactStoreProviding {
     return SaveOperationResult(
       succeededCount: succeeded,
       failedCount: failed,
-      missingTargetCount: missingTargets
+      missingTargetCount: missingTargets,
+      succeededIdentifiers: completedIdentifiers
     )
   }
 
-  private static func recreateContacts(
-    _ snapshots: [DeletedContactUndoSnapshot],
-    in store: CNContactStore
-  ) -> SaveOperationResult {
-    let allGroups = (try? store.groups(matching: nil)) ?? []
-    var groupsByID: [String: CNGroup] = [:]
-    for group in allGroups {
-      groupsByID[group.identifier] = group
+  private static func contactAlreadyExists(
+    for item: DeletedContactUndoSnapshot,
+    keysToFetch: [any CNKeyDescriptor],
+    in backend: any UndoStoreBackend
+  ) -> Bool {
+    if backend.fetchStoredContact(
+      withIdentifier: item.activeContactIdentifier,
+      keysToFetch: keysToFetch
+    ) != nil {
+      return true
     }
 
+    if item.activeContactIdentifier != item.contact.identifier,
+      backend.fetchStoredContact(
+        withIdentifier: item.contact.identifier,
+        keysToFetch: keysToFetch
+      ) != nil
+    {
+      return true
+    }
+
+    return false
+  }
+
+  private static func recordRecreatedIdentifier(
+    _ newIdentifier: String,
+    for item: DeletedContactUndoSnapshot,
+    recreatedIdentifierMap: inout [String: String],
+    firstNewIDBySourceTarget: inout [String: String]
+  ) {
+    guard !newIdentifier.isEmpty else {
+      return
+    }
+
+    recreatedIdentifierMap[item.contact.identifier] = newIdentifier
+    recreatedIdentifierMap[item.activeContactIdentifier] = newIdentifier
+    if firstNewIDBySourceTarget[item.sourceTargetIdentifier] == nil {
+      firstNewIDBySourceTarget[item.sourceTargetIdentifier] = newIdentifier
+    }
+  }
+
+  static func recreateContacts(
+    _ snapshots: [DeletedContactUndoSnapshot],
+    in backend: any UndoStoreBackend
+  ) -> SaveOperationResult {
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
     var succeeded = 0
     var failed = 0
+    var completedIdentifiers: Set<String> = []
     var recreatedIdentifierMap: [String: String] = [:]
     var firstNewIDBySourceTarget: [String: String] = [:]
 
     for item in snapshots {
-      // Never mint a duplicate copy if the original record was never actually deleted.
-      if fetchStoredContact(
-        withIdentifier: item.contact.identifier,
-        keysToFetch: idOnlyKeys,
-        in: store
-      ) != nil {
+      // Never mint a duplicate copy if the original or previously recreated record already exists.
+      if contactAlreadyExists(for: item, keysToFetch: idOnlyKeys, in: backend) {
+        completedIdentifiers.insert(item.activeContactIdentifier)
+        completedIdentifiers.insert(item.contact.identifier)
         continue
       }
 
@@ -862,65 +906,97 @@ struct ContactStoreService: ContactStoreProviding {
         from: item.contact,
         explicitImageData: item.imageData
       )
-      let saveRequest = CNSaveRequest()
-      saveRequest.add(fresh, toContainerWithIdentifier: item.containerIdentifier)
 
       do {
-        try store.execute(saveRequest)
+        let newIdentifier = try backend.addContact(
+          fresh,
+          toContainerWithIdentifier: item.containerIdentifier
+        )
         succeeded += 1
+        recordRecreatedIdentifier(
+          newIdentifier,
+          for: item,
+          recreatedIdentifierMap: &recreatedIdentifierMap,
+          firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+        )
+        if !newIdentifier.isEmpty {
+          completedIdentifiers.insert(newIdentifier)
+        }
+
+        completedIdentifiers.insert(item.activeContactIdentifier)
+        completedIdentifiers.insert(item.contact.identifier)
+        backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fresh)
       } catch {
-        // Fall back to default container if the original container rejected or moved.
-        let fallbackRequest = CNSaveRequest()
-        fallbackRequest.add(fresh, toContainerWithIdentifier: nil)
+        // Fall back to default container with a fresh mutable instance if the original container rejected or moved.
+        let fallbackFresh = VCardBackupExporter.makeFreshMutableContact(
+          from: item.contact,
+          explicitImageData: item.imageData
+        )
         do {
-          try store.execute(fallbackRequest)
+          let newIdentifier = try backend.addContact(
+            fallbackFresh,
+            toContainerWithIdentifier: nil
+          )
           succeeded += 1
+          recordRecreatedIdentifier(
+            newIdentifier,
+            for: item,
+            recreatedIdentifierMap: &recreatedIdentifierMap,
+            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+          )
+          if !newIdentifier.isEmpty {
+            completedIdentifiers.insert(newIdentifier)
+          }
+
+          completedIdentifiers.insert(item.activeContactIdentifier)
+          completedIdentifiers.insert(item.contact.identifier)
+          backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fallbackFresh)
         } catch {
           failed += 1
           continue
-        }
-      }
-
-      let newIdentifier = fresh.identifier
-      if !newIdentifier.isEmpty {
-        recreatedIdentifierMap[item.contact.identifier] = newIdentifier
-        if firstNewIDBySourceTarget[item.sourceTargetIdentifier] == nil {
-          firstNewIDBySourceTarget[item.sourceTargetIdentifier] = newIdentifier
-        }
-      }
-
-      for groupID in item.groupIdentifiers {
-        if let group = groupsByID[groupID] {
-          let groupRequest = CNSaveRequest()
-          groupRequest.addMember(fresh, to: group)
-          try? store.execute(groupRequest)
         }
       }
     }
 
     for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
     where recreatedIdentifierMap[sourceTargetID] == nil {
-      let predicate = CNContact.predicateForContacts(withIdentifiers: [firstNewID])
-      let unifiedID =
-        (try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first?.identifier)
-        ?? firstNewID
+      let unifiedID = backend.resolveUnifiedIdentifier(forNewIdentifier: firstNewID)
       recreatedIdentifierMap[sourceTargetID] = unifiedID
     }
 
     return SaveOperationResult(
       succeededCount: succeeded,
       failedCount: failed,
+      succeededIdentifiers: completedIdentifiers,
       recreatedIdentifierMap: recreatedIdentifierMap
     )
   }
 
-  private static func revertMerges(
+  private static func applyMergeUndoFields(
+    from originalMutable: CNMutableContact,
+    merge: MergeGroupUndoSnapshot,
+    to targetMutable: CNMutableContact
+  ) {
+    copyBulkMergedFields(from: originalMutable, to: targetMutable)
+    if merge.photoWasDonated && targetMutable.isKeyAvailable(CNContactImageDataKey) {
+      if merge.survivorOriginallyHadPhoto {
+        targetMutable.imageData = merge.originalSurvivorImageData
+      } else {
+        targetMutable.imageData = nil
+      }
+    }
+  }
+
+  static func revertMerges(
     _ merges: [MergeGroupUndoSnapshot],
-    in store: CNContactStore
+    in backend: any UndoStoreBackend
   ) -> SaveOperationResult {
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    let validContainers = backend.validContainerIdentifiers()
     var succeeded = 0
     var failed = 0
     var missingTargets = 0
+    var completedIdentifiers: Set<String> = []
     var combinedRecreatedMap: [String: String] = [:]
 
     for merge in merges {
@@ -930,82 +1006,144 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       guard
-        let liveSurvivor = fetchStoredContact(
+        let liveSurvivor = backend.fetchStoredContact(
           withIdentifier: merge.survivorTargetIdentifier,
-          keysToFetch: fetchKeys,
-          in: store
+          keysToFetch: fetchKeys
         )
       else {
-        let recreatedOnlyOutcome = recreateContacts(merge.absorbedSnapshots, in: store)
+        let recreatedOnlyOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
         for (oldID, newID) in recreatedOnlyOutcome.recreatedIdentifierMap {
           combinedRecreatedMap[oldID] = newID
         }
 
         if recreatedOnlyOutcome.failedCount > 0 {
           failed += 1
-        } else if recreatedOnlyOutcome.succeededCount > 0 {
-          succeeded += 1
         } else {
-          missingTargets += 1
+          completedIdentifiers.insert(merge.survivorTargetIdentifier)
+          completedIdentifiers.insert(merge.originalSurvivor.identifier)
+          if recreatedOnlyOutcome.succeededCount > 0 {
+            succeeded += 1
+          } else {
+            missingTargets += 1
+          }
         }
 
         continue
       }
 
       guard
-        let liveMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
-        let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact
+        let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact,
+        let atomicSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
+        let fallbackSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact
       else {
         failed += 1
         continue
       }
 
-      // Recreate absorbed cards before stripping merged fields off the survivor so a recreation
-      // failure never loses absorbed contact data.
-      let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: store)
-      for (oldID, newID) in recreatedOutcome.recreatedIdentifierMap {
-        combinedRecreatedMap[oldID] = newID
-      }
+      // First try a single atomic save request covering all not-yet-recreated absorbed cards and
+      // the survivor revert so partial state is avoided whenever all target containers accept writes.
+      var missingAbsorbed: [DeletedContactUndoSnapshot] = []
+      var atomicAdditions: [(mutable: CNMutableContact, containerIdentifier: String?)] = []
+      for item in merge.absorbedSnapshots {
+        if !contactAlreadyExists(for: item, keysToFetch: idOnlyKeys, in: backend) {
+          let fresh = VCardBackupExporter.makeFreshMutableContact(
+            from: item.contact,
+            explicitImageData: item.imageData
+          )
+          let targetContainer: String?
+          if let cid = item.containerIdentifier,
+            validContainers.isEmpty || validContainers.contains(cid)
+          {
+            targetContainer = cid
+          } else {
+            targetContainer = nil
+          }
 
-      guard recreatedOutcome.failedCount == 0 else {
-        failed += 1
-        continue
-      }
-
-      copyBulkMergedFields(from: originalMutable, to: liveMutable)
-      if merge.photoWasDonated && liveMutable.isKeyAvailable(CNContactImageDataKey) {
-        if merge.survivorOriginallyHadPhoto {
-          liveMutable.imageData = merge.originalSurvivorImageData
-        } else {
-          liveMutable.imageData = nil
+          missingAbsorbed.append(item)
+          atomicAdditions.append((mutable: fresh, containerIdentifier: targetContainer))
         }
       }
 
-      let survivorRequest = CNSaveRequest()
-      survivorRequest.update(liveMutable)
+      applyMergeUndoFields(from: originalMutable, merge: merge, to: atomicSurvivorMutable)
+      var didCompleteAtomically = false
       do {
-        try store.execute(survivorRequest)
-        succeeded += 1
+        let mintedIDs = try backend.executeAtomicMergeRevert(
+          adding: atomicAdditions,
+          updating: atomicSurvivorMutable
+        )
+        var atomicRecreatedMap: [String: String] = [:]
+        var firstNewIDBySourceTarget: [String: String] = [:]
+        for (idx, item) in missingAbsorbed.enumerated() where idx < mintedIDs.count {
+          let mintedID = mintedIDs[idx]
+          recordRecreatedIdentifier(
+            mintedID,
+            for: item,
+            recreatedIdentifierMap: &atomicRecreatedMap,
+            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+          )
+          backend.restoreGroupMemberships(
+            item.groupIdentifiers,
+            forAddedContact: atomicAdditions[idx].mutable
+          )
+        }
+
+        for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
+        where atomicRecreatedMap[sourceTargetID] == nil {
+          atomicRecreatedMap[sourceTargetID] = backend.resolveUnifiedIdentifier(
+            forNewIdentifier: firstNewID
+          )
+        }
+
+        for (oldID, newID) in atomicRecreatedMap {
+          combinedRecreatedMap[oldID] = newID
+        }
+
+        didCompleteAtomically = true
       } catch {
-        failed += 1
-        continue
+        didCompleteAtomically = false
+      }
+
+      if !didCompleteAtomically {
+        // Fall back to per-contact recreation (with default-container fallback) before updating the
+        // survivor so a read-only original container never loses absorbed contact data.
+        let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
+        for (oldID, newID) in recreatedOutcome.recreatedIdentifierMap {
+          combinedRecreatedMap[oldID] = newID
+        }
+
+        guard recreatedOutcome.failedCount == 0 else {
+          failed += 1
+          continue
+        }
+
+        applyMergeUndoFields(from: originalMutable, merge: merge, to: fallbackSurvivorMutable)
+        do {
+          try backend.updateContact(fallbackSurvivorMutable)
+        } catch {
+          failed += 1
+          continue
+        }
       }
 
       let donatedGroupIDs = donatedGroupIdentifiersToRemove(for: merge)
       if !donatedGroupIDs.isEmpty {
-        removeDonatedGroupMemberships(
-          groupIdentifiers: donatedGroupIDs,
+        backend.removeDonatedGroupMemberships(
+          donatedGroupIDs,
           fromSurvivor: liveSurvivor,
-          survivorIdentifier: merge.survivorTargetIdentifier,
-          in: store
+          survivorIdentifier: merge.survivorTargetIdentifier
         )
       }
+
+      succeeded += 1
+      completedIdentifiers.insert(merge.survivorTargetIdentifier)
+      completedIdentifiers.insert(merge.originalSurvivor.identifier)
     }
 
     return SaveOperationResult(
       succeededCount: succeeded,
       failedCount: failed,
       missingTargetCount: missingTargets,
+      succeededIdentifiers: completedIdentifiers,
       recreatedIdentifierMap: combinedRecreatedMap
     )
   }
@@ -1457,7 +1595,7 @@ struct ContactStoreService: ContactStoreProviding {
   /// Fetches a contact by identifier preferring its exact non-unified constituent record first so
   /// single-container operations never widen into cross-account unified overwrites, falling back to
   /// `unifiedContacts` only when `identifier` is a multi-record synthetic unified identifier.
-  private static func fetchStoredContact(
+  fileprivate static func fetchStoredContact(
     withIdentifier identifier: String,
     keysToFetch: [any CNKeyDescriptor],
     in store: CNContactStore
@@ -1688,7 +1826,7 @@ struct ContactStoreService: ContactStoreProviding {
     return ordered
   }
 
-  private static func removeDonatedGroupMemberships(
+  fileprivate static func removeDonatedGroupMemberships(
     groupIdentifiers: [String],
     fromSurvivor liveSurvivor: CNContact,
     survivorIdentifier: String,
@@ -1738,5 +1876,131 @@ struct ContactStoreService: ContactStoreProviding {
         _ = try? store.execute(constituentRemove)
       }
     }
+  }
+}
+
+protocol UndoStoreBackend {
+  func fetchStoredContact(
+    withIdentifier identifier: String,
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> CNContact?
+  func validContainerIdentifiers() -> Set<String>
+  func addContact(
+    _ mutable: CNMutableContact,
+    toContainerWithIdentifier containerIdentifier: String?
+  ) throws -> String
+  func updateContact(_ mutable: CNMutableContact) throws
+  func executeAtomicMergeRevert(
+    adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+    updating survivorMutable: CNMutableContact
+  ) throws -> [String]
+  func restoreGroupMemberships(
+    _ groupIdentifiers: [String],
+    forAddedContact mutable: CNMutableContact
+  )
+  func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String
+  func removeDonatedGroupMemberships(
+    _ groupIdentifiers: [String],
+    fromSurvivor liveSurvivor: CNContact,
+    survivorIdentifier: String
+  )
+}
+
+private struct CNContactStoreUndoBackend: UndoStoreBackend {
+  let store: CNContactStore
+  private let groupsByID: [String: CNGroup]
+  private let containerIDs: Set<String>
+  private let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+
+  init(store: CNContactStore) {
+    self.store = store
+    let allGroups = (try? store.groups(matching: nil)) ?? []
+    var mappedGroups: [String: CNGroup] = [:]
+    for group in allGroups {
+      mappedGroups[group.identifier] = group
+    }
+
+    self.groupsByID = mappedGroups
+    let allContainers = (try? store.containers(matching: nil)) ?? []
+    self.containerIDs = Set(allContainers.map(\.identifier))
+  }
+
+  func fetchStoredContact(
+    withIdentifier identifier: String,
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> CNContact? {
+    return ContactStoreService.fetchStoredContact(
+      withIdentifier: identifier,
+      keysToFetch: keysToFetch,
+      in: store
+    )
+  }
+
+  func validContainerIdentifiers() -> Set<String> {
+    return containerIDs
+  }
+
+  func addContact(
+    _ mutable: CNMutableContact,
+    toContainerWithIdentifier containerIdentifier: String?
+  ) throws -> String {
+    let saveRequest = CNSaveRequest()
+    saveRequest.add(mutable, toContainerWithIdentifier: containerIdentifier)
+    try store.execute(saveRequest)
+    return mutable.identifier
+  }
+
+  func updateContact(_ mutable: CNMutableContact) throws {
+    let saveRequest = CNSaveRequest()
+    saveRequest.update(mutable)
+    try store.execute(saveRequest)
+  }
+
+  func executeAtomicMergeRevert(
+    adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+    updating survivorMutable: CNMutableContact
+  ) throws -> [String] {
+    let saveRequest = CNSaveRequest()
+    for addition in additions {
+      saveRequest.add(addition.mutable, toContainerWithIdentifier: addition.containerIdentifier)
+    }
+
+    saveRequest.update(survivorMutable)
+    try store.execute(saveRequest)
+    return additions.map(\.mutable.identifier)
+  }
+
+  func restoreGroupMemberships(
+    _ groupIdentifiers: [String],
+    forAddedContact mutable: CNMutableContact
+  ) {
+    for groupID in groupIdentifiers {
+      if let group = groupsByID[groupID] {
+        let groupRequest = CNSaveRequest()
+        groupRequest.addMember(mutable, to: group)
+        try? store.execute(groupRequest)
+      }
+    }
+  }
+
+  func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+    let predicate = CNContact.predicateForContacts(withIdentifiers: [firstNewID])
+    let unifiedID =
+      (try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first?.identifier)
+      ?? firstNewID
+    return unifiedID
+  }
+
+  func removeDonatedGroupMemberships(
+    _ groupIdentifiers: [String],
+    fromSurvivor liveSurvivor: CNContact,
+    survivorIdentifier: String
+  ) {
+    ContactStoreService.removeDonatedGroupMemberships(
+      groupIdentifiers: groupIdentifiers,
+      fromSurvivor: liveSurvivor,
+      survivorIdentifier: survivorIdentifier,
+      in: store
+    )
   }
 }

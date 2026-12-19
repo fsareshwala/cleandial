@@ -237,11 +237,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 - **Session Undo (`UndoJournal`):** Succeeded actions push `<= 20` in-memory `CleanupUndoEntry`
   items (`ContactUndoOperation`: `.restoreModifiedContacts`; `.recreateDeletedContacts` via
   per-constituent `CNMutableContact` copies from one ID-only constituent scan + targeted photo fetch
-  into original containers/groups; `.revertDuplicateMerges` recreating absorbed cards before
-  reverting survivor fields/photo and stripping newly donated `CNGroup` memberships—remapping
-  recreated IDs across queued entries, popping externally deleted targets, and scoping to succeeded
-  IDs on partial failures), surfaced via top-leading **Undo**, banner, and `UndoHistorySheet` (runs
-  post-dismiss so alerts present cleanly).
+  into original containers/groups; `.revertDuplicateMerges` attempting atomic per-group revert with
+  per-contact container-fallback recreation before reverting survivor fields/photo and stripping
+  newly donated `CNGroup` memberships—immediately remapping recreated `activeContactIdentifier`s and
+  target IDs across retained and queued entries, pruning completed items on partial undo failures so
+  retries never duplicate recreated cards or re-run finished groups, popping externally deleted
+  targets, and scoping pushes to succeeded IDs), surfaced via top-leading **Undo**, banner, and
+  `UndoHistorySheet` (runs post-dismiss so alerts present cleanly).
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (enabled post-initial load) runs
   `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`) into
   `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).
