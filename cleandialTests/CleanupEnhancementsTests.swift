@@ -1421,4 +1421,34 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.undoStack.isEmpty)
     #expect(viewModel.operationErrorMessage?.contains("deleted outside Clean Dial") == true)
   }
+
+  @Test func mergeUndoComputesOnlyNewlyDonatedGroupIdentifiersForRemoval() {
+    let survivor = makeTestCNContact(givenName: "Survivor", familyName: "Card")
+    let absorbed1 = makeTestCNContact(givenName: "Absorbed", familyName: "One")
+    let absorbed2 = makeTestCNContact(givenName: "Absorbed", familyName: "Two")
+
+    let mergeSnapshot = MergeGroupUndoSnapshot(
+      originalSurvivor: survivor,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      originalSurvivorGroupIdentifiers: ["group-family", "group-vip"],
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbed1,
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: ["group-family", "group-work"]
+        ),
+        DeletedContactUndoSnapshot(
+          contact: absorbed2,
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: ["group-work", "group-soccer"]
+        ),
+      ]
+    )
+
+    let groupsToRemove = ContactStoreService.donatedGroupIdentifiersToRemove(for: mergeSnapshot)
+    #expect(groupsToRemove == ["group-work", "group-soccer"])
+  }
 }

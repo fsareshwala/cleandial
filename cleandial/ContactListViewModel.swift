@@ -1251,6 +1251,10 @@ final class ContactListViewModel {
   }
 
   private func executeDuplicateMergeGroups(_ groupsToMerge: [DuplicateGroup]) async {
+    let survivorIdentifiers = Set(groupsToMerge.map(\.mergeOperation.survivorIdentifier))
+    let survivorGroupIDsByID = await contactStore.fetchGroupIdentifiers(
+      forContactIdentifiers: survivorIdentifiers
+    )
     var undoSnapshots: [MergeGroupUndoSnapshot] = []
     for group in groupsToMerge {
       let survivorID = group.mergeOperation.survivorIdentifier
@@ -1293,6 +1297,7 @@ final class ContactListViewModel {
           originalSurvivorImageData: originalSurvivorPhoto,
           survivorOriginallyHadPhoto: hadPhoto,
           photoWasDonated: donatedPhoto,
+          originalSurvivorGroupIdentifiers: survivorGroupIDsByID[survivorID] ?? [],
           absorbedSnapshots: absorbedSnapshots
         )
       )

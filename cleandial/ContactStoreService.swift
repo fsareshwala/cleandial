@@ -135,6 +135,7 @@ protocol ContactStoreProviding: Sendable {
   @discardableResult
   func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult
   func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot]
+  func fetchGroupIdentifiers(forContactIdentifiers identifiers: Set<String>) async -> [String: Set<String>]
   func fetchFullResolutionImageData(for contact: CNContact) async -> Data?
   @discardableResult
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult
@@ -218,6 +219,12 @@ extension ContactStoreProviding {
     }
 
     return nil
+  }
+
+  func fetchGroupIdentifiers(
+    forContactIdentifiers identifiers: Set<String>
+  ) async -> [String: Set<String>] {
+    return [:]
   }
 
   func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
@@ -726,6 +733,26 @@ struct ContactStoreService: ContactStoreProviding {
     }.value
   }
 
+  func fetchGroupIdentifiers(
+    forContactIdentifiers identifiers: Set<String>
+  ) async -> [String: Set<String>] {
+    guard !identifiers.isEmpty else {
+      return [:]
+    }
+
+    return await Task.detached {
+      let store = CNContactStore()
+      let groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
+      var result: [String: Set<String>] = [:]
+      for identifier in identifiers {
+        let groupIDs = Set((groupsByContactID[identifier] ?? []).map(\.identifier))
+        result[identifier] = groupIDs
+      }
+
+      return result
+    }.value
+  }
+
   func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
     if contact.isKeyAvailable(CNContactImageDataKey) {
       return contact.imageData
@@ -961,6 +988,17 @@ struct ContactStoreService: ContactStoreProviding {
         succeeded += 1
       } catch {
         failed += 1
+        continue
+      }
+
+      let donatedGroupIDs = donatedGroupIdentifiersToRemove(for: merge)
+      if !donatedGroupIDs.isEmpty {
+        removeDonatedGroupMemberships(
+          groupIdentifiers: donatedGroupIDs,
+          fromSurvivor: liveSurvivor,
+          survivorIdentifier: merge.survivorTargetIdentifier,
+          in: store
+        )
       }
     }
 
@@ -1631,6 +1669,73 @@ struct ContactStoreService: ContactStoreProviding {
         let constituentSave = CNSaveRequest()
         constituentSave.addMember(matchingConstituent, to: group)
         try? store.execute(constituentSave)
+      }
+    }
+  }
+
+  static func donatedGroupIdentifiersToRemove(for merge: MergeGroupUndoSnapshot) -> [String] {
+    var ordered: [String] = []
+    var seen: Set<String> = []
+    for absorbed in merge.absorbedSnapshots {
+      for groupID in absorbed.groupIdentifiers {
+        if !merge.originalSurvivorGroupIdentifiers.contains(groupID) && !seen.contains(groupID) {
+          seen.insert(groupID)
+          ordered.append(groupID)
+        }
+      }
+    }
+
+    return ordered
+  }
+
+  private static func removeDonatedGroupMemberships(
+    groupIdentifiers: [String],
+    fromSurvivor liveSurvivor: CNContact,
+    survivorIdentifier: String,
+    in store: CNContactStore
+  ) {
+    let allGroups = (try? store.groups(matching: nil)) ?? []
+    var groupsByID: [String: CNGroup] = [:]
+    for group in allGroups {
+      groupsByID[group.identifier] = group
+    }
+
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    for groupID in groupIdentifiers {
+      guard let group = groupsByID[groupID] else {
+        continue
+      }
+
+      let directRemove = CNSaveRequest()
+      directRemove.removeMember(liveSurvivor, from: group)
+      _ = try? store.execute(directRemove)
+
+      // Also remove any constituent record in the group's container when the survivor is unified.
+      let containerPred = CNContainer.predicateForContainerOfGroup(withIdentifier: group.identifier)
+      guard let groupContainerID = try? store.containers(matching: containerPred).first?.identifier
+      else {
+        continue
+      }
+
+      let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+      request.unifyResults = false
+      request.predicate = CNContact.predicateForContactsInContainer(
+        withIdentifier: groupContainerID
+      )
+      var matchingConstituent: CNContact?
+      try? store.enumerateContacts(with: request) { candidate, stop in
+        if candidate.identifier == survivorIdentifier
+          || liveSurvivor.isUnifiedWithContact(withIdentifier: candidate.identifier)
+        {
+          matchingConstituent = candidate
+          stop.pointee = true
+        }
+      }
+
+      if let matchingConstituent {
+        let constituentRemove = CNSaveRequest()
+        constituentRemove.removeMember(matchingConstituent, from: group)
+        _ = try? store.execute(constituentRemove)
       }
     }
   }

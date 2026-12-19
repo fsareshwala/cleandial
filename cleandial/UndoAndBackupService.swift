@@ -48,6 +48,7 @@ struct MergeGroupUndoSnapshot: @unchecked Sendable {
   let originalSurvivorImageData: Data?
   let survivorOriginallyHadPhoto: Bool
   let photoWasDonated: Bool
+  let originalSurvivorGroupIdentifiers: Set<String>
   var absorbedSnapshots: [DeletedContactUndoSnapshot]
 
   init(
@@ -56,6 +57,7 @@ struct MergeGroupUndoSnapshot: @unchecked Sendable {
     originalSurvivorImageData: Data? = nil,
     survivorOriginallyHadPhoto: Bool,
     photoWasDonated: Bool,
+    originalSurvivorGroupIdentifiers: Set<String> = [],
     absorbedSnapshots: [DeletedContactUndoSnapshot]
   ) {
     self.originalSurvivor = originalSurvivor
@@ -63,6 +65,7 @@ struct MergeGroupUndoSnapshot: @unchecked Sendable {
     self.originalSurvivorImageData = originalSurvivorImageData
     self.survivorOriginallyHadPhoto = survivorOriginallyHadPhoto
     self.photoWasDonated = photoWasDonated
+    self.originalSurvivorGroupIdentifiers = originalSurvivorGroupIdentifiers
     self.absorbedSnapshots = absorbedSnapshots
   }
 }
