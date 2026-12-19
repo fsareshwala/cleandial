@@ -1730,4 +1730,49 @@ struct CleanupEnhancementsTests {
     #expect(ukResolved.confidence == .high)
     #expect(ukResolved.selectedCandidate.e164 == "+14155550100")
   }
+
+  @Test func japaneseKanjiAndFuriganaContactsDoNotAutoResolveToTaiwanInJapan() {
+    // 1. Kanji name with Katakana Furigana resolves unambiguously to JP (+81) in Japan.
+    let furiganaMutable = CNMutableContact()
+    furiganaMutable.familyName = "山田"
+    furiganaMutable.givenName = "太郎"
+    furiganaMutable.phoneticFamilyName = "ヤマダ"
+    furiganaMutable.phoneticGivenName = "タロウ"
+    furiganaMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "04-2345-6789"))
+    ]
+    let furiganaCard = furiganaMutable.copy() as! CNContact
+    let furiganaContact = Contact(
+      deviceContact: furiganaCard,
+      devicePhoneNumber: furiganaCard.phoneNumbers[0]
+    )
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(
+        from: furiganaContact.name,
+        deviceContact: furiganaCard
+      ) == ["JP"]
+    )
+    let furiganaRes = try! #require(
+      CountryCodeResolver.resolve(for: furiganaContact, defaultRegionCode: "JP")
+    )
+    #expect(furiganaRes.confidence == .high)
+    #expect(furiganaRes.selectedCandidate.regionCode == "JP")
+
+    // 2. Pure-Kanji name without Furigana includes JP alongside Han regions so overlapping numbers
+    // never auto-check Taiwan (+886) at .high confidence for a Japanese user.
+    let kanjiOnlyCard = makeTestCNContact(
+      givenName: "太郎",
+      familyName: "山田",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "0922345678")]
+    )
+    let kanjiContact = Contact(
+      deviceContact: kanjiOnlyCard,
+      devicePhoneNumber: kanjiOnlyCard.phoneNumbers[0]
+    )
+    let kanjiRes = try! #require(
+      CountryCodeResolver.resolve(for: kanjiContact, defaultRegionCode: "JP")
+    )
+    #expect(kanjiRes.confidence == .needsReview)
+    #expect(kanjiRes.selectedCandidate.regionCode != "TW" || kanjiRes.needsReview)
+  }
 }

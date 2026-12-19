@@ -221,10 +221,18 @@ struct AddressBookCountryProfile: Sendable {
 
   static func extractScriptRegions(from fullName: String, deviceContact: CNContact) -> Set<String> {
     var combinedText = fullName
-    if deviceContact.isKeyAvailable(CNContactOrganizationNameKey),
-      !deviceContact.organizationName.isEmpty
-    {
-      combinedText += " " + deviceContact.organizationName
+    let extraKeysAndExtractors: [(String, (CNContact) -> String)] = [
+      (CNContactOrganizationNameKey, { $0.organizationName }),
+      (CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
+      (CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
+      (CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
+      (CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
+    ]
+    for (key, extractor) in extraKeysAndExtractors where deviceContact.isKeyAvailable(key) {
+      let value = extractor(deviceContact)
+      if !value.isEmpty {
+        combinedText += " " + value
+      }
     }
 
     var hasHangul = false
@@ -246,9 +254,9 @@ struct AddressBookCountryProfile: Sendable {
         || (v >= 0x3130 && v <= 0x318F)
       {
         hasHangul = true
-      } else if v >= 0x3040 && v <= 0x30FF {
+      } else if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
         hasKana = true
-      } else if v >= 0x4E00 && v <= 0x9FFF {
+      } else if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF) {
         hasHan = true
       } else if v >= 0x0900 && v <= 0x0D7F {
         hasIndic = true
@@ -277,6 +285,7 @@ struct AddressBookCountryProfile: Sendable {
       regions.insert("TW")
       regions.insert("HK")
       regions.insert("SG")
+      regions.insert("JP")
     }
 
     if hasIndic {

@@ -148,10 +148,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   territory `internationalPrefix` patterns and leading IDD groups), and embedded calling codes
   (rejecting mid-group area-code splits and area-code-less local numbers), enforces territory
   ownership, deduplicates by E.164, and scores sibling `+CC` phones, postal addresses, Unicode
-  scripts, non-generic email ccTLDs (`.uk` → `GB`), `libphonenumber` grouping, label alignment, and
-  prefix/org/surname affinity: **Needs Review** (unchecked, `< 25`-point margin,
-  `NeedsReviewCountryCodeRowView`: `<flag> +<CC>` / `Other…` pills) vs. **Ready to Add** (checked,
-  unique or `>= 25` margin, `ReadyCountryCodeRowView`: **Select All** / **Deselect All**, reason
+  scripts (including phonetic Furigana/Kana and `JP` in Han hints), non-generic email ccTLDs
+  (`.uk` → `GB`), `libphonenumber` grouping, label alignment, and prefix/org/surname affinity:
+  **Needs Review** (unchecked, `< 25`-point margin, `NeedsReviewCountryCodeRowView`:
+  `<flag> +<CC>` / `Other…` pills) vs. **Ready to Add** (checked, unique or `>= 25` margin, `ReadyCountryCodeRowView`: **Select All** / **Deselect All**, reason
   tags, `<flag> +<CC> ▾` override); teal `"Add Country Code to N Numbers"` CTA saves `.international`
   via `ContactStoreService.savePhoneNumberUpdates(_:)` (`.addCountryCodes`).
 - **Rationale:** Personal candidate pools avoid 240-territory false collisions while keeping true
