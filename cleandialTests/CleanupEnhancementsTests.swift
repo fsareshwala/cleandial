@@ -1678,4 +1678,56 @@ struct CleanupEnhancementsTests {
         == "Card 3: John Smith"
     )
   }
+
+  @Test func threeAndFourDigitZeroZeroIDDPrefixesAreNotSlicedIntoWrongCountryCodes() {
+    let dummyCard = makeTestCNContact(
+      givenName: "Travel",
+      familyName: "Desk",
+      phones: [
+        (label: CNLabelWork, value: "001 65 9234 5678"),
+        (label: CNLabelWork, value: "002 66 2 212 3456"),
+        (label: CNLabelWork, value: "0011 65 9234 5678"),
+        (label: CNLabelWork, value: "001 415 555 0100"),
+      ]
+    )
+    let sgIDDContact = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[0])
+    let twIDDContact = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[1])
+    let auIDDContact = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[2])
+    let ukToUSContact = Contact(deviceContact: dummyCard, devicePhoneNumber: dummyCard.phoneNumbers[3])
+
+    // Singapore "001" IDD -> +6592345678 (never sliced into NANP +1 659-234-5678!)
+    let sgResolved = try! #require(
+      CountryCodeResolver.resolve(for: sgIDDContact, defaultRegionCode: "SG")
+    )
+    #expect(sgResolved.confidence == .high)
+    #expect(sgResolved.selectedCandidate.e164 == "+6592345678")
+
+    // Even under US or HK default region, "001 65 9234 5678" is never auto-checked as US +1 at .high!
+    let hkResolved = try! #require(
+      CountryCodeResolver.resolve(for: sgIDDContact, defaultRegionCode: "HK")
+    )
+    #expect(hkResolved.confidence == .needsReview)
+    #expect(hkResolved.selectedCandidate.e164 == "+6592345678")
+
+    // Taiwan "002" IDD -> +6622123456 (never sliced into Lesotho +266!)
+    let twResolved = try! #require(
+      CountryCodeResolver.resolve(for: twIDDContact, defaultRegionCode: "TW")
+    )
+    #expect(twResolved.confidence == .high)
+    #expect(twResolved.selectedCandidate.e164 == "+6622123456")
+
+    // Australia "0011" IDD -> +6592345678
+    let auResolved = try! #require(
+      CountryCodeResolver.resolve(for: auIDDContact, defaultRegionCode: "AU")
+    )
+    #expect(auResolved.confidence == .high)
+    #expect(auResolved.selectedCandidate.e164 == "+6592345678")
+
+    // UK "001 415 555 0100" ("00" + "+1") still resolves cleanly to +14155550100 at .high!
+    let ukResolved = try! #require(
+      CountryCodeResolver.resolve(for: ukToUSContact, defaultRegionCode: "GB")
+    )
+    #expect(ukResolved.confidence == .high)
+    #expect(ukResolved.selectedCandidate.e164 == "+14155550100")
+  }
 }

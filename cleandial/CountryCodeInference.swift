@@ -800,20 +800,16 @@ enum CountryCodeResolver {
       contactHintRegions: contactHints
     )
 
-    // Step 0A: Explicit ITU "00" international exit prefix (e.g., "00 91 97270 72587").
+    // Step 0A: Explicit ITU "00" or territory-specific "00X"/"00XX" international exit prefix.
     if rawDigits.hasPrefix("00") && !rawDigits.hasPrefix("000") && rawDigits.count >= 9 {
-      let plusNormalized = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
-      if let candidate = makeDirectPlusCandidate(
-        plusString: plusNormalized,
-        reason: "International 00 prefix",
+      if let iddResolution = resolveZeroZeroIDDPrefix(
+        rawDigits: rawDigits,
+        rawGroups: rawGroups,
+        extensionSuffix: extensionSuffix,
         defaultRegionCode: normalizedDefault,
         phoneNumberUtility: phoneNumberUtility
       ) {
-        return CountryCodeResolution(
-          selectedCandidate: candidate,
-          candidates: [candidate],
-          confidence: .high
-        )
+        return iddResolution
       }
     }
 
@@ -1495,6 +1491,151 @@ enum CountryCodeResolver {
     }
 
     return result
+  }
+
+  private static func resolveZeroZeroIDDPrefix(
+    rawDigits: String,
+    rawGroups: [Int],
+    extensionSuffix: String,
+    defaultRegionCode: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> CountryCodeResolution? {
+    let defaultPattern = phoneNumberUtility.metadata(for: defaultRegionCode)?.internationalPrefix
+    let defaultAllowsPlain00: Bool
+    if let defaultPattern, !defaultPattern.isEmpty {
+      defaultAllowsPlain00 = matchesEntirePattern(defaultPattern, in: "00")
+    } else {
+      defaultAllowsPlain00 = false
+    }
+
+    var defaultLongIDDLength: Int?
+    if let defaultPattern, !defaultPattern.isEmpty,
+      let regex = try? NSRegularExpression(pattern: "^(?:\(defaultPattern))")
+    {
+      let range = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
+      if let match = regex.firstMatch(in: rawDigits, options: [], range: range),
+        match.range.length >= 3,
+        rawDigits.count - match.range.length >= 7
+      {
+        defaultLongIDDLength = match.range.length
+      }
+    }
+
+    if let longLen = defaultLongIDDLength {
+      let prefixDigits = String(rawDigits.prefix(longLen))
+      let longPlus = "+" + String(rawDigits.dropFirst(longLen)) + extensionSuffix
+      let longCandidate = makeDirectPlusCandidate(
+        plusString: longPlus,
+        reason: "International \(prefixDigits) prefix",
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility
+      )
+
+      if !defaultAllowsPlain00 {
+        if let longCandidate {
+          return CountryCodeResolution(
+            selectedCandidate: longCandidate,
+            candidates: [longCandidate],
+            confidence: .high
+          )
+        }
+
+        return nil
+      }
+
+      if let longCandidate {
+        let plain00Plus = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
+        if let plainCandidate = makeDirectPlusCandidate(
+          plusString: plain00Plus,
+          reason: "International 00 prefix",
+          defaultRegionCode: defaultRegionCode,
+          phoneNumberUtility: phoneNumberUtility
+        ),
+          plainCandidate.e164 != longCandidate.e164
+        {
+          let combined = deduplicateCandidatesPreservingOrder([longCandidate, plainCandidate])
+          return buildResolution(from: combined, forceNeedsReview: true)
+        }
+
+        return CountryCodeResolution(
+          selectedCandidate: longCandidate,
+          candidates: [longCandidate],
+          confidence: .high
+        )
+      }
+    }
+
+    let plain00Plus = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
+    let plainCandidate = makeDirectPlusCandidate(
+      plusString: plain00Plus,
+      reason: "International 00 prefix",
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility
+    )
+
+    // When explicit digit grouping starts with a 3- or 4-digit "00X"/"00XX" prefix (such as
+    // "001 65 9234 5678", "002 66 2 212 3456", or "0011 65 9234 5678"), check whether that full
+    // leading group is itself a multi-digit carrier IDD prefix so "00" never slices it mid-group.
+    if rawGroups.count >= 2, let firstGroupLen = rawGroups.first, firstGroupLen > 2 {
+      var leadingGroupIDDCandidate: CountryCodeCandidate?
+      if (firstGroupLen == 3 || firstGroupLen == 4) && rawDigits.count - firstGroupLen >= 7 {
+        let leadingPrefix = String(rawDigits.prefix(firstGroupLen))
+        let groupPlus = "+" + String(rawDigits.dropFirst(firstGroupLen)) + extensionSuffix
+        leadingGroupIDDCandidate = makeDirectPlusCandidate(
+          plusString: groupPlus,
+          reason: "International \(leadingPrefix) prefix",
+          defaultRegionCode: defaultRegionCode,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      }
+
+      var validPlainCandidate: CountryCodeCandidate?
+      if let plainCandidate {
+        let plainCCLen = String(plainCandidate.callingCode).count
+        if firstGroupLen == 2 + plainCCLen {
+          validPlainCandidate = plainCandidate
+        }
+      }
+
+      if let leadingGroupIDDCandidate, let validPlainCandidate {
+        if leadingGroupIDDCandidate.e164 == validPlainCandidate.e164 {
+          return CountryCodeResolution(
+            selectedCandidate: leadingGroupIDDCandidate,
+            candidates: [leadingGroupIDDCandidate],
+            confidence: .high
+          )
+        }
+
+        let combined = deduplicateCandidatesPreservingOrder(
+          [leadingGroupIDDCandidate, validPlainCandidate]
+        )
+        return buildResolution(from: combined, forceNeedsReview: true)
+      }
+
+      if let validPlainCandidate {
+        return CountryCodeResolution(
+          selectedCandidate: validPlainCandidate,
+          candidates: [validPlainCandidate],
+          confidence: .high
+        )
+      }
+
+      if let leadingGroupIDDCandidate {
+        return buildResolution(from: [leadingGroupIDDCandidate], forceNeedsReview: true)
+      }
+
+      return nil
+    }
+
+    guard let plainCandidate else {
+      return nil
+    }
+
+    return CountryCodeResolution(
+      selectedCandidate: plainCandidate,
+      candidates: [plainCandidate],
+      confidence: .high
+    )
   }
 
   private static func makeDirectPlusCandidate(
