@@ -3503,4 +3503,120 @@ struct CleanupEnhancementsTests {
     #expect(overlapInUS.selectedCandidate.e164 == "+15072345678")
     #expect(overlapInUS.candidates.map(\.e164) == ["+15072345678", "+5072345678"])
   }
+
+  @MainActor
+  @Test
+  func makeOverrideCandidateStripsRecognizedCarrierIDDPrefixesForSharedCallingCodes() async throws {
+    let defaults = makeIsolatedDefaults()
+
+    let card = makeTestCNContact(
+      givenName: "Shared",
+      familyName: "Override",
+      phones: [
+        (label: CNLabelWork, value: "001 1 800 555 0199"),
+        (label: CNLabelWork, value: "0011 1 800 555 0199"),
+        (label: CNLabelWork, value: "0011 44 800 735 1234"),
+        (label: CNLabelWork, value: "0011 44 808 162 1234"),
+        (label: CNLabelWork, value: "007 7 800 123 45 67"),
+        (label: CNLabelWork, value: "001 1 415 555 0100"),
+      ]
+    )
+
+    let sgTollFree = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+    let auNanpTollFree = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[1])
+    let auUkTollFree = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[2])
+    let auImTollFree = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[3])
+    let coRuTollFree = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[4])
+    let sgUsGeographical = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[5])
+
+    // 1. Direct makeOverrideCandidate & compatibleOverrideRegionCodes succeed for shared calling
+    // codes (CA on +1 800, JE/GG on +44 800 735, IM on +44 808 162, KZ on +7 800) while rejecting
+    // territory-exclusive geographical numbers ("001 1 415 555 0100" -> CA == nil).
+    let caFrom001 = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: sgTollFree, regionCode: "CA")
+    )
+    #expect(caFrom001.regionCode == "CA")
+    #expect(caFrom001.e164 == "+18005550199")
+    #expect(CountryCodeResolver.compatibleOverrideRegionCodes(for: sgTollFree).contains("CA"))
+
+    let caFrom0011 = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: auNanpTollFree, regionCode: "CA")
+    )
+    #expect(caFrom0011.regionCode == "CA")
+    #expect(caFrom0011.e164 == "+18005550199")
+    #expect(CountryCodeResolver.compatibleOverrideRegionCodes(for: auNanpTollFree).contains("CA"))
+
+    for crownDependency in ["JE", "GG"] {
+      let candidate = try #require(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: auUkTollFree,
+          regionCode: crownDependency
+        )
+      )
+      #expect(candidate.regionCode == crownDependency)
+      #expect(candidate.e164 == "+448007351234")
+    }
+
+    let compatibleUK = CountryCodeResolver.compatibleOverrideRegionCodes(for: auUkTollFree)
+    #expect(compatibleUK.isSuperset(of: ["GB", "JE", "GG"]))
+
+    let imCandidate = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: auImTollFree, regionCode: "IM")
+    )
+    #expect(imCandidate.regionCode == "IM")
+    #expect(imCandidate.e164 == "+448081621234")
+
+    let kzFrom007 = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: coRuTollFree, regionCode: "KZ")
+    )
+    #expect(kzFrom007.regionCode == "KZ")
+    #expect(kzFrom007.e164 == "+78001234567")
+
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(for: sgUsGeographical, regionCode: "CA") == nil
+    )
+
+    // 2. End-to-end ContactListViewModel.selectCountryCode applies shared-calling-code manual
+    // overrides without error on 00X and 00XX carrier-IDD numbers.
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      .phoneEntry(sgTollFree),
+      .phoneEntry(auUkTollFree),
+    ]
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("AU")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let nanpItem = try #require(
+      viewModel.countryCodeItems.first(where: { $0.contact.phoneNumber == "001 1 800 555 0199" })
+    )
+    viewModel.selectCountryCode("CA", for: nanpItem.id)
+    #expect(viewModel.operationErrorMessage == nil)
+    let updatedNanp = try #require(
+      viewModel.countryCodeItems.first(where: { $0.id == nanpItem.id })
+    )
+    #expect(updatedNanp.selectedCandidate.regionCode == "CA")
+    #expect(updatedNanp.selectedCandidate.e164 == "+18005550199")
+    #expect(updatedNanp.isUserOverridden)
+
+    let ukItem = try #require(
+      viewModel.countryCodeItems.first(where: { $0.contact.phoneNumber == "0011 44 800 735 1234" })
+    )
+    viewModel.selectCountryCode("JE", for: ukItem.id)
+    #expect(viewModel.operationErrorMessage == nil)
+    let updatedUK = try #require(
+      viewModel.countryCodeItems.first(where: { $0.id == ukItem.id })
+    )
+    #expect(updatedUK.selectedCandidate.regionCode == "JE")
+    #expect(updatedUK.selectedCandidate.e164 == "+448007351234")
+    #expect(updatedUK.isUserOverridden)
+  }
 }

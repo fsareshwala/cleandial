@@ -1151,8 +1151,44 @@ enum CountryCodeResolver {
       )
     }
 
+    let rawGroups = extractDigitGroupLengths(from: split.body)
     var candidateDigitVariants: [String] = []
     if rawDigits.hasPrefix("00") && rawDigits.count > 4 {
+      if !rawDigits.hasPrefix("000") {
+        for prefixLen in [3, 4, 5] {
+          guard rawDigits.count - prefixLen >= 7 else {
+            continue
+          }
+
+          guard rawGroups.count <= 1 || rawGroups.first == prefixLen else {
+            continue
+          }
+
+          let carrierPrefix = String(rawDigits.prefix(prefixLen))
+          guard knownZeroZeroCarrierIDDPrefixes.contains(carrierPrefix) else {
+            continue
+          }
+
+          let withoutCarrierIDD = String(rawDigits.dropFirst(prefixLen))
+          if let existingIntl = try? phoneNumberUtility.parse(
+            "+" + withoutCarrierIDD,
+            withRegion: upper,
+            ignoreType: true
+          ) {
+            let ccLength = String(existingIntl.countryCode).count
+            let isCCGroupAligned = (rawGroups.count <= 2 || rawGroups[1] == ccLength)
+            if isCCGroupAligned {
+              let subscriber = existingIntl.adjustedNationalNumber()
+              if !subscriber.isEmpty {
+                candidateDigitVariants.append(subscriber)
+              }
+            }
+          }
+
+          candidateDigitVariants.append(withoutCarrierIDD)
+        }
+      }
+
       let without00 = String(rawDigits.dropFirst(2))
       if let existingIntl = try? phoneNumberUtility.parse(
         "+" + without00,

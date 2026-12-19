@@ -161,7 +161,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `libphonenumber` grouping, label alignment, and prefix/org/surname affinity: **Needs Review**
   (unchecked, `< 25`-pt margin, `NeedsReviewCountryCodeRowView`: `<flag> +<CC>` / `Other…` pills)
   vs. **Ready to Add** (checked, unique or `>= 25` margin, `ReadyCountryCodeRowView`: reason tags,
-  `<flag> +<CC> ▾` override); `"Add Country Code to N Numbers"` CTA saves `.international` via
+  `<flag> +<CC> ▾` override stripping `00` / `00X` / `00XX` / `011` IDD prefixes across shared
+  calling codes); `"Add Country Code to N Numbers"` CTA saves `.international` via
   `ContactStoreService.savePhoneNumberUpdates(_:)` (`.addCountryCodes`).
 - **Rationale:** Personal candidate pools avoid 240-territory false collisions while keeping true
   overlaps opt-in.
