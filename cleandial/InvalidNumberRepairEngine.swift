@@ -191,8 +191,9 @@ enum InvalidNumberAnalyzer {
       mutable.phoneNumbers[targetIndex] = originalLabeled.settingValue(
         CNPhoneNumber(stringValue: formatted)
       )
-      mutable.phoneNumbers = deduplicateExplicitPlusPhones(
-        mutable.phoneNumbers,
+      mutable.phoneNumbers = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
+        in: mutable.phoneNumbers,
+        touchedIndices: [targetIndex],
         phoneNumberUtility: phoneNumberUtility
       )
       return mutable
@@ -217,8 +218,10 @@ enum InvalidNumberAnalyzer {
         }
       }
 
-      mutable.phoneNumbers = deduplicateExplicitPlusPhones(
-        mutable.phoneNumbers,
+      let touchedIndices = Set(targetIndex..<(targetIndex + formattedList.count))
+      mutable.phoneNumbers = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
+        in: mutable.phoneNumbers,
+        touchedIndices: touchedIndices,
         phoneNumberUtility: phoneNumberUtility
       )
       return mutable
@@ -615,69 +618,5 @@ enum InvalidNumberAnalyzer {
     }
 
     return phoneNumbers.firstIndex(of: target)
-  }
-
-  private static func deduplicateExplicitPlusPhones(
-    _ phones: [CNLabeledValue<CNPhoneNumber>],
-    phoneNumberUtility: PhoneNumberUtility
-  ) -> [CNLabeledValue<CNPhoneNumber>] {
-    let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
-    var indexByKey: [String: Int] = [:]
-    var deduplicated: [CNLabeledValue<CNPhoneNumber>] = []
-
-    for entry in phones {
-      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(entry.value.stringValue)
-      if sanitized.hasPrefix("+"),
-        !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
-        let parsed = try? phoneNumberUtility.parse(
-          CountryCodeResolver.normalizeExtensionForParsing(sanitized),
-          withRegion: safeRegion,
-          ignoreType: true
-        ),
-        CountryCodeResolver.isValidExplicitPlusParse(
-          parsed,
-          forSanitized: sanitized,
-          phoneNumberUtility: phoneNumberUtility
-        )
-      {
-        let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
-        let ext = parsed.numberExtension ?? split.extensionDigits ?? ""
-        let e164 = phoneNumberUtility.format(parsed, toType: .e164)
-        let formatted = phoneNumberUtility.format(parsed, toType: .international)
-        let key = "\(e164)#ext:\(ext)"
-        if let existingIdx = indexByKey[key] {
-          let existing = deduplicated[existingIdx]
-          let preferredLabel = preferredPhoneLabel(existing: existing.label, incoming: entry.label)
-          let formattedValue = CNPhoneNumber(stringValue: formatted)
-          if preferredLabel != existing.label {
-            deduplicated[existingIdx] = existing.settingLabel(preferredLabel, value: formattedValue)
-          } else if existing.value.stringValue != formatted {
-            deduplicated[existingIdx] = existing.settingValue(formattedValue)
-          }
-
-          continue
-        }
-
-        indexByKey[key] = deduplicated.count
-      }
-
-      deduplicated.append(entry)
-    }
-
-    return deduplicated
-  }
-
-  private static func preferredPhoneLabel(existing: String?, incoming: String?) -> String? {
-    let existingEmpty = (existing ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    let incomingEmpty = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    if existingEmpty && !incomingEmpty {
-      return incoming
-    }
-
-    if existing == CNLabelOther && !incomingEmpty && incoming != CNLabelOther {
-      return incoming
-    }
-
-    return existing
   }
 }

@@ -1851,4 +1851,37 @@ struct CleanupEnhancementsTests {
       #expect(analyzed.repairAction == nil)
     }
   }
+
+  @Test func invalidNumberRepairDeduplicationLeavesUntouchedSiblingDuplicatesIntact() throws {
+    let card = makeTestCNContact(
+      givenName: "Scoped",
+      familyName: "Repair",
+      phones: [
+        (label: CNLabelHome, value: "+14155550199"),
+        (label: CNLabelWork, value: "+14155550199"),
+        (label: CNLabelOther, value: "+14155550100"),
+        (label: CNLabelPhoneNumberMain, value: "415-555-0100 / 415-555-0101"),
+      ]
+    )
+
+    let splitItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[3]),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let repaired = try #require(InvalidNumberAnalyzer.makeRepairedContact(for: splitItem))
+
+    // Unrelated unformatted sibling duplicates (+14155550199) remain untouched, while the sibling
+    // matching the newly split +1 415-555-0100 collapses cleanly with the richer Main label.
+    #expect(
+      repaired.phoneNumbers.map(\.value.stringValue) == [
+        "+14155550199",
+        "+14155550199",
+        "+1 415-555-0100",
+        "+1 415-555-0101",
+      ]
+    )
+    #expect(repaired.phoneNumbers[2].label == CNLabelPhoneNumberMain)
+  }
 }

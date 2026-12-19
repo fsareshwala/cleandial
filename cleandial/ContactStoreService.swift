@@ -1344,7 +1344,7 @@ struct ContactStoreService: ContactStoreProviding {
   /// matches an already-present explicit-`+` number on the same `CNContact` (e.g., adding `+1` to
   /// `415-555-0199` when `+1 415-555-0199` already exists on the card), preserving the earlier
   /// entry's `CNLabeledValue` identifier and preferring specific non-empty labels.
-  private static func collapseTouchedExplicitPlusDuplicates(
+  static func collapseTouchedExplicitPlusDuplicates(
     in phoneNumbers: [CNLabeledValue<CNPhoneNumber>],
     touchedIndices: Set<Int>,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility

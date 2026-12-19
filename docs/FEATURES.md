@@ -85,10 +85,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   **Keep As-Is**):
   - **Multi-number** (`/`, `,`, `;` non-ext, `\n`, `|`, `or`, `&`; 2–5 high-confidence or strictly
     typed `+CC` numbers, skipping `,,` / `;;` DTMF pauses): **Split into N** updates primary
-    `CNLabeledValue` and inserts formatted siblings.
+    `CNLabeledValue`, inserts formatted siblings, and collapses only duplicates matching the newly
+    repaired entries.
   - **Vanity** (`>= 2` leading digits + ITU E.161 letters validated at high confidence or strict
-    `+CC` type by `PhoneNumberKit` → **Use `<International>`**; rejects plain words, parenthetical
-    letter notes, and time-range notes).
+    `+CC` type by `PhoneNumberKit` → **Use `<International>`**, collapsing only matching `+`
+    duplicates; rejects plain words, parenthetical letter notes, and time-range notes).
   - **Misplaced email** (`user@domain.tld`, stripping `mailto:`, rejecting `sip:` URIs): **Move to
     Email** shifts into `emailAddresses`.
   - **Short / service codes** (`*86`, `#646#`, 3–6 digit `611`): **Keep Code** (`§13`).
