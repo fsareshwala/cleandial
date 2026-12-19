@@ -1540,4 +1540,45 @@ struct CleanupEnhancementsTests {
     #expect(surnameNicknameGroup.confidence == .needsReview)
     #expect(!surnameNicknameGroup.isChecked)
   }
+
+  @Test func winningNameOnPersonTypedBusinessCardWithNicknameAppliesOrganizationWithoutWipingName() {
+    let personSurvivor = makeTestCNContact(
+      givenName: "Sarah",
+      familyName: "Connor",
+      organizationName: "Legacy Co",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0150")]
+    )
+    let nicknamedBusinessMutable = CNMutableContact()
+    nicknamedBusinessMutable.contactType = .person
+    nicknamedBusinessMutable.nickname = "Plumber"
+    nicknamedBusinessMutable.organizationName = "Acme Plumbing"
+    nicknamedBusinessMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0150")
+      )
+    ]
+    let nicknamedBusinessCard = nicknamedBusinessMutable.copy() as! CNContact
+
+    let group = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [personSurvivor, nicknamedBusinessCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    var custom = DuplicateMergeCustomization()
+    custom.preferredNameSourceID = nicknamedBusinessCard.identifier
+    let customized = ContactMerger.rebuildDuplicateGroup(
+      group,
+      with: custom,
+      defaultRegionCode: "US"
+    )
+
+    #expect(customized.mergedPreview.displayName == "Acme Plumbing")
+    #expect(customized.mergeOperation.survivorMutableContact.contactType == .organization)
+    #expect(customized.mergeOperation.survivorMutableContact.organizationName == "Acme Plumbing")
+    #expect(customized.mergeOperation.survivorMutableContact.givenName == "Sarah")
+    #expect(customized.mergeOperation.survivorMutableContact.familyName == "Connor")
+    #expect(customized.mergeOperation.survivorMutableContact.nickname == "Plumber")
+  }
 }

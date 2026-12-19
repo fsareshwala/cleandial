@@ -1633,20 +1633,24 @@ enum ContactMerger {
     if let preferredNameID = customization.preferredNameSourceID,
       let nameSource = ([survivor] + absorbed).first(where: { $0.identifier == preferredNameID })
     {
+      let sourcePrefix = safeString(nameSource, key: CNContactNamePrefixKey) { $0.namePrefix }
       let sourceGiven = safeString(nameSource, key: CNContactGivenNameKey) { $0.givenName }
       let sourceMiddle = safeString(nameSource, key: CNContactMiddleNameKey) { $0.middleName }
       let sourceFamily = safeString(nameSource, key: CNContactFamilyNameKey) { $0.familyName }
+      let sourceSuffix = safeString(nameSource, key: CNContactNameSuffixKey) { $0.nameSuffix }
       let sourceNickname = safeString(nameSource, key: CNContactNicknameKey) { $0.nickname }
       let sourceOrg = safeString(nameSource, key: CNContactOrganizationNameKey) {
         $0.organizationName
       }
-      let sourceHasPersonName =
-        !sourceGiven.isEmpty || !sourceMiddle.isEmpty || !sourceFamily.isEmpty
-        || !sourceNickname.isEmpty
+      let sourceHasStructuredPersonName =
+        !sourcePrefix.isEmpty || !sourceGiven.isEmpty || !sourceMiddle.isEmpty
+        || !sourceFamily.isEmpty || !sourceSuffix.isEmpty
       let sourceIsOrgCard =
         nameSource.isKeyAvailable(CNContactTypeKey) && nameSource.contactType == .organization
 
-      if (sourceIsOrgCard && !sourceOrg.isEmpty) || (!sourceHasPersonName && !sourceOrg.isEmpty) {
+      if (sourceIsOrgCard && !sourceOrg.isEmpty)
+        || (!sourceHasStructuredPersonName && !sourceOrg.isEmpty)
+      {
         if survivor.isKeyAvailable(CNContactOrganizationNameKey) {
           merged.organizationName = sourceOrg
         }
@@ -1663,10 +1667,17 @@ enum ContactMerger {
           merged.phoneticOrganizationName = sourcePhoneticOrg
         }
 
+        if !sourceNickname.isEmpty
+          && survivor.isKeyAvailable(CNContactNicknameKey)
+          && merged.nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+          merged.nickname = sourceNickname
+        }
+
         if survivor.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .organization
         }
-      } else if sourceHasPersonName {
+      } else if sourceHasStructuredPersonName {
         if survivor.isKeyAvailable(CNContactNamePrefixKey)
           && nameSource.isKeyAvailable(CNContactNamePrefixKey)
         {
@@ -1704,6 +1715,8 @@ enum ContactMerger {
         if survivor.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .person
         }
+      } else if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
+        merged.nickname = sourceNickname
       }
     }
 
