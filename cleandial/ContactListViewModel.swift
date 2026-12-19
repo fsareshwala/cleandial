@@ -108,6 +108,14 @@ final class ContactListViewModel {
   private(set) var isLoading = false
   private(set) var hasCompletedInitialLoad = false
 
+  struct ConfirmedBatchTarget: Equatable, Sendable {
+    let id: String
+    let signature: String
+  }
+
+  private(set) var pendingBatchMergeTargets: [ConfirmedBatchTarget] = []
+  private(set) var pendingBatchIncompleteTargets: [ConfirmedBatchTarget] = []
+
   private let contactStore: any ContactStoreProviding
   private let analytics: any AnalyticsLogging
   private let preferences: CountryCodePreferences
@@ -824,6 +832,7 @@ final class ContactListViewModel {
       )
     )
     analytics.log(.ignoreSuggestion(category: CleanupCategory.duplicates.rawValue))
+    reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
   }
 
@@ -890,6 +899,7 @@ final class ContactListViewModel {
       )
     )
     analytics.log(.ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue))
+    reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
   }
 
@@ -1250,8 +1260,79 @@ final class ContactListViewModel {
     )
   }
 
-  func mergeSelectedDuplicates() async {
-    let selectedGroups = visibleDuplicateGroups.filter { $0.isChecked }
+  var hasPendingBatchMergeConfirmation: Bool {
+    if pendingBatchMergeTargets.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  var pendingMergeConfirmationCount: Int {
+    return pendingBatchMergeTargets.count
+  }
+
+  @discardableResult
+  func prepareBatchDuplicateMergeConfirmation() -> [ConfirmedBatchTarget] {
+    let snapshot = visibleDuplicateGroups
+      .filter(\.isChecked)
+      .map { group in
+        ConfirmedBatchTarget(id: group.id, signature: group.ignoreSignature)
+      }
+    pendingBatchMergeTargets = snapshot
+    return snapshot
+  }
+
+  func cancelBatchDuplicateMergeConfirmation() {
+    pendingBatchMergeTargets = []
+  }
+
+  func confirmPendingBatchDuplicateMerge() async {
+    if isLoading {
+      await startOrJoinFetchLoop()
+    }
+
+    let targets = pendingBatchMergeTargets
+    guard !targets.isEmpty else {
+      return
+    }
+
+    var signatureByID: [String: String] = [:]
+    for target in targets {
+      signatureByID[target.id] = target.signature
+    }
+
+    let selectedGroups = duplicateGroups.filter { group in
+      guard group.isChecked, let expectedSignature = signatureByID[group.id] else {
+        return false
+      }
+
+      return group.ignoreSignature == expectedSignature
+    }
+
+    guard !selectedGroups.isEmpty else {
+      pendingBatchMergeTargets = []
+      return
+    }
+
+    await executeDuplicateMergeGroups(selectedGroups)
+    pendingBatchMergeTargets = []
+  }
+
+  func mergeSelectedDuplicates(confirmedGroupIDs: Set<String>? = nil) async {
+    if isLoading && confirmedGroupIDs != nil {
+      await startOrJoinFetchLoop()
+    }
+
+    let selectedGroups: [DuplicateGroup]
+    if let confirmedGroupIDs {
+      selectedGroups = duplicateGroups.filter { group in
+        return group.isChecked && confirmedGroupIDs.contains(group.id)
+      }
+    } else {
+      selectedGroups = visibleDuplicateGroups.filter(\.isChecked)
+    }
+
     guard !selectedGroups.isEmpty else {
       return
     }
@@ -1259,8 +1340,16 @@ final class ContactListViewModel {
     await executeDuplicateMergeGroups(selectedGroups)
   }
 
-  func mergeSingleDuplicateGroup(id groupID: String) async {
+  func mergeSingleDuplicateGroup(id groupID: String, expectedSignature: String? = nil) async {
+    if isLoading && expectedSignature != nil {
+      await startOrJoinFetchLoop()
+    }
+
     guard let group = duplicateGroups.first(where: { $0.id == groupID }) else {
+      return
+    }
+
+    if let expectedSignature, group.ignoreSignature != expectedSignature {
       return
     }
 
@@ -1525,12 +1614,87 @@ final class ContactListViewModel {
     }
   }
 
-  func removeSelectedIncompleteCards() async {
-    let selectedItems = visibleIncompleteCardItems.filter(\.isChecked)
+  var hasPendingBatchIncompleteRemovalConfirmation: Bool {
+    if pendingBatchIncompleteTargets.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  var pendingIncompleteRemovalConfirmationCount: Int {
+    return pendingBatchIncompleteTargets.count
+  }
+
+  @discardableResult
+  func prepareBatchIncompleteRemovalConfirmation() -> [ConfirmedBatchTarget] {
+    let snapshot = visibleIncompleteCardItems
+      .filter(\.isChecked)
+      .map { item in
+        ConfirmedBatchTarget(id: item.id, signature: item.stateSignature)
+      }
+    pendingBatchIncompleteTargets = snapshot
+    return snapshot
+  }
+
+  func cancelBatchIncompleteRemovalConfirmation() {
+    pendingBatchIncompleteTargets = []
+  }
+
+  func confirmPendingBatchIncompleteRemoval() async {
+    if isLoading {
+      await startOrJoinFetchLoop()
+    }
+
+    let targets = pendingBatchIncompleteTargets
+    guard !targets.isEmpty else {
+      return
+    }
+
+    var signatureByID: [String: String] = [:]
+    for target in targets {
+      signatureByID[target.id] = target.signature
+    }
+
+    let selectedItems = incompleteCardItems.filter { item in
+      guard item.isChecked, let expectedSignature = signatureByID[item.id] else {
+        return false
+      }
+
+      return item.stateSignature == expectedSignature
+    }
+
+    guard !selectedItems.isEmpty else {
+      pendingBatchIncompleteTargets = []
+      return
+    }
+
+    await executeIncompleteCardRemoval(selectedItems)
+    pendingBatchIncompleteTargets = []
+  }
+
+  func removeSelectedIncompleteCards(confirmedItemIDs: Set<String>? = nil) async {
+    if isLoading && confirmedItemIDs != nil {
+      await startOrJoinFetchLoop()
+    }
+
+    let selectedItems: [IncompleteCardItem]
+    if let confirmedItemIDs {
+      selectedItems = incompleteCardItems.filter { item in
+        return item.isChecked && confirmedItemIDs.contains(item.id)
+      }
+    } else {
+      selectedItems = visibleIncompleteCardItems.filter(\.isChecked)
+    }
+
     guard !selectedItems.isEmpty else {
       return
     }
 
+    await executeIncompleteCardRemoval(selectedItems)
+  }
+
+  private func executeIncompleteCardRemoval(_ selectedItems: [IncompleteCardItem]) async {
     let targets = selectedItems.map(\.contact)
     let undoSnapshots = await contactStore.captureDeletedSnapshots(for: targets)
     let result = await contactStore.deleteContacts(targets)
@@ -1832,6 +1996,8 @@ final class ContactListViewModel {
     userIncompleteChecksByID = [:]
     undoStack = []
     latestUndoBannerTitle = nil
+    pendingBatchMergeTargets = []
+    pendingBatchIncompleteTargets = []
   }
 
   private func requestAuthorization() async -> Bool {
@@ -2300,7 +2466,48 @@ final class ContactListViewModel {
 
     incompleteCardItems = visibleIncomplete
     activeIgnoredItems = matchedIgnored
+    reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
+  }
+
+  private func reconcilePendingBatchConfirmations() {
+    if !pendingBatchMergeTargets.isEmpty {
+      var liveGroupsByID: [String: DuplicateGroup] = [:]
+      for group in duplicateGroups {
+        liveGroupsByID[group.id] = group
+      }
+
+      var retainedMergeTargets: [ConfirmedBatchTarget] = []
+      for target in pendingBatchMergeTargets {
+        if let liveGroup = liveGroupsByID[target.id],
+          liveGroup.isChecked,
+          liveGroup.ignoreSignature == target.signature
+        {
+          retainedMergeTargets.append(target)
+        }
+      }
+
+      pendingBatchMergeTargets = retainedMergeTargets
+    }
+
+    if !pendingBatchIncompleteTargets.isEmpty {
+      var liveIncompleteByID: [String: IncompleteCardItem] = [:]
+      for item in incompleteCardItems {
+        liveIncompleteByID[item.id] = item
+      }
+
+      var retainedIncompleteTargets: [ConfirmedBatchTarget] = []
+      for target in pendingBatchIncompleteTargets {
+        if let liveItem = liveIncompleteByID[target.id],
+          liveItem.isChecked,
+          liveItem.stateSignature == target.signature
+        {
+          retainedIncompleteTargets.append(target)
+        }
+      }
+
+      pendingBatchIncompleteTargets = retainedIncompleteTargets
+    }
   }
 
   private func pruneSavedUserSelections(

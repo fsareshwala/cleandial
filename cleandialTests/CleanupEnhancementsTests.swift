@@ -3713,4 +3713,169 @@ struct CleanupEnhancementsTests {
       ]
     )
   }
+
+  @MainActor
+  @Test
+  func batchMergeAndIncompleteConfirmationSnapshotsIgnoreNewArrivalsAndReconcileAcrossRefreshes()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    // 1. Incomplete cards: snapshot 2 ghost cards, then simulate a foreground refresh where
+    // ghost1 was filled in externally (no longer incomplete), ghost2 remained untouched, and
+    // ghost3 newly synced in (auto-checked). Confirming must delete ONLY ghost2, never ghost3.
+    let ghost1 = makeTestCNContact()
+    let ghost2 = makeTestCNContact()
+    let ghost3 = makeTestCNContact()
+    store.allRecords = [
+      .phonelessContact(ghost1),
+      .phonelessContact(ghost2),
+    ]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(viewModel.selectedIncompleteCardCount == 2)
+
+    let initialIncompleteSnapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
+    #expect(initialIncompleteSnapshot.count == 2)
+    #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 2)
+
+    // Mid-confirmation refresh: ghost1 disappears (filled in externally), ghost3 arrives auto-checked.
+    store.allRecords = [
+      .phonelessContact(ghost2),
+      .phonelessContact(ghost3),
+    ]
+    await viewModel.getContacts()
+
+    #expect(viewModel.selectedIncompleteCardCount == 2)
+    #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 1)
+    #expect(viewModel.pendingBatchIncompleteTargets.map(\.id) == [ghost2.identifier])
+
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(store.deletedBatches.count == 1)
+    #expect(store.deletedBatches[0].map(\.identifier) == [ghost2.identifier])
+
+    // If ALL snapshotted incomplete cards change or disappear externally during a mid-confirmation
+    // refresh, the pending confirmation auto-clears to 0 and confirming is a safe no-op even when
+    // another auto-checked ghost card arrived.
+    let ghost4 = makeTestCNContact()
+    store.allRecords = [.phonelessContact(ghost3)]
+    await viewModel.getContacts()
+
+    viewModel.prepareBatchIncompleteRemovalConfirmation()
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 1)
+
+    let editedGhost3Mutable = ghost3.mutableCopy() as! CNMutableContact
+    editedGhost3Mutable.givenName = "Filled In Externally"
+    let editedGhost3 = editedGhost3Mutable.copy() as! CNContact
+    store.allRecords = [
+      .phonelessContact(editedGhost3),
+      .phonelessContact(ghost4),
+    ]
+    await viewModel.getContacts()
+
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 0)
+
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(store.deletedBatches.count == 1)
+
+    // 2. Duplicate groups: snapshot 1 checked duplicate group (dupA1 + dupA2), then simulate a
+    // foreground refresh that brings in a newly synced auto-checked duplicate group (dupB1 + dupB2).
+    // Confirming must merge ONLY group A and leave group B unmerged.
+    let dupA1 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Walker",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let dupA2 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Walker",
+      phones: [(label: CNLabelHome, value: "(415) 555-0101")]
+    )
+    let dupB1 = makeTestCNContact(
+      givenName: "Brian",
+      familyName: "Adams",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0102")]
+    )
+    let dupB2 = makeTestCNContact(
+      givenName: "Brian",
+      familyName: "Adams",
+      phones: [(label: CNLabelHome, value: "(415) 555-0102")]
+    )
+
+    store.allRecords =
+      makePhoneContacts(from: dupA1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dupA2).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+    #expect(viewModel.selectedDuplicateGroupCount == 1)
+    let groupAID = try #require(viewModel.duplicateGroups.first?.id)
+
+    let mergeSnapshot = viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(mergeSnapshot.map(\.id) == [groupAID])
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+
+    // Mid-confirmation refresh adds auto-checked duplicate group B.
+    store.allRecords =
+      makePhoneContacts(from: dupA1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dupA2).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dupB1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dupB2).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    #expect(viewModel.selectedDuplicateGroupCount == 2)
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+    #expect(viewModel.pendingBatchMergeTargets.map(\.id) == [groupAID])
+
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(store.mergedBatches.count == 1)
+    #expect(store.mergedBatches[0].count == 1)
+    let mergedInvolvedIDs = Set(
+      [store.mergedBatches[0][0].survivorIdentifier]
+        + store.mergedBatches[0][0].absorbedIdentifiers
+    )
+    #expect(mergedInvolvedIDs == [dupA1.identifier, dupA2.identifier])
+
+    // If a snapshotted duplicate group changes externally (e.g. one card's phone/email changes),
+    // the confirmation reconciles to 0 and never merges remaining unconfirmed groups.
+    store.allRecords =
+      makePhoneContacts(from: dupB1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dupB2).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+
+    let editedDupB2Mutable = dupB2.mutableCopy() as! CNMutableContact
+    editedDupB2Mutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "brian.new@corp.io" as NSString)
+    ]
+    let editedDupB2 = editedDupB2Mutable.copy() as! CNContact
+    store.allRecords =
+      makePhoneContacts(from: dupB1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: editedDupB2).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 0)
+
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(store.mergedBatches.count == 1)
+  }
 }

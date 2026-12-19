@@ -186,8 +186,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   stale attributes never carry across different names), **Winning Photo** (source-card-indexed
   labels +
   checkmarks), phone/email/address toggles (canonical address keys across primary switches, keeping
-  `>= 1` contact point), and **Reset**. `"Merge N Duplicate Groups"` CTA confirms via
-  `.confirmationDialog` and runs `ContactStoreService.mergeDuplicateGroups(_:)`
+  `>= 1` contact point), and **Reset**. `"Merge N Duplicate Groups"` CTA (disabled during active
+  scans) snapshots confirmed target IDs/signatures via `.confirmationDialog` (reconciling or
+  auto-dismissing across background refreshes without merging newly arrived groups) and runs
+  `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
   (`settingLabel`/`settingValue`; gates person-name attribute backfilling to compatible non-conflicting
   donors, preserves notes, extensions, vanity/SIP strings,
@@ -228,8 +230,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 ### 12. Empty, Ghost & Incomplete Contact Cleanup
 
-- `Incomplete` runs `IncompleteCardsEngine` (`IncompleteCardRowView`), confirming
-  `"Remove N Contacts"` CTA via `.confirmationDialog` (disclosing iOS note limits) →
+- `Incomplete` runs `IncompleteCardsEngine` (`IncompleteCardRowView`), snapshotting confirmed target
+  IDs/signatures on `"Remove N Contacts"` CTA via `.confirmationDialog` (disclosing iOS note limits,
+  reconciling or auto-dismissing across background refreshes, and never deleting newly arrived
+  auto-checked cards) →
   `ContactStoreService.deleteContacts(_:)` (`DeletedContactUndoSnapshot` undo `§13`,
   `.removeIncompleteCards`):
   - **Empty Ghost Cards (`Ready`, checked):** Zero name/org (including phonetic/Furigana,

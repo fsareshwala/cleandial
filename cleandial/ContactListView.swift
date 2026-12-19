@@ -43,7 +43,7 @@ struct ContactListView: View {
   @State private var selectedDetailContact: HydratedDetailContact?
   @State private var countryPickerTarget: CountryPickerTarget?
   @State private var duplicatePreviewTarget: DuplicatePreviewTarget?
-  @State private var pendingSingleMergeGroupID: String?
+  @State private var pendingSingleMergeTarget: ContactListViewModel.ConfirmedBatchTarget?
   @State private var showingMergeConfirmation: Bool = false
   @State private var showingIncompleteRemovalConfirmation: Bool = false
   @State private var showingIgnoredItemsSheet: Bool = false
@@ -90,6 +90,16 @@ struct ContactListView: View {
           duplicatePreviewTarget = nil
         }
       }
+      .onChange(of: viewModel.pendingMergeConfirmationCount) { _, remainingCount in
+        if showingMergeConfirmation && remainingCount == 0 && !isOperationInProgress {
+          showingMergeConfirmation = false
+        }
+      }
+      .onChange(of: viewModel.pendingIncompleteRemovalConfirmationCount) { _, remainingCount in
+        if showingIncompleteRemovalConfirmation && remainingCount == 0 && !isOperationInProgress {
+          showingIncompleteRemovalConfirmation = false
+        }
+      }
       .sheet(
         item: $selectedDetailContact,
         onDismiss: {
@@ -109,9 +119,9 @@ struct ContactListView: View {
       .sheet(
         item: $duplicatePreviewTarget,
         onDismiss: {
-          if let groupID = pendingSingleMergeGroupID {
-            pendingSingleMergeGroupID = nil
-            mergeSingleGroup(id: groupID)
+          if let target = pendingSingleMergeTarget {
+            pendingSingleMergeTarget = nil
+            mergeSingleGroup(target: target)
           }
         }
       ) { target in
@@ -122,7 +132,10 @@ struct ContactListView: View {
               viewModel.updateDuplicateGroupCustomization(updatedCustomization, for: group.id)
             },
             onMergeGroup: {
-              pendingSingleMergeGroupID = group.id
+              pendingSingleMergeTarget = ContactListViewModel.ConfirmedBatchTarget(
+                id: group.id,
+                signature: group.ignoreSignature
+              )
             }
           )
         }
@@ -187,6 +200,7 @@ struct ContactListView: View {
         }
 
         Button("Cancel", role: .cancel) {
+          viewModel.cancelBatchDuplicateMergeConfirmation()
         }
       } message: {
         Text(
@@ -203,6 +217,7 @@ struct ContactListView: View {
         }
 
         Button("Cancel", role: .cancel) {
+          viewModel.cancelBatchIncompleteRemovalConfirmation()
         }
       } message: {
         Text(
@@ -1265,7 +1280,7 @@ struct ContactListView: View {
   }
 
   private var mergeConfirmationTitle: String {
-    let count = viewModel.selectedDuplicateGroupCount
+    let count = viewModel.pendingMergeConfirmationCount
     if count == 1 {
       return "Merge 1 Duplicate Group?"
     } else {
@@ -1274,7 +1289,7 @@ struct ContactListView: View {
   }
 
   private var incompleteRemovalConfirmationTitle: String {
-    let count = viewModel.selectedIncompleteCardCount
+    let count = viewModel.pendingIncompleteRemovalConfirmationCount
     if count == 1 {
       return "Remove 1 Incomplete Contact?"
     } else {
@@ -1387,7 +1402,7 @@ struct ContactListView: View {
       .frame(maxWidth: .infinity, minHeight: 28)
     }
     .tint(bottomActionTint)
-    .disabled(selectedCount == 0 || isOperationInProgress)
+    .disabled(selectedCount == 0 || isOperationInProgress || viewModel.isLoading)
 
     Group {
       if #available(iOS 26.0, *) {
@@ -1486,7 +1501,7 @@ struct ContactListView: View {
   }
 
   private func performPrimaryAction() {
-    guard !isOperationInProgress else {
+    guard !isOperationInProgress && !viewModel.isLoading else {
       return
     }
 
@@ -1506,7 +1521,10 @@ struct ContactListView: View {
         isOperationInProgress = false
       }
     case .duplicates:
-      showingMergeConfirmation = true
+      let snapshot = viewModel.prepareBatchDuplicateMergeConfirmation()
+      if !snapshot.isEmpty {
+        showingMergeConfirmation = true
+      }
     case .invalidContacts:
       break
     case .cardPolish:
@@ -1516,7 +1534,10 @@ struct ContactListView: View {
         isOperationInProgress = false
       }
     case .incompleteCards:
-      showingIncompleteRemovalConfirmation = true
+      let snapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
+      if !snapshot.isEmpty {
+        showingIncompleteRemovalConfirmation = true
+      }
     }
   }
 
@@ -1524,16 +1545,19 @@ struct ContactListView: View {
     overlayActivity = .primaryCategoryAction
     isOperationInProgress = true
     Task {
-      await viewModel.mergeSelectedDuplicates()
+      await viewModel.confirmPendingBatchDuplicateMerge()
       isOperationInProgress = false
     }
   }
 
-  private func mergeSingleGroup(id groupID: String) {
+  private func mergeSingleGroup(target: ContactListViewModel.ConfirmedBatchTarget) {
     overlayActivity = .primaryCategoryAction
     isOperationInProgress = true
     Task {
-      await viewModel.mergeSingleDuplicateGroup(id: groupID)
+      await viewModel.mergeSingleDuplicateGroup(
+        id: target.id,
+        expectedSignature: target.signature
+      )
       isOperationInProgress = false
     }
   }
@@ -1542,7 +1566,7 @@ struct ContactListView: View {
     overlayActivity = .primaryCategoryAction
     isOperationInProgress = true
     Task {
-      await viewModel.removeSelectedIncompleteCards()
+      await viewModel.confirmPendingBatchIncompleteRemoval()
       isOperationInProgress = false
     }
   }
