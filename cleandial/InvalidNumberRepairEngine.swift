@@ -485,6 +485,7 @@ enum InvalidNumberAnalyzer {
     guard
       !sanitized.isEmpty
         && !sanitized.contains("@")
+        && !CountryCodeResolver.containsTildeRangeCharacter(sanitized)
         && hasBalancedGroupingDelimiters(in: sanitized)
     else {
       return nil
@@ -884,6 +885,7 @@ enum InvalidNumberAnalyzer {
     guard
       !sanitized.isEmpty
         && !sanitized.contains("@")
+        && !CountryCodeResolver.containsTildeRangeCharacter(sanitized)
         && hasBalancedGroupingDelimiters(in: sanitized)
     else {
       return nil
@@ -1175,6 +1177,10 @@ enum InvalidNumberAnalyzer {
       return "Invalid +0 country prefix"
     }
 
+    if hasTildePhoneRange(in: sanitized) {
+      return "Phone number range"
+    }
+
     let hasLetters = sanitized.unicodeScalars.contains { $0.properties.isAlphabetic }
     let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
     let bodyHasLetters = split.body.unicodeScalars.contains { $0.properties.isAlphabetic }
@@ -1199,6 +1205,54 @@ enum InvalidNumberAnalyzer {
     }
 
     return "Unrecognized number format"
+  }
+
+  private static func hasTildePhoneRange(in sanitized: String) -> Bool {
+    let scalars = sanitized.unicodeScalars
+    guard
+      let firstTildeIndex = scalars.firstIndex(where: { scalar in
+        return CountryCodeResolver.isTildeRangeScalar(scalar)
+      })
+    else {
+      return false
+    }
+
+    var afterTildeIndex = scalars.index(after: firstTildeIndex)
+    while afterTildeIndex < scalars.endIndex
+      && CountryCodeResolver.isTildeRangeScalar(scalars[afterTildeIndex])
+    {
+      afterTildeIndex = scalars.index(after: afterTildeIndex)
+    }
+
+    let beforeTilde = String(scalars[..<firstTildeIndex])
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let afterTilde = String(scalars[afterTildeIndex...])
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let beforeBody = CountryCodeResolver.splitPhoneBodyAndExtension(from: beforeTilde).body
+    let afterBody = CountryCodeResolver.splitPhoneBodyAndExtension(from: afterTilde).body
+
+    let beforeHasLetters = beforeBody.unicodeScalars.contains { scalar in
+      return scalar.properties.isAlphabetic
+    }
+    let afterHasLetters = afterBody.unicodeScalars.contains { scalar in
+      return scalar.properties.isAlphabetic
+    }
+    if beforeHasLetters
+      || afterHasLetters
+      || beforeBody.contains(":")
+      || afterBody.contains(":")
+    {
+      return false
+    }
+
+    let beforeDigits = CountryCodeResolver.extractAllASCIIDigits(from: beforeTilde)
+    let afterDigits = CountryCodeResolver.extractAllASCIIDigits(from: afterTilde)
+    if !beforeDigits.isEmpty && !afterDigits.isEmpty {
+      return true
+    } else {
+      return false
+    }
   }
 
   private static func findPhoneIndex(

@@ -4942,4 +4942,185 @@ struct CleanupEnhancementsTests {
       #expect(viewModel.filteredInvalidNumberItems.isEmpty)
     }
   }
+
+  @Test
+  func unsplitTildeLineRangesAreRejectedAcrossAllEnginesWithoutFusingEndpoints() throws {
+    let rangeCases: [(raw: String, region: String)] = [
+      ("+49 30 12-00~12-09", "DE"),
+      ("030 12-00~12-09", "DE"),
+      ("+49 30 12345~9 ext. 10", "DE"),
+      ("030 12345~9 ext. 10", "DE"),
+      ("+49 30 12345∼9", "DE"),
+      ("030 12345⁓9", "DE"),
+      ("+49 30 12345～9", "DE"),
+      ("+49 30 12345˜9", "DE"),
+      ("+81 3-1234-5670~9", "JP"),
+      ("+81 3-1234-5670〜9", "JP"),
+      ("03-1234-5670〰9", "JP"),
+      ("+49 30 1234-0000~1234-0009", "DE"),
+      ("+49 30 12345 ext. 10~19", "DE"),
+      ("030 12345~9", "DE"),
+    ]
+
+    // 1. Contact.init, CountryCodeResolver, and InvalidNumberAnalyzer all reject unsplit tilde
+    // ranges without fusing range endpoints into valid subscriber numbers, and diagnose them as
+    // "Phone number range".
+    for rangeCase in rangeCases {
+      let card = makeTestCNContact(
+        givenName: "Tilde",
+        familyName: "Range",
+        phones: [(label: CNLabelWork, value: rangeCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(!contact.hasValidPhoneNumber)
+      #expect(!contact.needsFormatting())
+      #expect(contact.formattedPhoneNumberIfNeeded() == nil)
+      #expect(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: rangeCase.region
+        ) == nil
+      )
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: rangeCase.region
+        ) == nil
+      )
+      #expect(CountryCodeResolver.compatibleOverrideRegionCodes(for: contact).isEmpty)
+
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: rangeCase.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+      #expect(analyzed.proposedPreview == nil)
+      #expect(analyzed.diagnosis == "Phone number range")
+    }
+
+    // 2. AddressBookCountryProfile never counts explicit-plus tilde ranges toward region frequency
+    // or prefix statistics.
+    let deTildeCard = makeTestCNContact(
+      givenName: "Berlin",
+      familyName: "Switchboard",
+      phones: [
+        (label: CNLabelWork, value: "+49 30 12-00~12-09"),
+        (label: CNLabelWork, value: "+49 30 12345∼9"),
+      ]
+    )
+    let builtProfile = AddressBookCountryProfile.build(
+      from: makePhoneContacts(from: deTildeCard),
+      additionalDeviceContacts: [deTildeCard]
+    )
+    #expect(builtProfile.regionCounts["DE"] == nil)
+    #expect(builtProfile.siblingRegionsByContactID[deTildeCard.identifier] == nil)
+    #expect(builtProfile.prefix3CountsByRegion["DE"] == nil)
+    #expect(builtProfile.prefix4CountsByRegion["DE"] == nil)
+
+    // 3. CardPolishEngine never collapses a tilde range into its fused-digit counterpart or
+    // upgrades a blank label from a fused parse.
+    let sameCardWithRangeAndFused = makeTestCNContact(
+      givenName: "Office",
+      familyName: "Lines",
+      phones: [
+        (label: "", value: "+49 30 12345~9"),
+        (label: CNLabelWork, value: "+49 30 123459"),
+        (label: CNLabelOther, value: "030 12-00~12-09"),
+        (label: CNLabelWork, value: "+49 30 12001209"),
+      ]
+    )
+    let polishItems = CardPolishEngine.detectItems(
+      from: [sameCardWithRangeAndFused],
+      defaultRegionCode: "DE",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(polishItems.isEmpty)
+
+    // 4. DuplicateDetector never matches a tilde range card against a card holding the fused
+    // subscriber digits, and ContactMerger preserves both phones verbatim when cards share an
+    // email address.
+    let rangeHotelCard = makeTestCNContact(
+      givenName: "Tokyo",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "+81 3-1234-5670~9")]
+    )
+    let fusedHotelCard = makeTestCNContact(
+      givenName: "Osaka",
+      familyName: "Branch",
+      phones: [(label: CNLabelWork, value: "+81 3-1234-56709")]
+    )
+    let berlinRangeCard = makeTestCNContact(
+      givenName: "Berlin",
+      familyName: "HQ",
+      phones: [(label: CNLabelWork, value: "030 12345⁓9")]
+    )
+    let berlinFusedCard = makeTestCNContact(
+      givenName: "Munich",
+      familyName: "Office",
+      phones: [(label: CNLabelWork, value: "+49 30 123459")]
+    )
+    let noFalseDupGroups = DuplicateDetector.detectGroups(
+      from: [rangeHotelCard, fusedHotelCard, berlinRangeCard, berlinFusedCard],
+      defaultRegionCode: "DE"
+    )
+    #expect(noFalseDupGroups.isEmpty)
+
+    let sharedEmailRangeCard = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Vogel",
+      phones: [(label: CNLabelWork, value: "+49 30 12345~9")],
+      emails: [(label: CNLabelWork, value: "clara@example.de")]
+    )
+    let sharedEmailFusedCard = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Vogel",
+      phones: [(label: CNLabelWork, value: "+49 30 123459")],
+      emails: [(label: CNLabelWork, value: "clara@example.de")]
+    )
+    let emailMergedGroups = DuplicateDetector.detectGroups(
+      from: [sharedEmailRangeCard, sharedEmailFusedCard],
+      defaultRegionCode: "DE"
+    )
+    let mergedCard = try #require(emailMergedGroups.first?.mergeOperation.survivorMutableContact)
+    #expect(mergedCard.phoneNumbers.count == 2)
+    #expect(
+      Set(mergedCard.phoneNumbers.map(\.value.stringValue)) == [
+        "+49 30 12345~9",
+        "+49 30 123459",
+      ]
+    )
+
+    // 5. InvalidNumberAnalyzer never repairs label-annotated, vanity, or multi-number strings
+    // containing tilde ranges into fused subscriber numbers, while preserving non-range diagnoses.
+    let nonRepairableWithTilde: [(raw: String, expectedDiagnosis: String)] = [
+      ("+49 30 12345~9 Fax", "Contains non-phone text"),
+      ("+49 30 123-ABCD~9", "Contains non-phone text"),
+      ("+49 30 12345~9 / +49 30 987654", "Phone number range"),
+      ("Call 9am~5pm", "Contains non-phone text"),
+      ("10:00~18:00", "Unrecognized number format"),
+      ("+049 30 12345~9", "Invalid +0 country prefix"),
+    ]
+    for testCase in nonRepairableWithTilde {
+      let card = makeTestCNContact(
+        givenName: "Edge",
+        familyName: "Tilde",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(!contact.hasValidPhoneNumber)
+
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: "DE",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+      #expect(analyzed.proposedPreview == nil)
+      #expect(analyzed.diagnosis == testCase.expectedDiagnosis)
+    }
+  }
 }

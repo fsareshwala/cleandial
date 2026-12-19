@@ -959,6 +959,10 @@ enum CountryCodeResolver {
       return false
     }
 
+    if hasUnsupportedPhoneCharacters(in: sanitized) {
+      return false
+    }
+
     let split = splitPhoneBodyAndExtension(from: sanitized)
     if (parsed.numberExtension ?? "") != (split.extensionDigits ?? "") {
       return false
@@ -1013,7 +1017,8 @@ enum CountryCodeResolver {
     }
 
     // Never auto-rewrite DTMF conference pause/wait strings ("," or ";"), service shortcodes ("*", "#"),
-    // arbitrary alphabetic annotations, or non-decimal symbols ("①", "²").
+    // unsplit tilde line ranges ("~", "⁓", "∼", "～", "˜", "〜"), arbitrary alphabetic annotations, or
+    // non-decimal symbols ("①", "²").
     if hasUnsupportedPhoneCharacters(in: sanitized) {
       return nil
     }
@@ -2578,7 +2583,42 @@ enum CountryCodeResolver {
     return digits
   }
 
+  /// ASCII and Unicode tilde / wave-dash scalars used to write unsplit phone line or extension
+  /// ranges (such as `"+49 30 12-00~12-09"`, `"030 12345⁓9"`, or `"+81 3-1234-5670〜9"`), which
+  /// `PhoneNumberKit` would otherwise strip in the phone body or reinterpret as an extension.
+  private static let tildeRangeScalars: Set<UInt32> = [
+    0x007E,
+    0x02DC,
+    0x2053,
+    0x223C,
+    0x301C,
+    0x3030,
+    0xFF5E,
+  ]
+
+  static func isTildeRangeScalar(_ scalar: UnicodeScalar) -> Bool {
+    if tildeRangeScalars.contains(scalar.value) {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  static func containsTildeRangeCharacter(_ rawOrSanitized: String) -> Bool {
+    for scalar in rawOrSanitized.unicodeScalars {
+      if isTildeRangeScalar(scalar) {
+        return true
+      }
+    }
+
+    return false
+  }
+
   private static func containsUnsupportedDialControlCharacters(_ text: String) -> Bool {
+    if containsTildeRangeCharacter(text) {
+      return true
+    }
+
     let withoutExtn = splitPhoneBodyAndExtension(from: text).body
     for ch in withoutExtn {
       if ch == "," || ch == ";" || ch == "*" || ch == "#" {

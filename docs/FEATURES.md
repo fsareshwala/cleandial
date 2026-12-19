@@ -55,7 +55,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `+(CC)` / `(+CC)` / `+[CC]` / `[+CC]` parens/brackets, and 1–7 digit extensions (`ext.`,
   `extn.`, `x`, `#`, `, ext.`, `;ext=`, `(ext. ...)`, `[ext. ...]`), rejecting
   `+0...` / `(+0)...` / `[+0]...`, non-CC `+(areaCode)` / `(+areaCode)` / `+[areaCode]` /
-  `[+areaCode]` or cross-mismatched prefixes, unsplit `~` ranges, domestic-only `"NA"`
+  `[+areaCode]` or cross-mismatched prefixes, unsplit ASCII/Unicode tilde (`~`, `⁓`, `∼`, `～`,
+  `˜`, `〜`, `〰`) line or extension ranges, domestic-only `"NA"`
   international formats, multi-leading-zero truncations, and DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
@@ -104,8 +105,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     **Move to Email** → `emailAddresses`.
   - **Short / service codes** (non-`+` `*`/`#` with 1–8 digits, or 3–6 digits): **Keep Code**
     (`§13`).
-  - **Other typos**: `Empty phone number`, `Invalid +0 country prefix`, `Too short`, `Too long`,
-    `Contains non-phone text`, `Unrecognized number format` + **Edit** (`AGENTS.md §3`).
+  - **Other typos**: `Empty phone number`, `Invalid +0 country prefix`, `Phone number range`,
+    `Too short`, `Too long`, `Contains non-phone text`, `Unrecognized number format` + **Edit**
+    (`AGENTS.md §3`).
 - **Rationale:** Repairs common invalid patterns in one reversible tap without
   `CNContactViewController` round-trips.
 - **Files:** `InvalidNumberRepairEngine.swift`, `CountryCodeInference.swift`,
