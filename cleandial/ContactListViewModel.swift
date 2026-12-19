@@ -918,13 +918,45 @@ final class ContactListViewModel {
     }
 
     let result = await contactStore.applyUndoOperation(latest.operation)
+    let shouldPopEntry: Bool
     if result.succeededCount > 0 {
-      undoStack.removeFirst()
-      latestUndoBannerTitle = nil
-      analytics.log(.undoCleanup)
+      shouldPopEntry = true
+    } else if result.failedCount == 0 && result.missingTargetCount > 0 {
+      shouldPopEntry = true
+    } else {
+      shouldPopEntry = false
     }
 
-    recordSaveErrorIfNeeded(result: result, itemLabel: "undo change")
+    if shouldPopEntry {
+      undoStack.removeFirst()
+      if !result.recreatedIdentifierMap.isEmpty {
+        for index in undoStack.indices {
+          undoStack[index] = undoStack[index].remappingIdentifiers(
+            result.recreatedIdentifierMap
+          )
+        }
+      }
+
+      latestUndoBannerTitle = nil
+      if result.succeededCount > 0 {
+        analytics.log(.undoCleanup)
+      }
+    }
+
+    if result.failedCount > 0 {
+      recordSaveErrorIfNeeded(result: result, itemLabel: "undo change")
+    } else if result.missingTargetCount > 0 {
+      let contactPhrase: String
+      if result.missingTargetCount == 1 {
+        contactPhrase = "1 contact was"
+      } else {
+        contactPhrase = "\(result.missingTargetCount) contacts were"
+      }
+
+      operationErrorMessage =
+        "\(contactPhrase) deleted outside Clean Dial and could not be restored."
+    }
+
     await reloadContactsAfterChange()
   }
 
@@ -1333,7 +1365,7 @@ final class ContactListViewModel {
       pushUndoEntry(
         title: "Repaired \(item.contact.name)",
         detail: "\(item.contact.phoneNumber) → \(item.proposedPreview ?? "Updated")",
-        operation: .restoreModifiedContacts([originalContact])
+        operation: .makeRestoreModified([originalContact])
       )
       analytics.log(.repairInvalidContact(kind: action.analyticsKind))
     }
@@ -1420,7 +1452,7 @@ final class ContactListViewModel {
         pushUndoEntry(
           title: "Polished \(result.succeededCount) \(cardWord)",
           detail: "Reverts card field, label, and name changes",
-          operation: .restoreModifiedContacts(recordedOriginals)
+          operation: .makeRestoreModified(recordedOriginals)
         )
       }
 
@@ -1562,7 +1594,7 @@ final class ContactListViewModel {
         pushUndoEntry(
           title: "Formatted \(result.succeededCount) \(numWord)",
           detail: "Restores previous unformatted phone strings",
-          operation: .restoreModifiedContacts(recordedOriginals)
+          operation: .makeRestoreModified(recordedOriginals)
         )
       }
 
@@ -1620,7 +1652,7 @@ final class ContactListViewModel {
         pushUndoEntry(
           title: "Added country codes to \(result.succeededCount) \(numWord)",
           detail: "Restores original phone numbers without country codes",
-          operation: .restoreModifiedContacts(recordedOriginals)
+          operation: .makeRestoreModified(recordedOriginals)
         )
       }
 

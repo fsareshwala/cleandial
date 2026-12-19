@@ -61,16 +61,22 @@ struct ContactAccountContainer: Equatable, Identifiable, Sendable {
 struct SaveOperationResult: Equatable, Sendable {
   let succeededCount: Int
   let failedCount: Int
+  let missingTargetCount: Int
   let succeededIdentifiers: Set<String>
+  let recreatedIdentifierMap: [String: String]
 
   init(
     succeededCount: Int,
     failedCount: Int,
-    succeededIdentifiers: Set<String> = []
+    missingTargetCount: Int = 0,
+    succeededIdentifiers: Set<String> = [],
+    recreatedIdentifierMap: [String: String] = [:]
   ) {
     self.succeededCount = succeededCount
     self.failedCount = failedCount
+    self.missingTargetCount = missingTargetCount
     self.succeededIdentifiers = succeededIdentifiers
+    self.recreatedIdentifierMap = recreatedIdentifierMap
   }
 
   static let empty = SaveOperationResult(succeededCount: 0, failedCount: 0)
@@ -752,22 +758,29 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   private static func restoreContacts(
-    _ snapshots: [CNContact],
+    _ snapshots: [ModifiedContactUndoSnapshot],
     in store: CNContactStore
   ) -> SaveOperationResult {
     let keys = bulkEnumerationKeys()
     var succeeded = 0
     var failed = 0
+    var missingTargets = 0
 
-    for snapshot in snapshots {
+    for item in snapshots {
       guard
         let liveContact = fetchStoredContact(
-          withIdentifier: snapshot.identifier,
+          withIdentifier: item.targetIdentifier,
           keysToFetch: keys,
           in: store
-        ),
+        )
+      else {
+        missingTargets += 1
+        continue
+      }
+
+      guard
         let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
-        let snapshotMutable = snapshot.mutableCopy() as? CNMutableContact
+        let snapshotMutable = item.snapshot.mutableCopy() as? CNMutableContact
       else {
         failed += 1
         continue
@@ -785,7 +798,11 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
-    return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+    return SaveOperationResult(
+      succeededCount: succeeded,
+      failedCount: failed,
+      missingTargetCount: missingTargets
+    )
   }
 
   private static func recreateContacts(
@@ -801,6 +818,8 @@ struct ContactStoreService: ContactStoreProviding {
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
     var succeeded = 0
     var failed = 0
+    var recreatedIdentifierMap: [String: String] = [:]
+    var firstNewIDBySourceTarget: [String: String] = [:]
 
     for item in snapshots {
       // Never mint a duplicate copy if the original record was never actually deleted.
@@ -835,6 +854,14 @@ struct ContactStoreService: ContactStoreProviding {
         }
       }
 
+      let newIdentifier = fresh.identifier
+      if !newIdentifier.isEmpty {
+        recreatedIdentifierMap[item.contact.identifier] = newIdentifier
+        if firstNewIDBySourceTarget[item.sourceTargetIdentifier] == nil {
+          firstNewIDBySourceTarget[item.sourceTargetIdentifier] = newIdentifier
+        }
+      }
+
       for groupID in item.groupIdentifiers {
         if let group = groupsByID[groupID] {
           let groupRequest = CNSaveRequest()
@@ -844,7 +871,20 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
-    return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+    for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
+    where recreatedIdentifierMap[sourceTargetID] == nil {
+      let predicate = CNContact.predicateForContacts(withIdentifiers: [firstNewID])
+      let unifiedID =
+        (try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first?.identifier)
+        ?? firstNewID
+      recreatedIdentifierMap[sourceTargetID] = unifiedID
+    }
+
+    return SaveOperationResult(
+      succeededCount: succeeded,
+      failedCount: failed,
+      recreatedIdentifierMap: recreatedIdentifierMap
+    )
   }
 
   private static func revertMerges(
@@ -853,6 +893,8 @@ struct ContactStoreService: ContactStoreProviding {
   ) -> SaveOperationResult {
     var succeeded = 0
     var failed = 0
+    var missingTargets = 0
+    var combinedRecreatedMap: [String: String] = [:]
 
     for merge in merges {
       var fetchKeys = bulkEnumerationKeys()
@@ -862,10 +904,28 @@ struct ContactStoreService: ContactStoreProviding {
 
       guard
         let liveSurvivor = fetchStoredContact(
-          withIdentifier: merge.originalSurvivor.identifier,
+          withIdentifier: merge.survivorTargetIdentifier,
           keysToFetch: fetchKeys,
           in: store
-        ),
+        )
+      else {
+        let recreatedOnlyOutcome = recreateContacts(merge.absorbedSnapshots, in: store)
+        for (oldID, newID) in recreatedOnlyOutcome.recreatedIdentifierMap {
+          combinedRecreatedMap[oldID] = newID
+        }
+
+        if recreatedOnlyOutcome.failedCount > 0 {
+          failed += 1
+        } else if recreatedOnlyOutcome.succeededCount > 0 {
+          succeeded += 1
+        } else {
+          missingTargets += 1
+        }
+
+        continue
+      }
+
+      guard
         let liveMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
         let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact
       else {
@@ -876,6 +936,10 @@ struct ContactStoreService: ContactStoreProviding {
       // Recreate absorbed cards before stripping merged fields off the survivor so a recreation
       // failure never loses absorbed contact data.
       let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: store)
+      for (oldID, newID) in recreatedOutcome.recreatedIdentifierMap {
+        combinedRecreatedMap[oldID] = newID
+      }
+
       guard recreatedOutcome.failedCount == 0 else {
         failed += 1
         continue
@@ -900,7 +964,12 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
-    return SaveOperationResult(succeededCount: succeeded, failedCount: failed)
+    return SaveOperationResult(
+      succeededCount: succeeded,
+      failedCount: failed,
+      missingTargetCount: missingTargets,
+      recreatedIdentifierMap: combinedRecreatedMap
+    )
   }
 
   private static func prepareSurvivorForSave(

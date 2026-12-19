@@ -5,6 +5,18 @@ import UniformTypeIdentifiers
 
 // MARK: - In-Memory Session Undo Models
 
+/// Pre-edit snapshot of a modified contact card along with its active target identifier, which
+/// updates if a subsequent deletion or merge undo recreates the card under a new identifier.
+struct ModifiedContactUndoSnapshot: @unchecked Sendable {
+  let snapshot: CNContact
+  var targetIdentifier: String
+
+  init(snapshot: CNContact, targetIdentifier: String? = nil) {
+    self.snapshot = snapshot
+    self.targetIdentifier = targetIdentifier ?? snapshot.identifier
+  }
+}
+
 /// Pre-deletion snapshot of a contact card along with its originating container and group IDs so
 /// session undo can recreate absorbed or removed cards without persisting PII to disk.
 struct DeletedContactUndoSnapshot: @unchecked Sendable {
@@ -12,7 +24,7 @@ struct DeletedContactUndoSnapshot: @unchecked Sendable {
   let imageData: Data?
   let containerIdentifier: String?
   let groupIdentifiers: [String]
-  let sourceTargetIdentifier: String
+  var sourceTargetIdentifier: String
 
   init(
     contact: CNContact,
@@ -32,19 +44,22 @@ struct DeletedContactUndoSnapshot: @unchecked Sendable {
 /// Pre-edit snapshot of a survivor card prior to an atomic duplicate merge.
 struct MergeGroupUndoSnapshot: @unchecked Sendable {
   let originalSurvivor: CNContact
+  var survivorTargetIdentifier: String
   let originalSurvivorImageData: Data?
   let survivorOriginallyHadPhoto: Bool
   let photoWasDonated: Bool
-  let absorbedSnapshots: [DeletedContactUndoSnapshot]
+  var absorbedSnapshots: [DeletedContactUndoSnapshot]
 
   init(
     originalSurvivor: CNContact,
+    survivorTargetIdentifier: String? = nil,
     originalSurvivorImageData: Data? = nil,
     survivorOriginallyHadPhoto: Bool,
     photoWasDonated: Bool,
     absorbedSnapshots: [DeletedContactUndoSnapshot]
   ) {
     self.originalSurvivor = originalSurvivor
+    self.survivorTargetIdentifier = survivorTargetIdentifier ?? originalSurvivor.identifier
     self.originalSurvivorImageData = originalSurvivorImageData
     self.survivorOriginallyHadPhoto = survivorOriginallyHadPhoto
     self.photoWasDonated = photoWasDonated
@@ -54,9 +69,68 @@ struct MergeGroupUndoSnapshot: @unchecked Sendable {
 
 /// Reversible mutation payload held strictly in memory while Clean Dial is open.
 enum ContactUndoOperation: @unchecked Sendable {
-  case restoreModifiedContacts([CNContact])
+  case restoreModifiedContacts([ModifiedContactUndoSnapshot])
   case recreateDeletedContacts([DeletedContactUndoSnapshot])
   case revertDuplicateMerges([MergeGroupUndoSnapshot])
+
+  static func makeRestoreModified(_ contacts: [CNContact]) -> ContactUndoOperation {
+    let items = contacts.map { contact in
+      ModifiedContactUndoSnapshot(snapshot: contact)
+    }
+    return .restoreModifiedContacts(items)
+  }
+
+  func remappingIdentifiers(_ mapping: [String: String]) -> ContactUndoOperation {
+    guard !mapping.isEmpty else {
+      return self
+    }
+
+    switch self {
+    case .restoreModifiedContacts(let items):
+      let updated = items.map { item -> ModifiedContactUndoSnapshot in
+        if let replacementID = mapping[item.targetIdentifier] {
+          var copy = item
+          copy.targetIdentifier = replacementID
+          return copy
+        }
+
+        return item
+      }
+      return .restoreModifiedContacts(updated)
+
+    case .recreateDeletedContacts(let snapshots):
+      let updated = snapshots.map { item -> DeletedContactUndoSnapshot in
+        if let replacementID = mapping[item.sourceTargetIdentifier] {
+          var copy = item
+          copy.sourceTargetIdentifier = replacementID
+          return copy
+        }
+
+        return item
+      }
+      return .recreateDeletedContacts(updated)
+
+    case .revertDuplicateMerges(let merges):
+      let updated = merges.map { merge -> MergeGroupUndoSnapshot in
+        var copy = merge
+        if let replacementID = mapping[copy.survivorTargetIdentifier] {
+          copy.survivorTargetIdentifier = replacementID
+        }
+
+        copy.absorbedSnapshots = copy.absorbedSnapshots.map { absorbed -> DeletedContactUndoSnapshot in
+          if let replacementID = mapping[absorbed.sourceTargetIdentifier] {
+            var updatedAbsorbed = absorbed
+            updatedAbsorbed.sourceTargetIdentifier = replacementID
+            return updatedAbsorbed
+          }
+
+          return absorbed
+        }
+        return copy
+      }
+      return .revertDuplicateMerges(updated)
+    }
+  }
 }
 
 /// User-facing entry in the in-memory session undo stack.
@@ -79,6 +153,16 @@ struct CleanupUndoEntry: Identifiable, @unchecked Sendable {
     self.detail = detail
     self.timestamp = timestamp
     self.operation = operation
+  }
+
+  func remappingIdentifiers(_ mapping: [String: String]) -> CleanupUndoEntry {
+    return CleanupUndoEntry(
+      id: id,
+      title: title,
+      detail: detail,
+      timestamp: timestamp,
+      operation: operation.remappingIdentifiers(mapping)
+    )
   }
 }
 

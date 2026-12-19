@@ -1351,4 +1351,74 @@ struct CleanupEnhancementsTests {
     #expect(resolved[unifiedA.identifier]?.count == 2)
     #expect(resolved[unifiedB.identifier]?.count == 1)
   }
+
+  @MainActor
+  @Test func sessionUndoRemapsRecreatedContactIDsAndPopsExternallyDeletedTargets() async {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    // Step 1: Format a nameless phone card ("+14155550100" -> "+1 415-555-0100").
+    let namelessOriginal = makeTestCNContact(
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550100")]
+    )
+    store.allRecords = makePhoneContacts(from: namelessOriginal).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    await viewModel.saveContacts()
+    #expect(viewModel.undoStack.count == 1)
+
+    // Step 2: Remove that same card from Incomplete (after checking Needs Review).
+    let namelessFormatted = (namelessOriginal.mutableCopy() as! CNMutableContact)
+    namelessFormatted.phoneNumbers = [
+      namelessOriginal.phoneNumbers[0].settingValue(
+        CNPhoneNumber(stringValue: "+1 415-555-0100")
+      )
+    ]
+    store.allRecords = makePhoneContacts(from: namelessFormatted.copy() as! CNContact)
+      .map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+    let incompleteID = try! #require(viewModel.incompleteCardItems.first?.id)
+    viewModel.toggleIncompleteCardSelection(for: incompleteID)
+    await viewModel.removeSelectedIncompleteCards()
+    #expect(viewModel.undoStack.count == 2)
+
+    // Undo #1 recreates the deleted card with a brand-new CNContact.identifier -> remaps Entry 1!
+    let newlyMintedID = "recreated-\(UUID().uuidString)"
+    store.simulatedUndoResult = SaveOperationResult(
+      succeededCount: 1,
+      failedCount: 0,
+      recreatedIdentifierMap: [namelessOriginal.identifier: newlyMintedID]
+    )
+    await viewModel.undoLastAction()
+    #expect(viewModel.undoStack.count == 1)
+
+    if case .restoreModifiedContacts(let remainingSnapshots) = viewModel.undoStack[0].operation {
+      #expect(remainingSnapshots.map(\.targetIdentifier) == [newlyMintedID])
+      #expect(remainingSnapshots[0].snapshot.phoneNumbers[0].value.stringValue == "+14155550100")
+    } else {
+      Issue.record("Expected remapped restoreModifiedContacts entry")
+    }
+
+    // If that contact is later deleted externally in iOS Contacts (missingTargetCount == 1, failedCount == 0),
+    // Undo pops the unrecoverable entry and alerts the user instead of deadlocking undoStack.
+    store.simulatedUndoResult = SaveOperationResult(
+      succeededCount: 0,
+      failedCount: 0,
+      missingTargetCount: 1
+    )
+    await viewModel.undoLastAction()
+    #expect(viewModel.undoStack.isEmpty)
+    #expect(viewModel.operationErrorMessage?.contains("deleted outside Clean Dial") == true)
+  }
 }
