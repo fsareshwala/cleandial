@@ -3365,4 +3365,142 @@ struct CleanupEnhancementsTests {
     #expect(jDoeEnriched.nickname == "Johnny")
     #expect(jDoeEnriched.previousFamilyName == "Smith")
   }
+
+  @Test
+  func zeroZeroIDDDoesNotFabricateNonexistent00CCCarrierPrefixesAcrossDefaultRegions() throws {
+    // 1. Standard ITU "00CC ..." numbers ("0044 20 3456 7890", "0049 1512 3456789",
+    // "0033 2 99 52 34 56") must never treat "0044", "0049", or "0033" as 4-digit carrier IDD
+    // prefixes (which previously sliced Egypt +20, US +1 512, and Greenland +299), resolving at
+    // .high confidence across all default countries.
+    let ituCases: [(raw: String, expectedRegion: String, expectedE164: String)] = [
+      ("0044 20 3456 7890", "GB", "+442034567890"),
+      ("0049 1512 3456789", "DE", "+4915123456789"),
+      ("0033 2 99 52 34 56", "FR", "+33299523456"),
+    ]
+    for ituCase in ituCases {
+      let card = makeTestCNContact(
+        givenName: "ITU",
+        familyName: "Standard",
+        phones: [(label: CNLabelWork, value: ituCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      for defaultRegion in ["US", "GB", "DE", "SG", "AU", "BR"] {
+        let resolved = try #require(
+          CountryCodeResolver.resolve(for: contact, defaultRegionCode: defaultRegion)
+        )
+        #expect(resolved.confidence == .high)
+        #expect(resolved.selectedCandidate.regionCode == ituCase.expectedRegion)
+        #expect(resolved.selectedCandidate.e164 == ituCase.expectedE164)
+      }
+    }
+
+    // 2. Downstream .high-confidence consumers (CardPolishEngine, DuplicateDetector,
+    // InvalidNumberAnalyzer) normalize "0044 ..." / "0049 ..." / "0033 ..." cleanly.
+    let polishCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Dupont",
+      phones: [
+        (label: CNLabelWork, value: "+44 20 3456 7890"),
+        (label: CNLabelOther, value: "0044 20 3456 7890"),
+      ]
+    )
+    let polishItems = CardPolishEngine.detectItems(from: [polishCard], defaultRegionCode: "US")
+    let polished = try #require(polishItems.first)
+    #expect(polished.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(polished.updatedMutableContact.phoneNumbers[0].value.stringValue == "+44 20 3456 7890")
+
+    let dupCardA = makeTestCNContact(
+      givenName: "Lukas",
+      familyName: "Weber",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+49 1512 3456789")]
+    )
+    let dupCardB = makeTestCNContact(
+      givenName: "Lukas",
+      familyName: "Weber",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "0049 1512 3456789")]
+    )
+    let dupGroup = try #require(
+      DuplicateDetector.detectGroups(from: [dupCardA, dupCardB], defaultRegionCode: "US").first
+    )
+    #expect(dupGroup.confidence == .high)
+
+    let multiInvalidCard = makeTestCNContact(
+      givenName: "Euro",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "0033 2 99 52 34 56 / 0044 20 3456 7890")]
+    )
+    let multiInvalidItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(
+        deviceContact: multiInvalidCard,
+        devicePhoneNumber: multiInvalidCard.phoneNumbers[0]
+      ),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(
+      multiInvalidItem.repairAction
+        == .splitNumbers(["+33 2 99 52 34 56", "+44 20 3456 7890"])
+    )
+
+    // 3. Genuine foreign carrier-IDD numbers (Australia "0011 44 ...", Singapore "001 44 ...")
+    // continue to resolve properly, while foreign "001 (646) ..." refuses mid-group slicing and
+    // foreign "001 507 234 5678" orders aligned plain-00 ahead of the foreign carrier candidate.
+    let foreignCarrierCard = makeTestCNContact(
+      givenName: "Foreign",
+      familyName: "Carrier",
+      phones: [
+        (label: CNLabelWork, value: "0011 44 20 7946 0958"),
+        (label: CNLabelWork, value: "001 44 20 7946 0958"),
+        (label: CNLabelWork, value: "001 (646) 556-7890"),
+        (label: CNLabelWork, value: "001 507 234 5678"),
+      ]
+    )
+    let auInUS = try #require(
+      CountryCodeResolver.resolve(
+        for: Contact(
+          deviceContact: foreignCarrierCard,
+          devicePhoneNumber: foreignCarrierCard.phoneNumbers[0]
+        ),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(auInUS.selectedCandidate.e164 == "+442079460958")
+
+    let sgInUS = try #require(
+      CountryCodeResolver.resolve(
+        for: Contact(
+          deviceContact: foreignCarrierCard,
+          devicePhoneNumber: foreignCarrierCard.phoneNumbers[1]
+        ),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(sgInUS.selectedCandidate.e164 == "+442079460958")
+
+    let midGroupInUS = try #require(
+      CountryCodeResolver.resolve(
+        for: Contact(
+          deviceContact: foreignCarrierCard,
+          devicePhoneNumber: foreignCarrierCard.phoneNumbers[2]
+        ),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(midGroupInUS.confidence == .high)
+    #expect(midGroupInUS.selectedCandidate.e164 == "+16465567890")
+
+    let overlapInUS = try #require(
+      CountryCodeResolver.resolve(
+        for: Contact(
+          deviceContact: foreignCarrierCard,
+          devicePhoneNumber: foreignCarrierCard.phoneNumbers[3]
+        ),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(overlapInUS.confidence == .needsReview)
+    #expect(overlapInUS.selectedCandidate.e164 == "+15072345678")
+    #expect(overlapInUS.candidates.map(\.e164) == ["+15072345678", "+5072345678"])
+  }
 }

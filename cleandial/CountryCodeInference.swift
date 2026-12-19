@@ -1737,38 +1737,55 @@ enum CountryCodeResolver {
       }
     }
 
-    // When explicit digit grouping starts with a 3- or 4-digit "00X"/"00XX" prefix (such as
-    // "001 65 9234 5678", "002 66 2 212 3456", or "0011 65 9234 5678"), check whether that full
-    // leading group is itself a multi-digit carrier IDD prefix so "00" never slices it mid-group.
+    // When explicit digit grouping starts with a 3- to 5-digit "00X"/"00XX"/"00XXX" prefix (such
+    // as "001 65 9234 5678", "002 66 2 212 3456", or "0011 65 9234 5678"), check whether that full
+    // leading group is a genuine carrier IDD prefix defined in PhoneNumberKit's metadata whose
+    // parsed calling code aligns with post-IDD digit groups.
     if rawGroups.count >= 2,
       let firstGroupLen = rawGroups.first,
       firstGroupLen > 2,
       firstGroupLen != defaultLongIDDLength
     {
       var leadingGroupIDDCandidate: CountryCodeCandidate?
-      if (firstGroupLen == 3 || firstGroupLen == 4) && rawDigits.count - firstGroupLen >= 7 {
+      if firstGroupLen >= 3 && firstGroupLen <= 5 && rawDigits.count - firstGroupLen >= 7 {
         let leadingPrefix = String(rawDigits.prefix(firstGroupLen))
-        let groupPlus = "+" + String(rawDigits.dropFirst(firstGroupLen)) + extensionSuffix
-        leadingGroupIDDCandidate = makeDirectPlusCandidate(
-          plusString: groupPlus,
-          reason: "International \(leadingPrefix) prefix",
-          defaultRegionCode: defaultRegionCode,
-          phoneNumberUtility: phoneNumberUtility
-        )
+        if knownZeroZeroCarrierIDDPrefixes.contains(leadingPrefix) {
+          let groupPlus = "+" + String(rawDigits.dropFirst(firstGroupLen)) + extensionSuffix
+          if let candidate = makeDirectPlusCandidate(
+            plusString: groupPlus,
+            reason: "International \(leadingPrefix) prefix",
+            defaultRegionCode: defaultRegionCode,
+            phoneNumberUtility: phoneNumberUtility
+          ),
+            isCallingCodeAlignedAfterLeadingIDDGroup(candidate, rawGroups: rawGroups)
+          {
+            leadingGroupIDDCandidate = candidate
+          }
+        }
       }
 
       if let leadingGroupIDDCandidate, let alignedPlainCandidate {
         if leadingGroupIDDCandidate.e164 == alignedPlainCandidate.e164 {
           return CountryCodeResolution(
-            selectedCandidate: leadingGroupIDDCandidate,
-            candidates: [leadingGroupIDDCandidate],
+            selectedCandidate: alignedPlainCandidate,
+            candidates: [alignedPlainCandidate],
             confidence: .high
           )
         }
 
-        let combined = deduplicateCandidatesPreservingOrder(
-          [leadingGroupIDDCandidate, alignedPlainCandidate]
+        let plainGroupingAligned = isPlainZeroZeroNationalGroupingAligned(
+          alignedPlainCandidate,
+          rawGroups: rawGroups,
+          phoneNumberUtility: phoneNumberUtility
         )
+        let orderedCandidates: [CountryCodeCandidate]
+        if plainGroupingAligned {
+          orderedCandidates = [alignedPlainCandidate, leadingGroupIDDCandidate]
+        } else {
+          orderedCandidates = [leadingGroupIDDCandidate, alignedPlainCandidate]
+        }
+
+        let combined = deduplicateCandidatesPreservingOrder(orderedCandidates)
         return buildResolution(from: combined, forceNeedsReview: true)
       }
 
@@ -1796,6 +1813,63 @@ enum CountryCodeResolver {
       candidates: [alignedPlainCandidate],
       confidence: .high
     )
+  }
+
+  /// Precomputed set of >= 3-digit `00...` (excluding `000...`) carrier international exit
+  /// prefixes defined by at least one territory's `internationalPrefix` in `PhoneNumberKit`'s
+  /// bundled metadata.
+  static let knownZeroZeroCarrierIDDPrefixes: Set<String> = buildKnownZeroZeroCarrierIDDPrefixes()
+
+  private static func buildKnownZeroZeroCarrierIDDPrefixes() -> Set<String> {
+    let utility = Contact.sharedPhoneNumberUtility
+    var uniquePatterns: Set<String> = []
+    for option in CountryCatalog.allOptions {
+      if let pattern = utility.metadata(for: option.regionCode)?.internationalPrefix,
+        !pattern.isEmpty,
+        pattern != "00",
+        pattern != "011",
+        pattern != "810",
+        pattern != "010",
+        pattern != "119",
+        pattern != "0",
+        pattern != "000"
+      {
+        uniquePatterns.insert(pattern)
+      }
+    }
+
+    var compiledRegexes: [NSRegularExpression] = []
+    for pattern in uniquePatterns {
+      if let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$") {
+        compiledRegexes.append(regex)
+      }
+    }
+
+    var prefixes: Set<String> = []
+    var candidatePrefixes: [String] = []
+    for d3 in 1...9 {
+      candidatePrefixes.append("00\(d3)")
+    }
+
+    for n4 in 10...99 {
+      candidatePrefixes.append("00\(n4)")
+    }
+
+    for n5 in 100...999 {
+      candidatePrefixes.append("00\(n5)")
+    }
+
+    for candidate in candidatePrefixes {
+      let range = NSRange(candidate.startIndex..<candidate.endIndex, in: candidate)
+      for regex in compiledRegexes {
+        if regex.firstMatch(in: candidate, options: [], range: range) != nil {
+          prefixes.insert(candidate)
+          break
+        }
+      }
+    }
+
+    return prefixes
   }
 
   private static func isCallingCodeAlignedAfterLeadingIDDGroup(
