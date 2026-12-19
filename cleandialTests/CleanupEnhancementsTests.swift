@@ -2059,4 +2059,118 @@ struct CleanupEnhancementsTests {
       Set(sgAmbiguousSGOrUS.candidates.map(\.e164)) == ["+6592345678", "+16592345678"]
     )
   }
+
+  @Test func cardPolishCapitalizesCompoundMacStPrefixesAndMcSurnamesSafely() throws {
+    let macArthurCaps = makeTestCNContact(
+      givenName: "DOUGLAS",
+      familyName: "MAC ARTHUR",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0150")]
+    )
+    let stClairCaps = makeTestCNContact(
+      givenName: "CAMILLE",
+      familyName: "ST. CLAIR",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0151")]
+    )
+    let stClairLowerSingleField = makeTestCNContact(
+      givenName: "camille st. clair",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0152")]
+    )
+    let stClairMixedGiven = makeTestCNContact(
+      givenName: "Camille",
+      familyName: "ST. CLAIR",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0153")]
+    )
+    let mcDonaldCaps = makeTestCNContact(
+      givenName: "RONALD",
+      familyName: "MCDONALD",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0154")]
+    )
+    let mcCarthyLower = makeTestCNContact(
+      givenName: "cormac",
+      familyName: "mccarthy",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0155")]
+    )
+    let hyphenAndApostropheMc = makeTestCNContact(
+      givenName: "SEAN",
+      familyName: "SMITH-MCDONALD",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0156")]
+    )
+    let apostropheMcPossessive = makeTestCNContact(
+      givenName: "O'MCDONALD",
+      familyName: "MCDONALD'S",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0157")]
+    )
+    let shortMcAndInitials = makeTestCNContact(
+      givenName: "MC",
+      familyName: "Hammer",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0158")]
+    )
+    let threeLetterMca = makeTestCNContact(
+      givenName: "ADAM",
+      familyName: "MCA",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0159")]
+    )
+
+    let items = CardPolishEngine.detectItems(
+      from: [
+        macArthurCaps,
+        stClairCaps,
+        stClairLowerSingleField,
+        stClairMixedGiven,
+        mcDonaldCaps,
+        mcCarthyLower,
+        hyphenAndApostropheMc,
+        apostropheMcPossessive,
+        shortMcAndInitials,
+        threeLetterMca,
+      ],
+      defaultRegionCode: "US"
+    )
+
+    #expect(!items.contains(where: { return $0.id == shortMcAndInitials.identifier }))
+
+    let douglas = try #require(items.first(where: { return $0.id == macArthurCaps.identifier }))
+    #expect(douglas.updatedMutableContact.givenName == "Douglas")
+    #expect(douglas.updatedMutableContact.familyName == "Mac Arthur")
+
+    let camilleCaps = try #require(items.first(where: { return $0.id == stClairCaps.identifier }))
+    #expect(camilleCaps.updatedMutableContact.givenName == "Camille")
+    #expect(camilleCaps.updatedMutableContact.familyName == "St. Clair")
+
+    let camilleSplit = try #require(
+      items.first(where: { return $0.id == stClairLowerSingleField.identifier })
+    )
+    #expect(camilleSplit.needsReview)
+    #expect(camilleSplit.updatedMutableContact.givenName == "Camille")
+    #expect(camilleSplit.updatedMutableContact.middleName.isEmpty)
+    #expect(camilleSplit.updatedMutableContact.familyName == "St. Clair")
+
+    let camilleMixed = try #require(
+      items.first(where: { return $0.id == stClairMixedGiven.identifier })
+    )
+    #expect(camilleMixed.updatedMutableContact.givenName == "Camille")
+    #expect(camilleMixed.updatedMutableContact.familyName == "St. Clair")
+
+    let ronald = try #require(items.first(where: { return $0.id == mcDonaldCaps.identifier }))
+    #expect(ronald.updatedMutableContact.givenName == "Ronald")
+    #expect(ronald.updatedMutableContact.familyName == "McDonald")
+
+    let cormac = try #require(items.first(where: { return $0.id == mcCarthyLower.identifier }))
+    #expect(cormac.updatedMutableContact.givenName == "Cormac")
+    #expect(cormac.updatedMutableContact.familyName == "McCarthy")
+
+    let sean = try #require(items.first(where: { return $0.id == hyphenAndApostropheMc.identifier }))
+    #expect(sean.updatedMutableContact.givenName == "Sean")
+    #expect(sean.updatedMutableContact.familyName == "Smith-McDonald")
+
+    let oMcDonald = try #require(
+      items.first(where: { return $0.id == apostropheMcPossessive.identifier })
+    )
+    #expect(oMcDonald.updatedMutableContact.givenName == "O'McDonald")
+    #expect(oMcDonald.updatedMutableContact.familyName == "McDonald's")
+
+    let adamMca = try #require(items.first(where: { return $0.id == threeLetterMca.identifier }))
+    #expect(adamMca.updatedMutableContact.givenName == "Adam")
+    #expect(adamMca.updatedMutableContact.familyName == "Mca")
+  }
 }

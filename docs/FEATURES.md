@@ -197,11 +197,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     (including typed `+` parses, or `.fixedLine`/`.tollFree` → `main` on `.organization` cards;
     never NANP `.fixedLineOrMobile`).
   - **Name/org hygiene:** Trims whitespace; title-cases `ALL CAPS` (normalizing 2-letter
-    words/particles while keeping standalone initials + `preservedUppercaseShortTokens`
-    `*J`/suffix/credential/title acronyms) and `all lowercase` (keeping
-    `lowercaseNobiliaryParticles` including middle particles, hyphenated/apostrophe tokens,
-    possessive `'s`); splits single-field `givenName` person names when `middleName`/`familyName`
-    are empty (2-word `Ready to Polish` checked; 3-word `Needs Review` unchecked; skips
+    words/particles across whole-name or per-field all-caps strings while keeping standalone
+    initials + `preservedUppercaseShortTokens` `*J`/suffix/credential/title acronyms) and
+    `all lowercase` (keeping `lowercaseNobiliaryParticles` including middle particles, title-cased
+    `compoundSurnamePrefixes` such as `Mac` and `St.`/`St`, `Mc` surnames >= 4 letters,
+    hyphenated/apostrophe tokens, possessive `'s`); splits single-field `givenName` person names
+    when `middleName`/`familyName` are empty (2-word `Ready to Polish` checked; 3-word
+    `Needs Review` unchecked, grouping nobiliary/compound surname prefixes into `familyName`; skips
     CJK/Kana/Bopomofo/Hangul family-first scripts, org keywords, matching `organizationName`,
     prefixes, suffixes).
 - **Rationale:** Cleans intra-card sync clutter without churning CamelCase emails, NANP labels, or

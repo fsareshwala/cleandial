@@ -102,7 +102,11 @@ enum CardPolishEngine {
 
   private static let lowercaseNobiliaryParticles: Set<String> = [
     "al", "bin", "binti", "da", "das", "de", "del", "della", "den", "der", "di",
-    "dos", "du", "el", "ibn", "la", "le", "mac", "st", "ter", "van", "von", "zu",
+    "dos", "du", "el", "ibn", "la", "le", "ter", "van", "von", "zu",
+  ]
+
+  private static let compoundSurnamePrefixes: Set<String> = [
+    "mac", "mc", "saint", "san", "santa", "st",
   ]
 
   private static let organizationIndicators: Set<String> = [
@@ -901,9 +905,11 @@ enum CardPolishEngine {
       return (given: words[0], middle: "", family: words[1], requiresReview: false)
     }
 
-    // Three-word single-field names (e.g. "John Paul Smith" or "Maria de Cruz")
-    let middleLower = words[1].lowercased()
-    if lowercaseNobiliaryParticles.contains(middleLower) {
+    // Three-word single-field names (e.g. "John Paul Smith", "Maria de Cruz", or "Camille St. Clair")
+    let middleStripped = words[1].trimmingCharacters(in: .punctuationCharacters).lowercased()
+    if lowercaseNobiliaryParticles.contains(middleStripped)
+      || compoundSurnamePrefixes.contains(middleStripped)
+    {
       return (
         given: words[0],
         middle: "",
@@ -986,6 +992,13 @@ enum CardPolishEngine {
       return text
     }
 
+    let effectiveAllUppercase: Bool
+    if wholeNameIsAllUppercase {
+      effectiveAllUppercase = true
+    } else {
+      effectiveAllUppercase = isEntirePersonNameAllUppercase(given: text, middle: "", family: "")
+    }
+
     let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
     var transformed: [String] = []
     transformed.reserveCapacity(words.count)
@@ -998,7 +1011,7 @@ enum CardPolishEngine {
           totalWords: words.count,
           allowLowercaseParticles: allowLowercaseParticles,
           allowStandaloneParticle: allowStandaloneParticle,
-          wholeNameIsAllUppercase: wholeNameIsAllUppercase
+          wholeNameIsAllUppercase: effectiveAllUppercase
         )
       )
     }
@@ -1076,14 +1089,17 @@ enum CardPolishEngine {
   private static func titleCasePunctuatedWord(_ word: String) -> String {
     var result = ""
     var capitalizeNext = true
+    var forceCapitalizeAtIndex: Int?
     let characters = Array(word)
 
     for (idx, char) in characters.enumerated() {
       if char == "-" || char == "." {
         result.append(char)
         capitalizeNext = true
+        forceCapitalizeAtIndex = nil
       } else if char == "'" || char == "’" {
         result.append(char)
+        forceCapitalizeAtIndex = nil
         let remaining = String(characters[(idx + 1)...])
           .trimmingCharacters(in: .punctuationCharacters)
           .lowercased()
@@ -1093,18 +1109,54 @@ enum CardPolishEngine {
           capitalizeNext = true
         }
       } else if char.isLetter {
-        if capitalizeNext {
+        if idx == forceCapitalizeAtIndex {
+          result.append(String(char).uppercased())
+          forceCapitalizeAtIndex = nil
+          capitalizeNext = false
+        } else if capitalizeNext {
           result.append(String(char).uppercased())
           capitalizeNext = false
+          if hasMcSurnamePrefix(in: characters, startingAt: idx) {
+            forceCapitalizeAtIndex = idx + 2
+          }
         } else {
           result.append(String(char).lowercased())
         }
       } else {
         result.append(char)
+        forceCapitalizeAtIndex = nil
       }
     }
 
     return result
+  }
+
+  private static func hasMcSurnamePrefix(
+    in characters: [Character],
+    startingAt startIndex: Int
+  ) -> Bool {
+    guard startIndex + 3 < characters.count else {
+      return false
+    }
+
+    let first = characters[startIndex]
+    let second = characters[startIndex + 1]
+    guard (first == "m" || first == "M") && (second == "c" || second == "C") else {
+      return false
+    }
+
+    var segmentLetterCount = 0
+    var scanIndex = startIndex
+    while scanIndex < characters.count && characters[scanIndex].isLetter {
+      segmentLetterCount += 1
+      scanIndex += 1
+    }
+
+    if segmentLetterCount >= 4 {
+      return true
+    } else {
+      return false
+    }
   }
 
   private static func collapseWhitespace(_ raw: String) -> String {
