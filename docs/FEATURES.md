@@ -204,7 +204,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
     `all lowercase` (keeping `de`, `van`, `von` including middle particles, hyphenated/apostrophe
     tokens, possessive `'s`), and splits single-field `givenName` person names when
     `middleName`/`familyName` are empty (2-word `Ready to Polish` checked; 3-word `Needs Review`
-    unchecked; org keywords, matching `organizationName`, prefixes, and suffixes skipped).
+    unchecked; CJK/Kana/Bopomofo/Hangul family-first scripts, org keywords, matching
+    `organizationName`, prefixes, and suffixes skipped).
 - **Rationale:** Cleans intra-card sync clutter without churning CamelCase emails, NANP labels, or
   initials.
 - **Files:** `CardHygieneEngine.swift`, `CardHygieneSectionViews.swift`,

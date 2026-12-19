@@ -876,7 +876,8 @@ enum CardPolishEngine {
     for word in words {
       let hasDigit = word.unicodeScalars.contains { $0.properties.numericType != nil }
       let hasLetter = word.unicodeScalars.contains { $0.properties.isAlphabetic }
-      if hasDigit || !hasLetter {
+      let hasFamilyFirstScript = word.unicodeScalars.contains(where: isFamilyFirstEastAsianScalar)
+      if hasDigit || !hasLetter || hasFamilyFirstScript {
         return nil
       }
 
@@ -912,6 +913,33 @@ enum CardPolishEngine {
     }
 
     return (given: words[0], middle: words[1], family: words[2], requiresReview: true)
+  }
+
+  /// Returns true for CJK Unified/Compatibility Ideographs, Hiragana, Katakana, Bopomofo, and
+  /// Hangul scalars whose traditional name order is family-first rather than Western `<Given> <Family>`.
+  private static func isFamilyFirstEastAsianScalar(_ scalar: Unicode.Scalar) -> Bool {
+    if scalar.properties.isIdeographic {
+      return true
+    }
+
+    let v = scalar.value
+    if (v >= 0x3040 && v <= 0x30FF)
+      || (v >= 0x3100 && v <= 0x312F)
+      || (v >= 0x31A0 && v <= 0x31FF)
+      || (v >= 0xFF66 && v <= 0xFF9F)
+    {
+      return true
+    }
+
+    if (v >= 0xAC00 && v <= 0xD7FF)
+      || (v >= 0x1100 && v <= 0x11FF)
+      || (v >= 0x3130 && v <= 0x318F)
+      || (v >= 0xA960 && v <= 0xA97F)
+    {
+      return true
+    }
+
+    return false
   }
 
   private static func isEntirePersonNameAllUppercase(

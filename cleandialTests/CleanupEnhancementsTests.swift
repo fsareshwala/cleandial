@@ -1775,4 +1775,39 @@ struct CleanupEnhancementsTests {
     #expect(kanjiRes.confidence == .needsReview)
     #expect(kanjiRes.selectedCandidate.regionCode != "TW" || kanjiRes.needsReview)
   }
+
+  @Test func cardPolishSkipsSingleFieldSplittingForFamilyFirstEastAsianNames() throws {
+    let japanese = makeTestCNContact(
+      givenName: "山田 太郎",
+      familyName: "",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+81 90-1234-5678")]
+    )
+    let korean = makeTestCNContact(
+      givenName: "김 민수",
+      familyName: "",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+82 10-1234-5678")]
+    )
+    let chinese = makeTestCNContact(
+      givenName: "王 小明",
+      familyName: "",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+86 138 0013 8000")]
+    )
+    let paddedJapanese = makeTestCNContact(
+      givenName: "  山田   太郎  ",
+      familyName: "",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+81 90-1234-5679")]
+    )
+
+    let suggestions = CardPolishEngine.detectItems(
+      from: [japanese, korean, chinese, paddedJapanese],
+      defaultRegionCode: "US"
+    )
+
+    #expect(suggestions.count == 1)
+    let trimmed = try #require(suggestions.first)
+    #expect(trimmed.id == paddedJapanese.identifier)
+    #expect(trimmed.changes.map(\.id) == ["name-space"])
+    #expect(trimmed.updatedMutableContact.givenName == "山田 太郎")
+    #expect(trimmed.updatedMutableContact.familyName.isEmpty)
+  }
 }
