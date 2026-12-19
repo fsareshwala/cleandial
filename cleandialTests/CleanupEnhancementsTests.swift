@@ -5357,4 +5357,267 @@ struct CleanupEnhancementsTests {
     #expect(updatedUK0044.selectedCandidate.regionCode == "JE")
     #expect(updatedUK0044.selectedCandidate.e164 == "+448007351234")
   }
+
+  @Test
+  func cardPolishDistinguishesBlankEntriesFromDuplicatesWithAccurateSingularPluralCopy() throws {
+    // 1. Single blank or whitespace-only email entry emits "Remove 1 blank email" with
+    // "1 email → 0 emails" (never "Remove 1 duplicate email" or "1 emails → 0 unique").
+    for singleBlankValue in ["", "   \t\n "] {
+      let card = makeTestCNContact(
+        givenName: "Alice",
+        familyName: "Mercer",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")],
+        emails: [(label: CNLabelWork, value: singleBlankValue)]
+      )
+      let item = try #require(
+        CardPolishEngine.detectItems(from: [card], defaultRegionCode: "US").first
+      )
+      #expect(item.updatedMutableContact.emailAddresses.isEmpty)
+      #expect(
+        item.changes == [
+          CardPolishChange(
+            id: "blank-emails",
+            badge: "Remove 1 blank email",
+            beforeSummary: "1 email",
+            afterSummary: "0 emails"
+          )
+        ]
+      )
+    }
+
+    // 2. Multiple blank email entries pluralize cleanly ("Remove 2 blank emails", "2 emails → 0 emails").
+    let twoBlanksCard = makeTestCNContact(
+      givenName: "Brian",
+      familyName: "Cole",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0102")],
+      emails: [
+        (label: CNLabelHome, value: ""),
+        (label: CNLabelWork, value: "   "),
+      ]
+    )
+    let twoBlanksItem = try #require(
+      CardPolishEngine.detectItems(from: [twoBlanksCard], defaultRegionCode: "US").first
+    )
+    #expect(twoBlanksItem.updatedMutableContact.emailAddresses.isEmpty)
+    #expect(
+      twoBlanksItem.changes == [
+        CardPolishChange(
+          id: "blank-emails",
+          badge: "Remove 2 blank emails",
+          beforeSummary: "2 emails",
+          afterSummary: "0 emails"
+        )
+      ]
+    )
+
+    // 3. Valid email preceded by a blank email on a nameless card uses the non-empty email as its
+    // displayName and emits singular "1 email" in afterSummary ("2 emails → 1 email").
+    let leadingBlankEmailCard = makeTestCNContact(
+      emails: [
+        (label: CNLabelOther, value: "  "),
+        (label: CNLabelWork, value: "alice@example.com"),
+      ]
+    )
+    let leadingBlankItem = try #require(
+      CardPolishEngine.detectItems(from: [leadingBlankEmailCard], defaultRegionCode: "US").first
+    )
+    #expect(leadingBlankItem.displayName == "alice@example.com")
+    #expect(leadingBlankItem.proposedDisplayName == "alice@example.com")
+    #expect(
+      leadingBlankItem.updatedMutableContact.emailAddresses.map { String($0.value) } == [
+        "alice@example.com"
+      ]
+    )
+    #expect(
+      leadingBlankItem.changes == [
+        CardPolishChange(
+          id: "blank-emails",
+          badge: "Remove 1 blank email",
+          beforeSummary: "2 emails",
+          afterSummary: "1 email"
+        )
+      ]
+    )
+
+    // 4. Duplicate emails without blanks emit accurate singular/plural duplicate copy.
+    let twoDupEmailsCard = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Diaz",
+      emails: [
+        (label: CNLabelWork, value: "clara@example.com"),
+        (label: CNLabelHome, value: "clara@example.com"),
+      ]
+    )
+    let twoDupItem = try #require(
+      CardPolishEngine.detectItems(from: [twoDupEmailsCard], defaultRegionCode: "US").first
+    )
+    #expect(
+      twoDupItem.changes == [
+        CardPolishChange(
+          id: "dup-emails",
+          badge: "Remove 1 duplicate email",
+          beforeSummary: "2 emails",
+          afterSummary: "1 unique"
+        )
+      ]
+    )
+
+    let threeDupEmailsCard = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Diaz",
+      emails: [
+        (label: CNLabelWork, value: "clara@example.com"),
+        (label: CNLabelHome, value: "clara@example.com"),
+        (label: CNLabelOther, value: "clara@example.com"),
+      ]
+    )
+    let threeDupItem = try #require(
+      CardPolishEngine.detectItems(from: [threeDupEmailsCard], defaultRegionCode: "US").first
+    )
+    #expect(
+      threeDupItem.changes == [
+        CardPolishChange(
+          id: "dup-emails",
+          badge: "Remove 2 duplicate emails",
+          beforeSummary: "3 emails",
+          afterSummary: "1 unique"
+        )
+      ]
+    )
+
+    // 5. Combined blank, duplicate, and padded ALL-CAPS emails on one card chain cleanly
+    // ("4 emails → 2 emails" then "2 emails → 1 unique").
+    let combinedEmailCard = makeTestCNContact(
+      givenName: "Derek",
+      familyName: "Lin",
+      emails: [
+        (label: CNLabelOther, value: ""),
+        (label: CNLabelWork, value: "  DEREK@EXAMPLE.COM  "),
+        (label: CNLabelHome, value: "derek@example.com"),
+        (label: CNLabelOther, value: "   "),
+      ]
+    )
+    let combinedItem = try #require(
+      CardPolishEngine.detectItems(from: [combinedEmailCard], defaultRegionCode: "US").first
+    )
+    #expect(
+      combinedItem.updatedMutableContact.emailAddresses.map { String($0.value) } == [
+        "derek@example.com"
+      ]
+    )
+    #expect(
+      combinedItem.changes == [
+        CardPolishChange(
+          id: "blank-emails",
+          badge: "Remove 2 blank emails",
+          beforeSummary: "4 emails",
+          afterSummary: "2 emails"
+        ),
+        CardPolishChange(
+          id: "dup-emails",
+          badge: "Remove 1 duplicate email",
+          beforeSummary: "2 emails",
+          afterSummary: "1 unique"
+        ),
+        CardPolishChange(
+          id: "clean-email",
+          badge: "Clean email format",
+          beforeSummary: "  DEREK@EXAMPLE.COM  ",
+          afterSummary: "derek@example.com"
+        ),
+      ]
+    )
+
+    // 6. Sibling phone, name, company, and incomplete-card summaries handle blank slots and
+    // singular/plural copy cleanly.
+    let blankRawLabelPhoneOnly = makeTestCNContact(
+      givenName: "Eva",
+      familyName: "Stone",
+      phones: [(label: "CELL", value: "   ")]
+    )
+    #expect(
+      CardPolishEngine.detectItems(from: [blankRawLabelPhoneOnly], defaultRegionCode: "US").isEmpty
+    )
+
+    let dupPhonesPlusBlankSlot = makeTestCNContact(
+      givenName: "Frank",
+      familyName: "West",
+      phones: [
+        (label: "VOICE", value: ""),
+        (label: CNLabelHome, value: "+1 415-555-0109"),
+        (label: CNLabelWork, value: "+1 415-555-0109"),
+      ]
+    )
+    let phoneItem = try #require(
+      CardPolishEngine.detectItems(from: [dupPhonesPlusBlankSlot], defaultRegionCode: "US").first
+    )
+    #expect(
+      phoneItem.changes == [
+        CardPolishChange(
+          id: "dup-phones",
+          badge: "Remove 1 duplicate number",
+          beforeSummary: "2 phone entries",
+          afterSummary: "+1 415-555-0109"
+        )
+      ]
+    )
+    #expect(phoneItem.updatedMutableContact.phoneNumbers.count == 2)
+    #expect(phoneItem.updatedMutableContact.phoneNumbers[0].label == "VOICE")
+
+    let blankNameAndCompanyCard = makeTestCNContact(
+      givenName: "   ",
+      organizationName: "  ",
+      phones: [(label: CNLabelWork, value: "+1 415-555-0110")]
+    )
+    let blankNameOrgItem = try #require(
+      CardPolishEngine.detectItems(from: [blankNameAndCompanyCard], defaultRegionCode: "US").first
+    )
+    #expect(blankNameOrgItem.updatedMutableContact.givenName.isEmpty)
+    #expect(blankNameOrgItem.updatedMutableContact.organizationName.isEmpty)
+    #expect(
+      blankNameOrgItem.changes == [
+        CardPolishChange(
+          id: "name-space",
+          badge: "Remove blank name",
+          beforeSummary: "whitespace",
+          afterSummary: "cleared"
+        ),
+        CardPolishChange(
+          id: "org-space",
+          badge: "Remove blank company",
+          beforeSummary: "whitespace",
+          afterSummary: "cleared"
+        ),
+      ]
+    )
+
+    let namelessTwoPoints = makeTestCNContact(
+      phones: [
+        (label: CNLabelHome, value: "+1 415-555-0111"),
+        (label: CNLabelWork, value: "+1 415-555-0112"),
+      ]
+    )
+    let namelessThreePoints = makeTestCNContact(
+      phones: [
+        (label: CNLabelHome, value: "+1 415-555-0113"),
+        (label: CNLabelWork, value: "+1 415-555-0114"),
+      ],
+      emails: [(label: CNLabelWork, value: "anon@example.com")]
+    )
+    let incompleteItems = IncompleteCardsEngine.detectItems(
+      from: [namelessTwoPoints, namelessThreePoints]
+    )
+    let twoPointsItem = try #require(
+      incompleteItems.first(where: { item in
+        return item.id == namelessTwoPoints.identifier
+      })
+    )
+    let threePointsItem = try #require(
+      incompleteItems.first(where: { item in
+        return item.id == namelessThreePoints.identifier
+      })
+    )
+    #expect(twoPointsItem.detailSummary == "No name • +1 more field")
+    #expect(threePointsItem.detailSummary == "No name • +2 more fields")
+  }
 }

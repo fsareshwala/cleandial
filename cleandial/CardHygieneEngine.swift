@@ -249,9 +249,22 @@ enum CardPolishEngine {
     )
   }
 
+  fileprivate static func pluralizedCount(
+    _ count: Int,
+    singular: String,
+    plural: String
+  ) -> String {
+    if count == 1 {
+      return "1 \(singular)"
+    } else {
+      return "\(count) \(plural)"
+    }
+  }
+
   // MARK: - Phone Deduplication & Smart Label Upgrade
 
   private struct CanonicalCardPhone {
+    let isBlank: Bool
     let dedupKey: String?
     let parsed: PhoneNumber?
     let hasExplicitPlus: Bool
@@ -338,33 +351,49 @@ enum CardPolishEngine {
       }
     }
 
+    var nonBlankPhoneCount = 0
+    for info in analyzed where !info.isBlank {
+      nonBlankPhoneCount += 1
+    }
+
+    var keptNonBlankPhoneCount = 0
+    for info in keptAnalyzed where !info.isBlank {
+      keptNonBlankPhoneCount += 1
+    }
+
     var changes: [CardPolishChange] = []
     var didChange = false
 
     if collapsedDuplicateCount > 0 {
       didChange = true
-      let dupWord: String
-      if collapsedDuplicateCount == 1 {
-        dupWord = "duplicate number"
-      } else {
-        dupWord = "duplicate numbers"
-      }
-
+      let dupCountText = pluralizedCount(
+        collapsedDuplicateCount,
+        singular: "duplicate number",
+        plural: "duplicate numbers"
+      )
       changes.append(
         CardPolishChange(
           id: "dup-phones",
-          badge: "Remove \(collapsedDuplicateCount) \(dupWord)",
-          beforeSummary: "\(originals.count) phone entries",
-          afterSummary: sampleCollapsedDisplay ?? "\(keptPhones.count) unique"
+          badge: "Remove \(dupCountText)",
+          beforeSummary: pluralizedCount(
+            nonBlankPhoneCount,
+            singular: "phone entry",
+            plural: "phone entries"
+          ),
+          afterSummary: sampleCollapsedDisplay ?? "\(keptNonBlankPhoneCount) unique"
         )
       )
     }
 
-    // Evaluate high-confidence label upgrades on surviving phones.
+    // Evaluate high-confidence label upgrades on surviving non-blank phones.
     var labelUpgrades: [(before: String, after: String)] = []
     for idx in keptPhones.indices {
       let entry = keptPhones[idx]
       let info = keptAnalyzed[idx]
+      if info.isBlank {
+        continue
+      }
+
       if let upgradedLabel = suggestedUpgradedPhoneLabel(
         currentRawLabel: entry.label,
         parsed: info.parsed,
@@ -414,6 +443,7 @@ enum CardPolishEngine {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
     guard !sanitized.isEmpty else {
       return CanonicalCardPhone(
+        isBlank: true,
         dedupKey: nil,
         parsed: nil,
         hasExplicitPlus: false,
@@ -449,6 +479,7 @@ enum CardPolishEngine {
       let intl = phoneNumberUtility.format(parsed, toType: .international)
       let ext = parsed.numberExtension ?? explicitExt
       return CanonicalCardPhone(
+        isBlank: false,
         dedupKey: "\(e164)#ext:\(ext)",
         parsed: effectiveParsed,
         hasExplicitPlus: true,
@@ -473,6 +504,7 @@ enum CardPolishEngine {
       let parsed = resolution.selectedCandidate.parsedPhoneNumber
       let ext = parsed.numberExtension ?? explicitExt
       return CanonicalCardPhone(
+        isBlank: false,
         dedupKey: "\(resolution.selectedCandidate.e164)#ext:\(ext)",
         parsed: parsed,
         hasExplicitPlus: false,
@@ -481,6 +513,7 @@ enum CardPolishEngine {
     }
 
     return CanonicalCardPhone(
+      isBlank: false,
       dedupKey: nil,
       parsed: nil,
       hasExplicitPlus: hasExplicitPlus,
@@ -692,6 +725,8 @@ enum CardPolishEngine {
   ) -> (updatedEmails: [CNLabeledValue<NSString>], changes: [CardPolishChange], didChange: Bool) {
     var result: [CNLabeledValue<NSString>] = []
     var indexByKey: [String: Int] = [:]
+    var blankRemovedCount = 0
+    var nonBlankCount = 0
     var duplicateCount = 0
     var cleanedCaseOrWhitespaceCount = 0
     var sampleBefore = ""
@@ -701,9 +736,11 @@ enum CardPolishEngine {
       let raw = String(entry.value)
       let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else {
-        duplicateCount += 1
+        blankRemovedCount += 1
         continue
       }
+
+      nonBlankCount += 1
 
       let normalizedEmail: String
       if isAllUppercaseEmail(trimmed) {
@@ -753,25 +790,39 @@ enum CardPolishEngine {
 
     var changes: [CardPolishChange] = []
     let didChange: Bool
-    if duplicateCount > 0 || cleanedCaseOrWhitespaceCount > 0 {
+    if blankRemovedCount > 0 || duplicateCount > 0 || cleanedCaseOrWhitespaceCount > 0 {
       didChange = true
     } else {
       didChange = false
     }
 
-    if duplicateCount > 0 {
-      let word: String
-      if duplicateCount == 1 {
-        word = "duplicate email"
-      } else {
-        word = "duplicate emails"
-      }
+    if blankRemovedCount > 0 {
+      let blankText = pluralizedCount(
+        blankRemovedCount,
+        singular: "blank email",
+        plural: "blank emails"
+      )
+      changes.append(
+        CardPolishChange(
+          id: "blank-emails",
+          badge: "Remove \(blankText)",
+          beforeSummary: pluralizedCount(emails.count, singular: "email", plural: "emails"),
+          afterSummary: pluralizedCount(nonBlankCount, singular: "email", plural: "emails")
+        )
+      )
+    }
 
+    if duplicateCount > 0 {
+      let dupText = pluralizedCount(
+        duplicateCount,
+        singular: "duplicate email",
+        plural: "duplicate emails"
+      )
       changes.append(
         CardPolishChange(
           id: "dup-emails",
-          badge: "Remove \(duplicateCount) \(word)",
-          beforeSummary: "\(emails.count) emails",
+          badge: "Remove \(dupText)",
+          beforeSummary: pluralizedCount(nonBlankCount, singular: "email", plural: "emails"),
           afterSummary: "\(result.count) unique"
         )
       )
@@ -930,25 +981,61 @@ enum CardPolishEngine {
         )
       )
     } else if didChangePersonName {
-      changes.append(
-        CardPolishChange(
-          id: "name-space",
-          badge: "Trim name whitespace",
-          beforeSummary: beforeName,
-          afterSummary: afterName
+      if afterName.isEmpty {
+        changes.append(
+          CardPolishChange(
+            id: "name-space",
+            badge: "Remove blank name",
+            beforeSummary: "whitespace",
+            afterSummary: "cleared"
+          )
         )
-      )
+      } else {
+        let effectiveBeforeName: String
+        if beforeName == afterName {
+          var rawComponents: [String] = []
+          for component in [origGiven, origMiddle, origFamily] {
+            if !component.isEmpty {
+              rawComponents.append(component)
+            }
+          }
+
+          effectiveBeforeName = rawComponents.joined(separator: " ")
+        } else {
+          effectiveBeforeName = beforeName
+        }
+
+        changes.append(
+          CardPolishChange(
+            id: "name-space",
+            badge: "Trim name whitespace",
+            beforeSummary: effectiveBeforeName,
+            afterSummary: afterName
+          )
+        )
+      }
     }
 
     if didChangeOrg {
-      changes.append(
-        CardPolishChange(
-          id: "org-space",
-          badge: "Trim company whitespace",
-          beforeSummary: origOrg,
-          afterSummary: newOrg
+      if newOrg.isEmpty {
+        changes.append(
+          CardPolishChange(
+            id: "org-space",
+            badge: "Remove blank company",
+            beforeSummary: "whitespace",
+            afterSummary: "cleared"
+          )
         )
-      )
+      } else {
+        changes.append(
+          CardPolishChange(
+            id: "org-space",
+            badge: "Trim company whitespace",
+            beforeSummary: origOrg,
+            afterSummary: newOrg
+          )
+        )
+      }
     }
 
     return (changes, true, requiresReview)
@@ -1382,21 +1469,21 @@ enum CardPolishEngine {
       }
     }
 
-    if contact.isKeyAvailable(CNContactEmailAddressesKey),
-      let email = contact.emailAddresses.first
-    {
-      let val = String(email.value).trimmingCharacters(in: .whitespacesAndNewlines)
-      if !val.isEmpty {
-        return val
+    if contact.isKeyAvailable(CNContactEmailAddressesKey) {
+      for email in contact.emailAddresses {
+        let val = String(email.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !val.isEmpty {
+          return val
+        }
       }
     }
 
-    if contact.isKeyAvailable(CNContactPhoneNumbersKey),
-      let phone = contact.phoneNumbers.first
-    {
-      let val = phone.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !val.isEmpty {
-        return val
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
+      for phone in contact.phoneNumbers {
+        let val = phone.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !val.isEmpty {
+          return val
+        }
       }
     }
 
@@ -1481,7 +1568,12 @@ enum IncompleteCardsEngine {
 
       let summary: String
       if extraCount > 0 {
-        summary = "No name • +\(extraCount) more field(s)"
+        let moreFieldsText = CardPolishEngine.pluralizedCount(
+          extraCount,
+          singular: "more field",
+          plural: "more fields"
+        )
+        summary = "No name • +\(moreFieldsText)"
       } else {
         summary = "Tap Edit to add a name, or select to remove"
       }

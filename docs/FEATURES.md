@@ -220,16 +220,19 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 - `Card Polish` runs `CardPolishEngine` (`CardPolishRowView`), saving via `"Polish N Contacts"` CTA
   → `ContactStoreService.saveModifiedContacts(_:)` (`.polishCards`):
-  - **Same-card duplicates:** Collapses identical unambiguous E.164+ext phones (preferring `+`
-    international strings + richer labels) and case-insensitive duplicate, whitespace-padded, or
-    `ALL CAPS` emails.
+  - **Same-card duplicates & blank slots:** Collapses identical unambiguous E.164+ext phones
+    (preferring `+` international strings + richer labels, skipping blank phone slots during label
+    upgrades and count summaries) and case-insensitive duplicate, blank/whitespace-only,
+    whitespace-padded, or `ALL CAPS` emails (tracking blank email removal separately from duplicate
+    collapsing with singular/plural count summaries).
   - **Phone labels:** Normalizes raw vCard/CardDAV tokens (including non-canonical `"IPHONE"` /
     `"iphone"`, `"APPLE WATCH"`, and `"OTHER"` / `"other"` → `CNLabel` constants while preserving
     canonical `CNLabelPhoneNumberiPhone` / `CNLabelPhoneNumberAppleWatch` as rich native labels) and
     upgrades blank/`other`/`"OTHER"` labels on unambiguous `.mobile` / `.pager` ranges
     (including typed `+` parses, or `.fixedLine`/`.tollFree` → `main` on `.organization` cards;
     never NANP `.fixedLineOrMobile`).
-  - **Name/org hygiene:** Trims whitespace; title-cases `ALL CAPS` (normalizing 2-letter
+  - **Name/org hygiene:** Trims whitespace (clearing whitespace-only name/company fields cleanly);
+    title-cases `ALL CAPS` (normalizing 2-letter
     words/particles across whole-name or per-field all-caps strings while keeping standalone
     initials + dotted/undotted `preservedUppercaseShortTokens` `*J`/suffix/credential/org/title
     acronyms) and
