@@ -29,8 +29,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`; 1-tile full-width span,
   0-count hidden).
 - At 0 items, `selectedCategory` auto-advances (or hides grid for `"All Clean"`) and clears search.
-  `.searchable` filters by name, raw/stripped digits, label, country/calling code, diagnosis, or
-  badge (`"No Matching Results"`), scoping **Select All** / **Deselect All**, counts, batch actions,
+  `.searchable` filters by name, raw/stripped digits (including phone extensions and `ext`/`x`
+  queries), label, country/calling code, diagnosis, or badge (`"No Matching Results"`), scoping
+  **Select All** / **Deselect All**, counts, batch actions,
   and floating `safeAreaInset` CTAs (`.glassProminent` iOS 26+, `.borderedProminent` capsule iOS
   17–25; hidden at 0 matches; `.selection` tile-swap haptics) to visible matches. `Format Numbers`
   outputs `PhoneNumberFormat.international` (preserving extensions); E.164 is internal-only; bare

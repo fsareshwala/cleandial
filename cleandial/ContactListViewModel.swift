@@ -2788,20 +2788,72 @@ final class ContactListViewModel {
     }
   }
 
+  nonisolated private static func fieldContainsExtensionDigits(
+    _ targetExtensionDigits: String,
+    in field: String
+  ) -> Bool {
+    let sanitizedField = CountryCodeResolver.sanitizeRawPhoneString(field)
+    if let directExt = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedField)
+      .extensionDigits,
+      directExt.contains(targetExtensionDigits)
+    {
+      return true
+    }
+
+    let segments = sanitizedField.split { ch in
+      if ch == "/" || ch == "|" || ch == "\n" || ch == "\r" {
+        return true
+      } else {
+        return false
+      }
+    }
+    if segments.count > 1 {
+      for segment in segments {
+        if let segExt = CountryCodeResolver.splitPhoneBodyAndExtension(from: String(segment))
+          .extensionDigits,
+          segExt.contains(targetExtensionDigits)
+        {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
   nonisolated private static func matchesSearch(query rawQuery: String, fields: [String]) -> Bool {
     let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !trimmed.isEmpty else {
       return true
     }
 
-    let queryDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: trimmed)
     for field in fields {
       if field.lowercased().contains(trimmed) {
         return true
       }
+    }
 
-      if queryDigits.count >= 3 {
-        let fieldDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: field)
+    let sanitizedQuery = CountryCodeResolver.sanitizeRawPhoneString(trimmed)
+    if !sanitizedQuery.hasPrefix("#") {
+      let probeSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: "0 \(sanitizedQuery)")
+      if probeSplit.body == "0",
+        let explicitExtDigits = probeSplit.extensionDigits,
+        !explicitExtDigits.isEmpty
+      {
+        for field in fields {
+          if fieldContainsExtensionDigits(explicitExtDigits, in: field) {
+            return true
+          }
+        }
+
+        return false
+      }
+    }
+
+    let queryDigits = CountryCodeResolver.extractAllASCIIDigits(from: trimmed)
+    if queryDigits.count >= 3 {
+      for field in fields {
+        let fieldDigits = CountryCodeResolver.extractAllASCIIDigits(from: field)
         if fieldDigits.contains(queryDigits) {
           return true
         }

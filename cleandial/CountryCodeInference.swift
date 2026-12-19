@@ -2190,8 +2190,14 @@ enum CountryCodeResolver {
 
   static func extractASCIIPhoneDigits(from text: String) -> String {
     let strippedExtn = splitPhoneBodyAndExtension(from: text).body
+    return extractAllASCIIDigits(from: strippedExtn)
+  }
+
+  /// Extracts all ASCII and Unicode `.decimal` digits from `text` without stripping trailing
+  /// phone extensions (used by live search so extension digits remain searchable).
+  static func extractAllASCIIDigits(from text: String) -> String {
     var digits = ""
-    for scalar in strippedExtn.unicodeScalars {
+    for scalar in text.unicodeScalars {
       if scalar.value >= 48 && scalar.value <= 57 {
         digits.unicodeScalars.append(scalar)
       } else if scalar.properties.numericType == .decimal,

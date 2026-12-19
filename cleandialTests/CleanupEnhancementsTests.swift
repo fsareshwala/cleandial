@@ -2832,4 +2832,78 @@ struct CleanupEnhancementsTests {
     #expect(drGivenGroup.confidence == .needsReview)
     #expect(!drGivenGroup.isChecked)
   }
+
+  @MainActor
+  @Test func liveSearchMatchesPhoneExtensionsAcrossFormatCountryCodesDuplicatesAndInvalid()
+    async throws
+  {
+    let usExtensionFormatCard = makeTestCNContact(
+      givenName: "Support",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "+1 (800) 555-0199 ext. 1234")]
+    )
+    let ukExtensionFormatCard = makeTestCNContact(
+      givenName: "London",
+      familyName: "Office",
+      phones: [(label: CNLabelWork, value: "+44 (20) 7946 0958 x42")]
+    )
+    let nonExtension1234Card = makeTestCNContact(
+      givenName: "Subscriber",
+      familyName: "Overlap",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 (415) 512-3400")]
+    )
+    let bareExtensionCard = makeTestCNContact(
+      givenName: "Local",
+      familyName: "Branch",
+      phones: [(label: CNLabelWork, value: "415-555-0177 ext. 5678")]
+    )
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    store.allRecords =
+      [usExtensionFormatCard, ukExtensionFormatCard, nonExtension1234Card, bareExtensionCard]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    #expect(viewModel.contactsNeedingFormatting.count == 3)
+    #expect(viewModel.countryCodeItems.count == 1)
+
+    // 1. "ext 1234" and "x 1234" match "+1 (800) 555-0199 ext. 1234" without matching
+    // "+1 (415) 512-3400" (whose subscriber digits happen to contain "1234" without an extension).
+    viewModel.searchText = "ext 1234"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.name) == ["Support Desk"])
+
+    viewModel.searchText = "x 1234"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.name) == ["Support Desk"])
+
+    // 2. Combined phone + extension digit query matches only the exact phone+extension pair.
+    viewModel.searchText = "800-555-0199 ext 1234"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.name) == ["Support Desk"])
+
+    viewModel.searchText = "800-555-0199 ext 9999"
+    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
+
+    // 3. Short 2-digit explicit extension queries ("ext 42", "x 42") match "+44 (20) 7946 0958 x42".
+    viewModel.searchText = "ext 42"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.name) == ["London Office"])
+
+    // 4. Plain digit query ("1234") matches both extension digits and subscriber digits, and
+    // Country Codes items also match "ext 5678" / "x 5678".
+    viewModel.searchText = "1234"
+    #expect(viewModel.filteredContactsNeedingFormatting.count == 2)
+
+    viewModel.searchText = "x 5678"
+    #expect(viewModel.filteredReadyCountryCodeItems.map(\.contact.name) == ["Local Branch"])
+  }
 }
