@@ -1625,4 +1625,57 @@ struct CleanupEnhancementsTests {
     )
     #expect(group2.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
   }
+
+  @Test func winningPhotoPickerPreservesSourceCardNumbersAndDisambiguatesSameNameCards() {
+    let summaries = [
+      DuplicateSourceCardSummary(
+        id: "card-1",
+        displayName: "John Smith",
+        selectableName: "John Smith",
+        organizationSummary: nil,
+        phoneSummaries: ["+1 415-555-0100"],
+        emailSummaries: [],
+        addressSummaries: [],
+        metadataBadges: ["Photo"],
+        hasPhoto: true,
+        isPrimarySurvivor: true
+      ),
+      DuplicateSourceCardSummary(
+        id: "card-2",
+        displayName: "John Smith",
+        selectableName: "John Smith",
+        organizationSummary: nil,
+        phoneSummaries: ["+1 415-555-0100"],
+        emailSummaries: ["john@work.io"],
+        addressSummaries: [],
+        metadataBadges: [],
+        hasPhoto: false,
+        isPrimarySurvivor: false
+      ),
+      DuplicateSourceCardSummary(
+        id: "card-3",
+        displayName: "John Smith",
+        selectableName: "John Smith",
+        organizationSummary: nil,
+        phoneSummaries: ["+1 415-555-0100"],
+        emailSummaries: [],
+        addressSummaries: [],
+        metadataBadges: ["Photo"],
+        hasPhoto: true,
+        isPrimarySurvivor: false
+      ),
+    ]
+
+    let photoCards = DuplicateGroupDetailSheet.makePhotoBearingSourceCards(from: summaries)
+    #expect(photoCards.map(\.cardNumber) == [1, 3])
+    #expect(photoCards.map(\.menuTitle) == ["Card 1: John Smith", "Card 3: John Smith"])
+    #expect(
+      DuplicateGroupDetailSheet.activePhotoLabel(from: summaries, preferredPhotoSourceID: nil)
+        == "Card 1: John Smith"
+    )
+    #expect(
+      DuplicateGroupDetailSheet.activePhotoLabel(from: summaries, preferredPhotoSourceID: "card-3")
+        == "Card 3: John Smith"
+    )
+  }
 }

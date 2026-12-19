@@ -201,8 +201,64 @@ struct DuplicateGroupDetailSheet: View {
     return unique
   }
 
-  private var photoBearingSourceCards: [DuplicateSourceCardSummary] {
-    return group.sourceSummaries.filter(\.hasPhoto)
+  struct IndexedPhotoSourceCard: Identifiable, Equatable {
+    let cardNumber: Int
+    let summary: DuplicateSourceCardSummary
+
+    var id: String {
+      return summary.id
+    }
+
+    var menuTitle: String {
+      return "Card \(cardNumber): \(summary.displayName)"
+    }
+  }
+
+  static func makePhotoBearingSourceCards(
+    from summaries: [DuplicateSourceCardSummary]
+  ) -> [IndexedPhotoSourceCard] {
+    var result: [IndexedPhotoSourceCard] = []
+    for (index, summary) in summaries.enumerated() where summary.hasPhoto {
+      result.append(IndexedPhotoSourceCard(cardNumber: index + 1, summary: summary))
+    }
+
+    return result
+  }
+
+  static func resolveActivePhotoCard(
+    from summaries: [DuplicateSourceCardSummary],
+    preferredPhotoSourceID: String?
+  ) -> IndexedPhotoSourceCard? {
+    let photoCards = makePhotoBearingSourceCards(from: summaries)
+    if let preferredID = preferredPhotoSourceID,
+      let match = photoCards.first(where: { $0.id == preferredID })
+    {
+      return match
+    }
+
+    if let primaryPhoto = photoCards.first(where: { $0.summary.isPrimarySurvivor }) {
+      return primaryPhoto
+    }
+
+    return photoCards.first
+  }
+
+  static func activePhotoLabel(
+    from summaries: [DuplicateSourceCardSummary],
+    preferredPhotoSourceID: String?
+  ) -> String {
+    if let active = resolveActivePhotoCard(
+      from: summaries,
+      preferredPhotoSourceID: preferredPhotoSourceID
+    ) {
+      return active.menuTitle
+    }
+
+    return "Automatic"
+  }
+
+  private var photoBearingSourceCards: [IndexedPhotoSourceCard] {
+    return Self.makePhotoBearingSourceCards(from: group.sourceSummaries)
   }
 
   private var showsCustomizationPickersSection: Bool {
@@ -338,11 +394,29 @@ struct DuplicateGroupDetailSheet: View {
 
       if photoBearingSourceCards.count >= 2 {
         Menu {
-          ForEach(Array(photoBearingSourceCards.enumerated()), id: \.element.id) { idx, card in
-            Button("Card \(idx + 1): \(card.displayName)") {
+          Button {
+            var next = group.customization
+            next.preferredPhotoSourceID = nil
+            onUpdateCustomization(next)
+          } label: {
+            if group.customization.preferredPhotoSourceID == nil {
+              Label("Automatic (\(defaultPhotoCardLabel))", systemImage: "checkmark")
+            } else {
+              Text("Automatic (\(defaultPhotoCardLabel))")
+            }
+          }
+
+          ForEach(photoBearingSourceCards) { entry in
+            Button {
               var next = group.customization
-              next.preferredPhotoSourceID = card.id
+              next.preferredPhotoSourceID = entry.id
               onUpdateCustomization(next)
+            } label: {
+              if group.customization.preferredPhotoSourceID == entry.id {
+                Label(entry.menuTitle, systemImage: "checkmark")
+              } else {
+                Text(entry.menuTitle)
+              }
             }
           }
         } label: {
@@ -367,22 +441,18 @@ struct DuplicateGroupDetailSheet: View {
     return group.mergedPreview.automaticDisplayName
   }
 
+  private var defaultPhotoCardLabel: String {
+    return Self.activePhotoLabel(
+      from: group.sourceSummaries,
+      preferredPhotoSourceID: nil
+    )
+  }
+
   private var activePhotoCardLabel: String {
-    if let preferredID = group.customization.preferredPhotoSourceID,
-      let match = photoBearingSourceCards.first(where: { $0.id == preferredID })
-    {
-      return match.displayName
-    }
-
-    if let primaryPhoto = photoBearingSourceCards.first(where: \.isPrimarySurvivor) {
-      return primaryPhoto.displayName
-    }
-
-    if let fallback = photoBearingSourceCards.first {
-      return fallback.displayName
-    }
-
-    return "Automatic"
+    return Self.activePhotoLabel(
+      from: group.sourceSummaries,
+      preferredPhotoSourceID: group.customization.preferredPhotoSourceID
+    )
   }
 
   private var sourceCardsSection: some View {

@@ -171,9 +171,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   name/prefix/nickname/middle/suffix/birthday conflicts).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`):
   **Make Primary**, **Winning Name** (distinct person or org names, preserving person fields when an
-  org title wins), **Winning Photo**, phone/email/address toggles (canonical address keys across
-  primary switches, keeping `>= 1` contact point), and **Reset**, persisted across refreshes. Purple
-  `"Merge N Duplicate Groups"` CTA confirms via `.confirmationDialog` and runs
+  org title wins), **Winning Photo** (source-card-indexed labels + checkmarks), phone/email/address
+  toggles (canonical address keys across primary switches, keeping `>= 1` contact point), and
+  **Reset**, persisted across refreshes. Purple `"Merge N Duplicate Groups"` CTA confirms via `.confirmationDialog` and runs
   `ContactStoreService.mergeDuplicateGroups(_:)` (`MergeGroupUndoSnapshot` undo, `§13`):
   `ContactMerger` updates the survivor in-place (`settingLabel`/`settingValue`, preserving notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
