@@ -3038,4 +3038,109 @@ struct CleanupEnhancementsTests {
     )
     #expect(auMidGroupResolved?.selectedCandidate.e164 != "+6465567890")
   }
+
+  @Test
+  func invalidNumberAnalyzerStripsUnparenthesizedLabelsWithoutVanityDigitCorruption() throws {
+    // 1. Incomplete numbers with unparenthesized label notes ("415-2345 Fax", "415-234 Work", etc.)
+    // must never translate label letters into bogus keypad digits.
+    for incompleteLabeled in [
+      "415-2345 Fax",
+      "415-234 Work",
+      "415-234 Home",
+      "415-234 Cell",
+      "415-234 Main",
+      "415-2345 Tel",
+      "415-23 Office",
+      "415-23 Mobile",
+      "415-23 Direct",
+      "415-234 Pager",
+      "415-234 Phone",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Incomplete",
+        familyName: "Labeled",
+        phones: [(label: CNLabelWork, value: incompleteLabeled)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == nil)
+      #expect(analyzed.proposedPreview == nil)
+    }
+
+    // 2. Complete valid numbers with unparenthesized trailing or leading label annotations strip
+    // the label cleanly ("Use +49 30 123456", "Use +49 30 12345") instead of appending keypad digits.
+    let deAnnotatedCard = makeTestCNContact(
+      givenName: "Berlin",
+      familyName: "Office",
+      phones: [
+        (label: CNLabelPhoneNumberWorkFax, value: "+49 30 123456 Fax"),
+        (label: CNLabelWork, value: "+49 30 12345 Work"),
+        (label: CNLabelWork, value: "Tel: +49 30 123456"),
+        (label: CNLabelWork, value: "Work Fax: 030 123456"),
+      ]
+    )
+
+    let deFaxItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: deAnnotatedCard, devicePhoneNumber: deAnnotatedCard.phoneNumbers[0]),
+      defaultRegionCode: "DE",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(deFaxItem.proposedPreview == "+49 30 123456")
+    #expect(deFaxItem.repairAction == .stripLabelAnnotation(formatted: "+49 30 123456"))
+    #expect(deFaxItem.repairAction?.actionButtonTitle == "Use +49 30 123456")
+    let repairedDeFax = try #require(InvalidNumberAnalyzer.makeRepairedContact(for: deFaxItem))
+    #expect(repairedDeFax.phoneNumbers[0].value.stringValue == "+49 30 123456")
+
+    let deWorkItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: deAnnotatedCard, devicePhoneNumber: deAnnotatedCard.phoneNumbers[1]),
+      defaultRegionCode: "DE",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(deWorkItem.proposedPreview == "+49 30 12345")
+    #expect(deWorkItem.repairAction == .stripLabelAnnotation(formatted: "+49 30 12345"))
+    #expect(deWorkItem.repairAction?.actionButtonTitle == "Use +49 30 12345")
+
+    let deLeadingTelItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: deAnnotatedCard, devicePhoneNumber: deAnnotatedCard.phoneNumbers[2]),
+      defaultRegionCode: "DE",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(deLeadingTelItem.repairAction == .stripLabelAnnotation(formatted: "+49 30 123456"))
+
+    let deDomesticLabeledItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: deAnnotatedCard, devicePhoneNumber: deAnnotatedCard.phoneNumbers[3]),
+      defaultRegionCode: "DE",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(deDomesticLabeledItem.repairAction == .stripLabelAnnotation(formatted: "+49 30 123456"))
+
+    // 3. Genuine vanity numbers continue to detect and repair properly.
+    let vanityCases: [(raw: String, expected: String)] = [
+      ("1-800-FLOWERS", "+1 800-356-9377"),
+      ("(800) 555-CARS", "+1 800-555-2277"),
+      ("1-888-NEW-CARS", "+1 888-639-2277"),
+    ]
+    for vanityCase in vanityCases {
+      let card = makeTestCNContact(
+        givenName: "Genuine",
+        familyName: "Vanity",
+        phones: [(label: CNLabelPhoneNumberMain, value: vanityCase.raw)]
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(analyzed.repairAction == .convertVanity(formatted: vanityCase.expected))
+    }
+  }
 }

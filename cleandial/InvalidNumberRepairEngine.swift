@@ -7,6 +7,7 @@ import PhoneNumberKit
 enum InvalidRepairAction: Equatable, Sendable {
   case splitNumbers([String])
   case convertVanity(formatted: String)
+  case stripLabelAnnotation(formatted: String)
   case moveToEmail(email: String)
   case keepShortCode
 
@@ -16,6 +17,8 @@ enum InvalidRepairAction: Equatable, Sendable {
       "split_numbers"
     case .convertVanity:
       "convert_vanity"
+    case .stripLabelAnnotation:
+      "strip_label_annotation"
     case .moveToEmail:
       "move_to_email"
     case .keepShortCode:
@@ -27,7 +30,7 @@ enum InvalidRepairAction: Equatable, Sendable {
     switch self {
     case .splitNumbers(let numbers):
       "Split into \(numbers.count)"
-    case .convertVanity(let formatted):
+    case .convertVanity(let formatted), .stripLabelAnnotation(let formatted):
       "Use \(formatted)"
     case .moveToEmail:
       "Move to Email"
@@ -42,6 +45,8 @@ enum InvalidRepairAction: Equatable, Sendable {
       "arrow.triangle.branch"
     case .convertVanity:
       "character.textbox"
+    case .stripLabelAnnotation:
+      "tag.slash"
     case .moveToEmail:
       "envelope.badge"
     case .keepShortCode:
@@ -118,7 +123,27 @@ enum InvalidNumberAnalyzer {
       )
     }
 
-    // 3. Alphanumeric vanity phone number (e.g. "1-800-MY-APPLE", "+1 800-FLOWERS").
+    // 3. Complete phone number with an unparenthesized leading/trailing label annotation
+    // (e.g. "+49 30 123456 Fax", "+49 30 12345 Work", "Tel: 415-555-0100").
+    if let strippedFormatted = detectLabelAnnotatedPhoneNumber(
+      raw: raw,
+      on: contact.deviceContact,
+      label: contact.devicePhoneNumber.label,
+      defaultRegionCode: defaultRegionCode,
+      pinnedRegionCodes: pinnedRegionCodes,
+      countryProfile: countryProfile,
+      phoneNumberUtility: phoneNumberUtility
+    ) {
+      return InvalidNumberItem(
+        id: contact.id,
+        contact: contact,
+        diagnosis: "Phone label in number field",
+        proposedPreview: strippedFormatted,
+        repairAction: .stripLabelAnnotation(formatted: strippedFormatted)
+      )
+    }
+
+    // 4. Alphanumeric vanity phone number (e.g. "1-800-MY-APPLE", "+1 800-FLOWERS").
     if let vanityFormatted = detectVanityPhoneNumber(
       raw: raw,
       on: contact.deviceContact,
@@ -137,7 +162,7 @@ enum InvalidNumberAnalyzer {
       )
     }
 
-    // 4. Intentional carrier, voicemail, emergency, or SMS short code (e.g. "*86", "#646#", "611").
+    // 5. Intentional carrier, voicemail, emergency, or SMS short code (e.g. "*86", "#646#", "611").
     if isShortOrServiceCode(raw) {
       return InvalidNumberItem(
         id: contact.id,
@@ -187,7 +212,7 @@ enum InvalidNumberAnalyzer {
     case .keepShortCode:
       return nil
 
-    case .convertVanity(let formatted):
+    case .convertVanity(let formatted), .stripLabelAnnotation(let formatted):
       mutable.phoneNumbers[targetIndex] = originalLabeled.settingValue(
         CNPhoneNumber(stringValue: formatted)
       )
@@ -371,6 +396,282 @@ enum InvalidNumberAnalyzer {
     }
   }
 
+  private static let phoneLabelAnnotationTokens: Set<String> = [
+    "alt",
+    "applewatch",
+    "business",
+    "cell",
+    "cellphone",
+    "cellular",
+    "company",
+    "corporate",
+    "desk",
+    "dir",
+    "direct",
+    "facetime",
+    "facsimile",
+    "fax",
+    "hm",
+    "home",
+    "hq",
+    "iphone",
+    "landline",
+    "main",
+    "mob",
+    "mobile",
+    "ofc",
+    "office",
+    "other",
+    "pager",
+    "personal",
+    "pgr",
+    "ph",
+    "phone",
+    "pref",
+    "primary",
+    "private",
+    "reception",
+    "signal",
+    "sms",
+    "switchboard",
+    "tdd",
+    "tel",
+    "telegram",
+    "telephone",
+    "telex",
+    "tty",
+    "voice",
+    "voicemail",
+    "whatsapp",
+    "wk",
+    "work",
+  ]
+
+  private static func detectLabelAnnotatedPhoneNumber(
+    raw: String,
+    on deviceContact: CNContact,
+    label: String?,
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String],
+    countryProfile: AddressBookCountryProfile,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> String? {
+    let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
+    guard !sanitized.isEmpty && !sanitized.contains("@") && hasBalancedParentheses(in: sanitized)
+    else {
+      return nil
+    }
+
+    if let strippedWhole = stripUnparenthesizedEdgePhoneLabels(from: sanitized) {
+      if let resolved = resolveCandidatePhoneString(
+        strippedWhole,
+        on: deviceContact,
+        label: label,
+        defaultRegionCode: defaultRegionCode,
+        pinnedRegionCodes: pinnedRegionCodes,
+        countryProfile: countryProfile,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        return resolved
+      }
+    }
+
+    let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
+    if let ext = split.extensionDigits, !ext.isEmpty {
+      if let strippedBody = stripUnparenthesizedEdgePhoneLabels(from: split.body) {
+        let candidateWithExt = "\(strippedBody) ext. \(ext)"
+        if let resolved = resolveCandidatePhoneString(
+          candidateWithExt,
+          on: deviceContact,
+          label: label,
+          defaultRegionCode: defaultRegionCode,
+          pinnedRegionCodes: pinnedRegionCodes,
+          countryProfile: countryProfile,
+          phoneNumberUtility: phoneNumberUtility
+        ) {
+          return resolved
+        }
+      }
+    }
+
+    return nil
+  }
+
+  private static func stripUnparenthesizedEdgePhoneLabels(from text: String) -> String? {
+    let leadingResult = stripLeadingUnparenthesizedLabels(from: text)
+    let trailingResult = stripTrailingUnparenthesizedLabels(from: leadingResult.stripped)
+    let totalRemoved = leadingResult.count + trailingResult.count
+    guard totalRemoved > 0 else {
+      return nil
+    }
+
+    let cleaned = trailingResult.stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty {
+      return nil
+    }
+
+    return cleaned
+  }
+
+  private static func stripLeadingUnparenthesizedLabels(
+    from text: String
+  ) -> (stripped: String, count: Int) {
+    var working = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    var removedCount = 0
+
+    while removedCount < 3 && !working.isEmpty {
+      var wordEnd = working.startIndex
+      while wordEnd < working.endIndex && isASCIILetter(working[wordEnd]) {
+        wordEnd = working.index(after: wordEnd)
+      }
+
+      if wordEnd == working.startIndex || wordEnd == working.endIndex {
+        break
+      }
+
+      let token = String(working[working.startIndex..<wordEnd]).lowercased()
+      guard phoneLabelAnnotationTokens.contains(token) else {
+        break
+      }
+
+      let nextChar = working[wordEnd]
+      guard nextChar == "." || isEdgeLabelDelimiter(nextChar) else {
+        break
+      }
+
+      var remainderStart = wordEnd
+      if working[remainderStart] == "." {
+        remainderStart = working.index(after: remainderStart)
+      }
+
+      var sawDelimiter = (nextChar == ".")
+      while remainderStart < working.endIndex && isEdgeLabelDelimiter(working[remainderStart]) {
+        sawDelimiter = true
+        remainderStart = working.index(after: remainderStart)
+      }
+
+      guard sawDelimiter && remainderStart < working.endIndex else {
+        break
+      }
+
+      working = String(working[remainderStart...])
+      removedCount += 1
+    }
+
+    return (working, removedCount)
+  }
+
+  private static func stripTrailingUnparenthesizedLabels(
+    from text: String
+  ) -> (stripped: String, count: Int) {
+    var working = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    var removedCount = 0
+
+    while removedCount < 3 && !working.isEmpty {
+      var wordEnd = working.endIndex
+      let lastIndex = working.index(before: wordEnd)
+      if working[lastIndex] == "." {
+        wordEnd = lastIndex
+      }
+
+      if wordEnd == working.startIndex {
+        break
+      }
+
+      var wordStart = wordEnd
+      while wordStart > working.startIndex {
+        let prevIndex = working.index(before: wordStart)
+        if isASCIILetter(working[prevIndex]) {
+          wordStart = prevIndex
+        } else {
+          break
+        }
+      }
+
+      if wordStart == wordEnd || wordStart == working.startIndex {
+        break
+      }
+
+      let token = String(working[wordStart..<wordEnd]).lowercased()
+      guard phoneLabelAnnotationTokens.contains(token) else {
+        break
+      }
+
+      let precedingIndex = working.index(before: wordStart)
+      guard isEdgeLabelDelimiter(working[precedingIndex]) else {
+        break
+      }
+
+      var trimmedEnd = wordStart
+      while trimmedEnd > working.startIndex {
+        let idx = working.index(before: trimmedEnd)
+        if isEdgeLabelDelimiter(working[idx]) {
+          trimmedEnd = idx
+        } else {
+          break
+        }
+      }
+
+      guard trimmedEnd > working.startIndex else {
+        break
+      }
+
+      working = String(working[..<trimmedEnd])
+      removedCount += 1
+    }
+
+    return (working, removedCount)
+  }
+
+  private static func hasBalancedParentheses(in text: String) -> Bool {
+    var depth = 0
+    for scalar in text.unicodeScalars {
+      if scalar == "(" || scalar == "\u{FF08}" || scalar == "[" {
+        depth += 1
+      } else if scalar == ")" || scalar == "\u{FF09}" || scalar == "]" {
+        if depth == 0 {
+          return false
+        }
+
+        depth -= 1
+      }
+    }
+
+    if depth == 0 {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func isASCIILetter(_ ch: Character) -> Bool {
+    guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+      return false
+    }
+
+    if (scalar.value >= 65 && scalar.value <= 90)
+      || (scalar.value >= 97 && scalar.value <= 122)
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func isEdgeLabelDelimiter(_ ch: Character) -> Bool {
+    if ch.isWhitespace
+      || ch == ":"
+      || ch == "-"
+      || ch == "\u{2013}"
+      || ch == "\u{2014}"
+      || ch == ","
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
   private static func detectVanityPhoneNumber(
     raw: String,
     on deviceContact: CNContact,
@@ -392,15 +693,27 @@ enum InvalidNumberAnalyzer {
     var leadingPrefixDigitCount = 0
     var parenDepth = 0
     var translatedBody = ""
+    var currentWord = ""
+    var alphabeticWords: [String] = []
 
     for scalar in body.unicodeScalars {
       if scalar == "(" || scalar == "\u{FF08}" {
+        if !currentWord.isEmpty {
+          alphabeticWords.append(currentWord)
+          currentWord = ""
+        }
+
         parenDepth += 1
         translatedBody.unicodeScalars.append(scalar)
         continue
       }
 
       if scalar == ")" || scalar == "\u{FF09}" {
+        if !currentWord.isEmpty {
+          alphabeticWords.append(currentWord)
+          currentWord = ""
+        }
+
         if parenDepth == 0 {
           return nil
         }
@@ -416,8 +729,14 @@ enum InvalidNumberAnalyzer {
 
       if let mapped = mapVanityLetterToDigit(scalar) {
         hasKeypadLetter = true
+        currentWord.append(String(scalar).lowercased())
         translatedBody.append(mapped)
       } else {
+        if !currentWord.isEmpty {
+          alphabeticWords.append(currentWord)
+          currentWord = ""
+        }
+
         if scalar.value >= 48 && scalar.value <= 57 {
           if !hasKeypadLetter {
             leadingPrefixDigitCount += 1
@@ -428,6 +747,19 @@ enum InvalidNumberAnalyzer {
 
         translatedBody.unicodeScalars.append(scalar)
       }
+    }
+
+    if !currentWord.isEmpty {
+      alphabeticWords.append(currentWord)
+    }
+
+    // Never translate phone label / annotation words ("Fax", "Work", "Home", "Mobile", etc.)
+    // into bogus vanity keypad digits.
+    let containsLabelWord = alphabeticWords.contains { word in
+      return phoneLabelAnnotationTokens.contains(word)
+    }
+    if containsLabelWord {
+      return nil
     }
 
     // Require balanced parentheses and at least 2 leading numeric prefix digits before the first
