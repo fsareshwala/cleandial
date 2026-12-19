@@ -1591,12 +1591,12 @@ enum CountryCodeResolver {
     )
   }
 
-  private static func isLocalOnlyLengthMissingAreaCode(
+  static func isLocalOnlyLengthMissingAreaCode(
     digitCount: Int,
     hasLeadingZero: Bool,
     defaultRegionCode: String,
-    contactHints: Set<String>,
-    phoneNumberUtility: PhoneNumberUtility
+    contactHints: Set<String> = [],
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Bool {
     if hasLeadingZero || !contactHints.isEmpty {
       return false

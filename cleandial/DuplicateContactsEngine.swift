@@ -327,6 +327,25 @@ enum DuplicateDetector {
     let nationalDigits: String?
     let extensionDigits: String
     let hasExplicitPlus: Bool
+    let isLocalMissingAreaCode: Bool
+
+    init(
+      dedupKey: String,
+      e164Base: String?,
+      candidateE164s: Set<String>,
+      nationalDigits: String?,
+      extensionDigits: String,
+      hasExplicitPlus: Bool,
+      isLocalMissingAreaCode: Bool = false
+    ) {
+      self.dedupKey = dedupKey
+      self.e164Base = e164Base
+      self.candidateE164s = candidateE164s
+      self.nationalDigits = nationalDigits
+      self.extensionDigits = extensionDigits
+      self.hasExplicitPlus = hasExplicitPlus
+      self.isLocalMissingAreaCode = isLocalMissingAreaCode
+    }
   }
 
   fileprivate struct ContactFingerprint {
@@ -567,13 +586,21 @@ enum DuplicateDetector {
         return (record, buckets)
       }
 
+      let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: splitExt.body)
+      let isLocalOnly = CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: rawBodyDigits.count,
+        hasLeadingZero: rawBodyDigits.hasPrefix("0"),
+        defaultRegionCode: safeRegion,
+        phoneNumberUtility: phoneNumberUtility
+      )
       let record = NormalizedPhoneRecord(
         dedupKey: "nat:\(national)#ext:\(ext)",
         e164Base: nil,
         candidateE164s: candidateE164Set,
         nationalDigits: nationalOpt,
         extensionDigits: ext,
-        hasExplicitPlus: false
+        hasExplicitPlus: false,
+        isLocalMissingAreaCode: isLocalOnly
       )
       return (record, buckets)
     }
@@ -1839,23 +1866,25 @@ enum ContactMerger {
         }
 
         if !existing.hasExplicitPlus || !incoming.hasExplicitPlus {
+          if existing.isLocalMissingAreaCode || incoming.isLocalMissingAreaCode {
+            continue
+          }
+
           if existing.candidateE164s.count > 1 || incoming.candidateE164s.count > 1 {
             continue
           }
 
           if let nA = existing.nationalDigits, let nB = incoming.nationalDigits, nA == nB {
-            if let eA = existing.e164Base,
-              !incoming.candidateE164s.isEmpty,
-              !incoming.candidateE164s.contains(eA)
-            {
-              continue
+            if let eA = existing.e164Base {
+              guard incoming.candidateE164s == [eA] else {
+                continue
+              }
             }
 
-            if let eB = incoming.e164Base,
-              !existing.candidateE164s.isEmpty,
-              !existing.candidateE164s.contains(eB)
-            {
-              continue
+            if let eB = incoming.e164Base {
+              guard existing.candidateE164s == [eB] else {
+                continue
+              }
             }
 
             return idx

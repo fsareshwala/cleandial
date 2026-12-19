@@ -1581,4 +1581,48 @@ struct CleanupEnhancementsTests {
     #expect(customized.mergeOperation.survivorMutableContact.familyName == "Connor")
     #expect(customized.mergeOperation.survivorMutableContact.nickname == "Plumber")
   }
+
+  @Test func contactMergerPreservesUnresolvedLocalLandlinesBesideForeignNumbersSharingDigits() {
+    // 1. Unresolved 8-digit Sydney landline ("6123 4567", candidateE164s == []) + Singapore "+65 6123 4567"
+    let auCard = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Wong",
+      phones: [(label: CNLabelHome, value: "6123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@wong.io")]
+    )
+    let sgCard = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Wong",
+      phones: [(label: CNLabelWork, value: "+65 6123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@wong.io")]
+    )
+    let group1 = try! #require(
+      DuplicateDetector.detectGroups(from: [auCard, sgCard], defaultRegionCode: "AU").first
+    )
+    #expect(group1.confidence == .high)
+    #expect(group1.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
+
+    // 2. 8-digit Melbourne landline ("9123 4567", local-only missing area code in AU) + "+65 9123 4567"
+    // when SG is pinned (single forced-review candidate).
+    let melbourneCard = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Wong",
+      phones: [(label: CNLabelHome, value: "9123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@wong.io")]
+    )
+    let sgMobileCard = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Wong",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+65 9123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@wong.io")]
+    )
+    let group2 = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [melbourneCard, sgMobileCard],
+        defaultRegionCode: "AU",
+        pinnedRegionCodes: ["SG"]
+      ).first
+    )
+    #expect(group2.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
+  }
 }

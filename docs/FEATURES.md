@@ -176,9 +176,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
   `"Merge N Duplicate Groups"` CTA confirms via `.confirmationDialog` and runs
   `ContactStoreService.mergeDuplicateGroups(_:)` (`MergeGroupUndoSnapshot` undo, `§13`):
   `ContactMerger` updates the survivor in-place (`settingLabel`/`settingValue`, preserving notes,
-  extensions, vanity/SIP strings, yearless-birthday/postal enrichment, `.organization` → `.person`
-  normalization, distinct field unions, lazy `CNContactImageDataKey` per `AGENTS.md §3`), deletes
-  absorbed cards atomically in one `CNSaveRequest`, and preserves `CNGroup` memberships best-effort.
+  extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
+  numbers, yearless-birthday/postal enrichment, `.organization` → `.person` normalization, distinct
+  field unions, lazy `CNContactImageDataKey` per `AGENTS.md §3`), deletes absorbed cards atomically
+  in one `CNSaveRequest`, and preserves `CNGroup` memberships best-effort.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while
   giving field-level merge control without restricted notes entitlements.
 - **Files:** `DuplicateContactsEngine.swift`, `DuplicatesSectionView.swift`,
