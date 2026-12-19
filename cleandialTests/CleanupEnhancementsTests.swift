@@ -5123,4 +5123,238 @@ struct CleanupEnhancementsTests {
       #expect(analyzed.diagnosis == testCase.expectedDiagnosis)
     }
   }
+
+  @MainActor
+  @Test
+  func makeOverrideCandidateEnforcesZeroOneOneAndZeroZeroGroupBoundaries() async throws {
+    // 1. UK 011X 4-digit area codes ("0114 312 3456", "(0114) 312-3456", "0113 ...", "0117 ...",
+    // "0118 ...") must never slice "011" mid-group into bogus 8-digit/6-digit foreign numbers
+    // (such as Austria +43 1 23456 or Denmark +45 43 12 34 56).
+    let ukAreaCodeCases: [(raw: String, expectedGBE164: String)] = [
+      ("0114 312 3456", "+441143123456"),
+      ("(0114) 312-3456", "+441143123456"),
+      ("0113 245 6789", "+441132456789"),
+      ("0115 941 2345", "+441159412345"),
+      ("0116 254 1234", "+441162541234"),
+      ("0117 926 1234", "+441179261234"),
+      ("0118 958 1234", "+441189581234"),
+    ]
+    for ukCase in ukAreaCodeCases {
+      let card = makeTestCNContact(
+        givenName: "Sheffield",
+        familyName: "Office",
+        phones: [(label: CNLabelWork, value: ukCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let gbCandidate = try #require(
+        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "GB")
+      )
+      #expect(gbCandidate.e164 == ukCase.expectedGBE164)
+
+      for bogusRegion in ["AT", "DK", "NO", "SE", "JE", "GG", "IM"] {
+        #expect(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: contact,
+            regionCode: bogusRegion
+          ) == nil
+        )
+      }
+
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(for: contact)
+      #expect(compatible.contains("GB"))
+      #expect(!compatible.contains("AT"))
+      #expect(!compatible.contains("DK"))
+      #expect(!compatible.contains("NO"))
+    }
+
+    // 2. Post-IDD calling-code mid-group splits ("011 4312 3456", "011 2345 6789",
+    // "00 (646) 556-7890") and mid-group "00" splits ("004 312 3456") are also rejected.
+    let delhiCard = makeTestCNContact(
+      givenName: "Delhi",
+      familyName: "Landline",
+      phones: [(label: CNLabelWork, value: "011 4312 3456")]
+    )
+    let delhiContact = Contact(
+      deviceContact: delhiCard,
+      devicePhoneNumber: delhiCard.phoneNumbers[0]
+    )
+    let inCandidate = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: delhiContact, regionCode: "IN")
+    )
+    #expect(inCandidate.e164 == "+911143123456")
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: delhiContact, regionCode: "AT") == nil)
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: delhiContact, regionCode: "DK") == nil)
+
+    let cairoCard = makeTestCNContact(
+      givenName: "Cairo",
+      familyName: "Mobile",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "011 2345 6789")]
+    )
+    let cairoContact = Contact(
+      deviceContact: cairoCard,
+      devicePhoneNumber: cairoCard.phoneNumbers[0]
+    )
+    let egCandidate = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: cairoContact, regionCode: "EG")
+    )
+    #expect(egCandidate.e164 == "+201123456789")
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: cairoContact, regionCode: "DK") == nil)
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: cairoContact, regionCode: "NO") == nil)
+
+    let midGroup00Card = makeTestCNContact(
+      givenName: "MidGroup",
+      familyName: "ZeroZero",
+      phones: [
+        (label: CNLabelWork, value: "004 312 3456"),
+        (label: CNLabelWork, value: "00 (646) 556-7890"),
+      ]
+    )
+    let midGroup004 = Contact(
+      deviceContact: midGroup00Card,
+      devicePhoneNumber: midGroup00Card.phoneNumbers[0]
+    )
+    let midGroup00NZ = Contact(
+      deviceContact: midGroup00Card,
+      devicePhoneNumber: midGroup00Card.phoneNumbers[1]
+    )
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: midGroup004, regionCode: "AT") == nil)
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: midGroup004, regionCode: "DK") == nil)
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: midGroup00NZ, regionCode: "NZ") == nil)
+
+    // 3. Genuine grouped and ungrouped "011 ...", "00 ...", and "00CC ..." shared-calling-code
+    // overrides continue to succeed cleanly.
+    for nanpIDDRaw in [
+      "011 1 800 555 0199",
+      "01118005550199",
+      "00 1 800 555 0199",
+      "001 800 555 0199",
+      "0018005550199",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "NorthAmerica",
+        familyName: "TollFree",
+        phones: [(label: CNLabelWork, value: nanpIDDRaw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let caCandidate = try #require(
+        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "CA")
+      )
+      #expect(caCandidate.regionCode == "CA")
+      #expect(caCandidate.e164 == "+18005550199")
+
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(for: contact)
+      #expect(compatible.isSuperset(of: ["US", "CA"]))
+    }
+
+    // Verify "011 1 805 555 0199" never appends un-stripped without011 ("18055550199"), which
+    // would fabricate an 11-digit Chinese mobile number (+86 180 5555 0199), and mid-group
+    // "0111 415 555 0100" rejects NANP strictParsed mid-group slicing.
+    let santaBarbara011Card = makeTestCNContact(
+      givenName: "SantaBarbara",
+      familyName: "Direct",
+      phones: [
+        (label: CNLabelWork, value: "011 1 805 555 0199"),
+        (label: CNLabelWork, value: "0111 415 555 0100"),
+      ]
+    )
+    let santaBarbara011 = Contact(
+      deviceContact: santaBarbara011Card,
+      devicePhoneNumber: santaBarbara011Card.phoneNumbers[0]
+    )
+    let midGroup0111 = Contact(
+      deviceContact: santaBarbara011Card,
+      devicePhoneNumber: santaBarbara011Card.phoneNumbers[1]
+    )
+    #expect(!CountryCodeResolver.compatibleOverrideRegionCodes(for: santaBarbara011).contains("CN"))
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: midGroup0111, regionCode: "US") == nil)
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: midGroup0111, regionCode: "CA") == nil)
+
+    for ukIDDRaw in [
+      "011 44 800 735 1234",
+      "011448007351234",
+      "00 44 800 735 1234",
+      "0044 800 735 1234",
+      "00448007351234",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Channel",
+        familyName: "Islands",
+        phones: [(label: CNLabelWork, value: ukIDDRaw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      for region in ["JE", "GG"] {
+        let candidate = try #require(
+          CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: region)
+        )
+        #expect(candidate.regionCode == region)
+        #expect(candidate.e164 == "+448007351234")
+      }
+
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(for: contact)
+      #expect(compatible.isSuperset(of: ["GB", "JE", "GG"]))
+    }
+
+    // 4. End-to-end ContactListViewModel.selectCountryCode rejects Sheffield -> AT/DK while
+    // allowing valid shared-calling-code overrides on "011 ..." and "0044 ...".
+    let vmCard = makeTestCNContact(
+      givenName: "Override",
+      familyName: "Flow",
+      phones: [
+        (label: CNLabelWork, value: "0114 312 3456"),
+        (label: CNLabelWork, value: "011 1 800 555 0199"),
+        (label: CNLabelWork, value: "0044 800 735 1234"),
+      ]
+    )
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    prefs.savePinnedRegionCodes(["GB"])
+    let store = EnhancementMockStore()
+    store.allRecords = makePhoneContacts(from: vmCard).map(StreamedContactRecord.phoneEntry)
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let sheffieldItem = try #require(
+      viewModel.countryCodeItems.first(where: { $0.contact.phoneNumber == "0114 312 3456" })
+    )
+    viewModel.selectCountryCode("AT", for: sheffieldItem.id)
+    #expect(viewModel.operationErrorMessage != nil)
+    viewModel.operationErrorMessage = nil
+    viewModel.selectCountryCode("DK", for: sheffieldItem.id)
+    #expect(viewModel.operationErrorMessage != nil)
+    viewModel.operationErrorMessage = nil
+    let unchangedSheffield = try #require(
+      viewModel.countryCodeItems.first(where: { $0.id == sheffieldItem.id })
+    )
+    #expect(unchangedSheffield.selectedCandidate.regionCode == "GB")
+    #expect(unchangedSheffield.selectedCandidate.e164 == "+441143123456")
+
+    let nanp011Item = try #require(
+      viewModel.countryCodeItems.first(where: { $0.contact.phoneNumber == "011 1 800 555 0199" })
+    )
+    viewModel.selectCountryCode("CA", for: nanp011Item.id)
+    #expect(viewModel.operationErrorMessage == nil)
+    let updatedNanp011 = try #require(
+      viewModel.countryCodeItems.first(where: { $0.id == nanp011Item.id })
+    )
+    #expect(updatedNanp011.selectedCandidate.regionCode == "CA")
+    #expect(updatedNanp011.selectedCandidate.e164 == "+18005550199")
+
+    let uk0044Item = try #require(
+      viewModel.countryCodeItems.first(where: { $0.contact.phoneNumber == "0044 800 735 1234" })
+    )
+    viewModel.selectCountryCode("JE", for: uk0044Item.id)
+    #expect(viewModel.operationErrorMessage == nil)
+    let updatedUK0044 = try #require(
+      viewModel.countryCodeItems.first(where: { $0.id == uk0044Item.id })
+    )
+    #expect(updatedUK0044.selectedCandidate.regionCode == "JE")
+    #expect(updatedUK0044.selectedCandidate.e164 == "+448007351234")
+  }
 }

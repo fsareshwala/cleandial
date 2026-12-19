@@ -1227,6 +1227,7 @@ enum CountryCodeResolver {
 
     let parseInput = split.body + extensionSuffix
     let rawDigits = extractASCIIPhoneDigits(from: split.body)
+    let rawGroups = extractDigitGroupLengths(from: split.body)
     if let strictParsed = try? phoneNumberUtility.parse(
       parseInput,
       withRegion: upper,
@@ -1236,6 +1237,12 @@ enum CountryCodeResolver {
         strictParsed,
         regionCode: upper,
         phoneNumberUtility: phoneNumberUtility
+      ),
+      isStrictOverrideParseGroupAligned(
+        strictParsed,
+        option: option,
+        rawDigits: rawDigits,
+        rawGroups: rawGroups
       )
     {
       if (strictParsed.numberExtension ?? "") != (split.extensionDigits ?? "") {
@@ -1264,72 +1271,100 @@ enum CountryCodeResolver {
       )
     }
 
-    let rawGroups = extractDigitGroupLengths(from: split.body)
     var candidateDigitVariants: [String] = []
-    if rawDigits.hasPrefix("00") && rawDigits.count > 4 {
-      if !rawDigits.hasPrefix("000") {
-        for prefixLen in [3, 4, 5] {
-          guard rawDigits.count - prefixLen >= 7 else {
-            continue
-          }
+    if rawDigits.hasPrefix("00") && !rawDigits.hasPrefix("000") && rawDigits.count > 4 {
+      for prefixLen in [3, 4, 5] {
+        guard rawDigits.count - prefixLen >= 7 else {
+          continue
+        }
 
-          guard rawGroups.count <= 1 || rawGroups.first == prefixLen else {
-            continue
-          }
+        guard rawGroups.count <= 1 || rawGroups.first == prefixLen else {
+          continue
+        }
 
-          let carrierPrefix = String(rawDigits.prefix(prefixLen))
-          guard knownZeroZeroCarrierIDDPrefixes.contains(carrierPrefix) else {
-            continue
-          }
+        let carrierPrefix = String(rawDigits.prefix(prefixLen))
+        guard knownZeroZeroCarrierIDDPrefixes.contains(carrierPrefix) else {
+          continue
+        }
 
-          let withoutCarrierIDD = String(rawDigits.dropFirst(prefixLen))
-          if let existingIntl = try? phoneNumberUtility.parse(
-            "+" + withoutCarrierIDD,
-            withRegion: upper,
-            ignoreType: true
-          ) {
-            let ccLength = String(existingIntl.countryCode).count
-            let isCCGroupAligned = (rawGroups.count <= 2 || rawGroups[1] == ccLength)
-            if isCCGroupAligned {
-              let subscriber = existingIntl.adjustedNationalNumber()
-              if !subscriber.isEmpty {
-                candidateDigitVariants.append(subscriber)
-              }
+        let withoutCarrierIDD = String(rawDigits.dropFirst(prefixLen))
+        guard !withoutCarrierIDD.hasPrefix("0") else {
+          continue
+        }
+
+        if let existingIntl = try? phoneNumberUtility.parse(
+          "+" + withoutCarrierIDD,
+          withRegion: upper,
+          ignoreType: true
+        ),
+          isValidExplicitPlusParse(
+            existingIntl,
+            forSanitized: "+" + withoutCarrierIDD,
+            phoneNumberUtility: phoneNumberUtility
+          )
+        {
+          let ccLength = String(existingIntl.countryCode).count
+          let isCCGroupAligned = (rawGroups.count <= 2 || rawGroups[1] == ccLength)
+          if isCCGroupAligned {
+            let subscriber = existingIntl.adjustedNationalNumber()
+            if !subscriber.isEmpty {
+              candidateDigitVariants.append(subscriber)
             }
           }
-
-          candidateDigitVariants.append(withoutCarrierIDD)
         }
       }
 
       let without00 = String(rawDigits.dropFirst(2))
-      if let existingIntl = try? phoneNumberUtility.parse(
-        "+" + without00,
-        withRegion: upper,
-        ignoreType: true
-      ) {
-        let subscriber = existingIntl.adjustedNationalNumber()
-        if !subscriber.isEmpty {
-          candidateDigitVariants.append(subscriber)
+      if !without00.hasPrefix("0"),
+        let existingIntl = try? phoneNumberUtility.parse(
+          "+" + without00,
+          withRegion: upper,
+          ignoreType: true
+        ),
+        isValidExplicitPlusParse(
+          existingIntl,
+          forSanitized: "+" + without00,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      {
+        let ccLength = String(existingIntl.countryCode).count
+        if isPlainZeroZeroOverrideGroupAligned(ccLength: ccLength, rawGroups: rawGroups) {
+          let subscriber = existingIntl.adjustedNationalNumber()
+          if !subscriber.isEmpty {
+            candidateDigitVariants.append(subscriber)
+          }
         }
       }
-
-      candidateDigitVariants.append(without00)
-    } else if rawDigits.hasPrefix("011") && rawDigits.count > 5 {
+    } else if rawDigits.hasPrefix("011")
+      && !rawDigits.hasPrefix("0110")
+      && rawDigits.count >= 10
+      && (rawGroups.count <= 1 || rawGroups.first == 3)
+    {
       let without011 = String(rawDigits.dropFirst(3))
-      if let existingIntl = try? phoneNumberUtility.parse(
-        "+" + without011,
-        withRegion: upper,
-        ignoreType: true
-      ) {
-        let subscriber = existingIntl.adjustedNationalNumber()
-        if !subscriber.isEmpty {
-          candidateDigitVariants.append(subscriber)
+      if !without011.hasPrefix("0"),
+        let existingIntl = try? phoneNumberUtility.parse(
+          "+" + without011,
+          withRegion: upper,
+          ignoreType: true
+        ),
+        isValidExplicitPlusParse(
+          existingIntl,
+          forSanitized: "+" + without011,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      {
+        let ccLength = String(existingIntl.countryCode).count
+        let isCCGroupAligned = (rawGroups.count <= 2 || rawGroups[1] == ccLength)
+        if isCCGroupAligned {
+          let subscriber = existingIntl.adjustedNationalNumber()
+          if !subscriber.isEmpty {
+            candidateDigitVariants.append(subscriber)
+          }
         }
       }
+    }
 
-      candidateDigitVariants.append(without011)
-    } else if rawDigits.hasPrefix("0") && rawDigits.count > 1 {
+    if rawDigits.hasPrefix("0") && !rawDigits.hasPrefix("00") && rawDigits.count > 1 {
       if option.callingCode == 39 {
         // Italian landline E.164 numbers retain their leading '0'.
         candidateDigitVariants.append(rawDigits)
@@ -2019,6 +2054,88 @@ enum CountryCodeResolver {
     }
 
     return prefixes
+  }
+
+  private static func isStrictOverrideParseGroupAligned(
+    _ parsed: PhoneNumber,
+    option: CountryOption,
+    rawDigits: String,
+    rawGroups: [Int]
+  ) -> Bool {
+    if rawGroups.count <= 1 {
+      return true
+    }
+
+    let ccDigits = String(option.callingCode)
+    let nationalDigits = parsed.adjustedNationalNumber()
+    let ccAndNational = ccDigits + nationalDigits
+
+    if rawDigits.hasPrefix("00") && rawDigits.hasSuffix(ccAndNational) {
+      let iddLen = rawDigits.count - ccAndNational.count
+      if iddLen == 2 {
+        return isPlainZeroZeroOverrideGroupAligned(
+          ccLength: ccDigits.count,
+          rawGroups: rawGroups
+        )
+      }
+
+      if iddLen >= 3 {
+        if rawGroups.first == iddLen
+          && (rawGroups.count <= 2 || rawGroups[1] == ccDigits.count)
+        {
+          return true
+        } else {
+          return false
+        }
+      }
+    }
+
+    if rawDigits.hasPrefix("011") && rawDigits == "011" + ccAndNational {
+      if rawGroups.first == 3
+        && (rawGroups.count <= 2 || rawGroups[1] == ccDigits.count)
+      {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    if !rawDigits.hasPrefix("0") && rawDigits == ccAndNational {
+      if rawGroups.first == ccDigits.count {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  private static func isPlainZeroZeroOverrideGroupAligned(
+    ccLength: Int,
+    rawGroups: [Int]
+  ) -> Bool {
+    if rawGroups.count <= 1 {
+      return true
+    }
+
+    guard let firstGroupLen = rawGroups.first else {
+      return false
+    }
+
+    if firstGroupLen == 2 {
+      if rawGroups.count <= 2 || rawGroups[1] == ccLength {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    if firstGroupLen == 2 + ccLength {
+      return true
+    } else {
+      return false
+    }
   }
 
   private static func isCallingCodeAlignedAfterLeadingIDDGroup(
