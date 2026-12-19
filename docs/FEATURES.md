@@ -188,9 +188,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   stale attributes never carry across different names), **Winning Photo** (source-card-indexed
   labels +
   checkmarks), phone/email/address toggles (canonical address keys across primary switches, keeping
-  `>= 1` contact point), and **Reset**. `"Merge N Duplicate Groups"` CTA (disabled during active
-  scans) snapshots confirmed target IDs/signatures via `.confirmationDialog` (reconciling or
-  auto-dismissing across background refreshes without merging newly arrived groups) and runs
+  `>= 1` contact point), and **Reset**. Both `"Merge N Duplicate Groups"` and single-group
+  `"Merge These N Cards"` CTAs (disabled during active scans) snapshot confirmed target
+  IDs/signatures at confirmation-dialog presentation time (reconciling or auto-dismissing across
+  background refreshes if `ignoreSignature` changes or groups disappear, without merging mutated or
+  newly arrived groups) and run
   `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
   (`settingLabel`/`settingValue`; gates person-name attribute backfilling to compatible non-conflicting

@@ -114,6 +114,7 @@ final class ContactListViewModel {
   }
 
   private(set) var pendingBatchMergeTargets: [ConfirmedBatchTarget] = []
+  private(set) var pendingSingleMergeTarget: ConfirmedBatchTarget?
   private(set) var pendingBatchIncompleteTargets: [ConfirmedBatchTarget] = []
 
   private let contactStore: any ContactStoreProviding
@@ -1287,6 +1288,55 @@ final class ContactListViewModel {
     pendingBatchMergeTargets = []
   }
 
+  var hasPendingSingleMergeConfirmation: Bool {
+    if pendingSingleMergeTarget == nil {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  @discardableResult
+  func prepareSingleDuplicateMergeConfirmation(for groupID: String) -> ConfirmedBatchTarget? {
+    guard
+      !isLoading,
+      let group = duplicateGroups.first(where: { candidate in
+        return candidate.id == groupID
+      })
+    else {
+      pendingSingleMergeTarget = nil
+      return nil
+    }
+
+    let snapshot = ConfirmedBatchTarget(id: group.id, signature: group.ignoreSignature)
+    pendingSingleMergeTarget = snapshot
+    return snapshot
+  }
+
+  func cancelSingleDuplicateMergeConfirmation() {
+    pendingSingleMergeTarget = nil
+  }
+
+  func confirmPendingSingleDuplicateMerge() async {
+    if isLoading {
+      await startOrJoinFetchLoop()
+    }
+
+    if let reevaluationTask {
+      await reevaluationTask.value
+    }
+
+    guard let target = pendingSingleMergeTarget else {
+      return
+    }
+
+    pendingSingleMergeTarget = nil
+    await mergeSingleDuplicateGroup(
+      id: target.id,
+      expectedSignature: target.signature
+    )
+  }
+
   func confirmPendingBatchDuplicateMerge() async {
     if isLoading {
       await startOrJoinFetchLoop()
@@ -1351,6 +1401,10 @@ final class ContactListViewModel {
 
     if let expectedSignature, group.ignoreSignature != expectedSignature {
       return
+    }
+
+    if pendingSingleMergeTarget?.id == groupID {
+      pendingSingleMergeTarget = nil
     }
 
     await executeDuplicateMergeGroups([group])
@@ -1997,6 +2051,7 @@ final class ContactListViewModel {
     undoStack = []
     latestUndoBannerTitle = nil
     pendingBatchMergeTargets = []
+    pendingSingleMergeTarget = nil
     pendingBatchIncompleteTargets = []
   }
 
@@ -2488,6 +2543,18 @@ final class ContactListViewModel {
       }
 
       pendingBatchMergeTargets = retainedMergeTargets
+    }
+
+    if let target = pendingSingleMergeTarget {
+      if let liveGroup = duplicateGroups.first(where: { group in
+        return group.id == target.id
+      }),
+        liveGroup.ignoreSignature == target.signature
+      {
+        pendingSingleMergeTarget = target
+      } else {
+        pendingSingleMergeTarget = nil
+      }
     }
 
     if !pendingBatchIncompleteTargets.isEmpty {

@@ -4246,4 +4246,182 @@ struct CleanupEnhancementsTests {
       #expect(analyzed.repairAction == .convertVanity(formatted: vanityCase.expected))
     }
   }
+
+  @MainActor
+  @Test
+  func singleGroupMergeConfirmationSnapshotsSignatureAtPresentationAndRejectsMidDialogMutations()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    // 1. Start with a duplicate group (alice1 + alice2). Snapshot the single-group merge target
+    // when the confirmation dialog opens, then simulate an external edit + foreground refresh that
+    // mutates alice2 (changing group.ignoreSignature while keeping group.id identical!).
+    let alice1 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Walker",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let alice2 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Walker",
+      phones: [(label: CNLabelHome, value: "(415) 555-0101")]
+    )
+
+    store.allRecords =
+      makePhoneContacts(from: alice1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: alice2).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let initialGroup = try #require(viewModel.duplicateGroups.first)
+    let snapshot = try #require(
+      viewModel.prepareSingleDuplicateMergeConfirmation(for: initialGroup.id)
+    )
+    #expect(snapshot.id == initialGroup.id)
+    #expect(snapshot.signature == initialGroup.ignoreSignature)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == snapshot)
+
+    // External edit adds a work email to alice2 while the confirmation dialog is open, keeping
+    // group.id identical while changing group.ignoreSignature.
+    let editedAlice2Mutable = alice2.mutableCopy() as! CNMutableContact
+    editedAlice2Mutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "alice.new@company.com" as NSString)
+    ]
+    let editedAlice2 = editedAlice2Mutable.copy() as! CNContact
+    store.allRecords =
+      makePhoneContacts(from: alice1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: editedAlice2).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    let refreshedGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(refreshedGroup.id == initialGroup.id)
+    #expect(refreshedGroup.ignoreSignature != snapshot.signature)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == nil)
+
+    // Confirming after the stale snapshot was invalidated must NOT merge the mutated group.
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // 2. Opening a single-group confirmation while a scan is actively in flight (isLoading == true)
+    // is rejected, preventing mid-scan races.
+    store.streamDelayNanoseconds = 60_000_000
+    let inFlightFetch = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    let midScanSnapshot = viewModel.prepareSingleDuplicateMergeConfirmation(
+      for: refreshedGroup.id
+    )
+    #expect(midScanSnapshot == nil)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+
+    await inFlightFetch.value
+    store.streamDelayNanoseconds = 0
+
+    // 2b. If the snapshotted duplicate group disappears completely during a mid-confirmation
+    // refresh (e.g. one duplicate card deleted externally), pendingSingleMergeTarget clears to nil.
+    let disappearingSnapshot = viewModel.prepareSingleDuplicateMergeConfirmation(
+      for: refreshedGroup.id
+    )
+    #expect(disappearingSnapshot != nil)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+
+    store.allRecords = makePhoneContacts(from: alice1).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+    #expect(viewModel.duplicateGroups.isEmpty)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == nil)
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // Restore refreshed 2-card group for cancellation check.
+    store.allRecords =
+      makePhoneContacts(from: alice1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: editedAlice2).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    // 3. Cancelling a single-group confirmation clears the snapshot so confirming is a no-op.
+    let cancelledSnapshot = viewModel.prepareSingleDuplicateMergeConfirmation(
+      for: refreshedGroup.id
+    )
+    #expect(cancelledSnapshot != nil)
+    viewModel.cancelSingleDuplicateMergeConfirmation()
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // 4. An unchecked Needs Review group opened in DuplicateGroupDetailSheet retains its single-
+    // group confirmation snapshot across an unrelated foreground refresh and merges cleanly on
+    // confirm without merging any other groups.
+    let reviewCard1 = makeTestCNContact(
+      givenName: "Robert",
+      familyName: "Miller",
+      phones: []
+    )
+    let reviewCard2 = makeTestCNContact(
+      givenName: "Robert",
+      familyName: "Miller",
+      phones: []
+    )
+    let unrelatedCard = makeTestCNContact(
+      givenName: "Zoe",
+      familyName: "Clark",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0199")]
+    )
+
+    store.allRecords = [
+      .phonelessContact(reviewCard1),
+      .phonelessContact(reviewCard2),
+    ]
+    await viewModel.getContacts()
+
+    let reviewGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(reviewGroup.needsReview)
+    #expect(!reviewGroup.isChecked)
+
+    let reviewSnapshot = try #require(
+      viewModel.prepareSingleDuplicateMergeConfirmation(for: reviewGroup.id)
+    )
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+
+    // Unrelated contact arrives during foreground refresh while confirmation dialog is open.
+    store.allRecords =
+      [
+        .phonelessContact(reviewCard1),
+        .phonelessContact(reviewCard2),
+      ]
+      + makePhoneContacts(from: unrelatedCard).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == reviewSnapshot)
+
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(store.mergedBatches.count == 1)
+    #expect(store.mergedBatches[0].count == 1)
+    let mergedIDs = Set(
+      [store.mergedBatches[0][0].survivorIdentifier]
+        + store.mergedBatches[0][0].absorbedIdentifiers
+    )
+    #expect(mergedIDs == [reviewCard1.identifier, reviewCard2.identifier])
+  }
 }

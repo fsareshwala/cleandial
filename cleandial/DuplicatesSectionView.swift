@@ -126,8 +126,12 @@ struct DuplicateGroupRowView: View {
 
 struct DuplicateGroupDetailSheet: View {
   let group: DuplicateGroup
+  let isLoading: Bool
+  let hasPendingMergeConfirmation: Bool
   let onUpdateCustomization: (DuplicateMergeCustomization) -> Void
-  let onMergeGroup: () -> Void
+  let onPrepareMergeConfirmation: () -> Bool
+  let onCancelMergeConfirmation: () -> Void
+  let onConfirmMerge: () -> Void
 
   @Environment(\.dismiss) private var dismiss
   @State private var showingConfirmation = false
@@ -163,17 +167,32 @@ struct DuplicateGroupDetailSheet: View {
       .safeAreaInset(edge: .bottom) {
         mergeSingleGroupBar
       }
+      .onChange(of: hasPendingMergeConfirmation) { _, hasPending in
+        if !hasPending && showingConfirmation {
+          showingConfirmation = false
+        }
+      }
+      .onChange(of: group.ignoreSignature) { _, _ in
+        if showingConfirmation {
+          showingConfirmation = false
+        }
+      }
       .confirmationDialog(
         "Merge \(group.cardCount) Cards for \(group.mergedPreview.displayName)?",
         isPresented: $showingConfirmation,
         titleVisibility: .visible
       ) {
         Button("Merge Contacts", role: .destructive) {
-          onMergeGroup()
+          guard hasPendingMergeConfirmation else {
+            return
+          }
+
+          onConfirmMerge()
           dismiss()
         }
 
         Button("Cancel", role: .cancel) {
+          onCancelMergeConfirmation()
         }
       } message: {
         Text(
@@ -582,7 +601,9 @@ struct DuplicateGroupDetailSheet: View {
   @ViewBuilder
   private var mergeSingleGroupBar: some View {
     let button = Button {
-      showingConfirmation = true
+      if onPrepareMergeConfirmation() {
+        showingConfirmation = true
+      }
     } label: {
       Label {
         Text("Merge These \(group.cardCount) Cards")
@@ -595,6 +616,7 @@ struct DuplicateGroupDetailSheet: View {
       .frame(maxWidth: .infinity, minHeight: 28)
     }
     .tint(.purple)
+    .disabled(isLoading)
 
     Group {
       if #available(iOS 26.0, *) {

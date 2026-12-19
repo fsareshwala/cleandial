@@ -43,7 +43,7 @@ struct ContactListView: View {
   @State private var selectedDetailContact: HydratedDetailContact?
   @State private var countryPickerTarget: CountryPickerTarget?
   @State private var duplicatePreviewTarget: DuplicatePreviewTarget?
-  @State private var pendingSingleMergeTarget: ContactListViewModel.ConfirmedBatchTarget?
+  @State private var pendingConfirmedSingleMerge: Bool = false
   @State private var showingMergeConfirmation: Bool = false
   @State private var showingIncompleteRemovalConfirmation: Bool = false
   @State private var showingIgnoredItemsSheet: Bool = false
@@ -87,6 +87,8 @@ struct ContactListView: View {
       .sensoryFeedback(.selection, trigger: viewModel.selectedCategory)
       .onChange(of: viewModel.duplicateGroups.map(\.id)) { _, currentIDs in
         if let target = duplicatePreviewTarget, !currentIDs.contains(target.id) {
+          pendingConfirmedSingleMerge = false
+          viewModel.cancelSingleDuplicateMergeConfirmation()
           duplicatePreviewTarget = nil
         }
       }
@@ -119,23 +121,37 @@ struct ContactListView: View {
       .sheet(
         item: $duplicatePreviewTarget,
         onDismiss: {
-          if let target = pendingSingleMergeTarget {
-            pendingSingleMergeTarget = nil
-            mergeSingleGroup(target: target)
+          if pendingConfirmedSingleMerge {
+            pendingConfirmedSingleMerge = false
+            executeConfirmedSingleGroupMerge()
+          } else {
+            viewModel.cancelSingleDuplicateMergeConfirmation()
           }
         }
       ) { target in
-        if let group = viewModel.duplicateGroups.first(where: { $0.id == target.id }) {
+        if let group = viewModel.duplicateGroups.first(where: { candidate in
+          return candidate.id == target.id
+        }) {
           DuplicateGroupDetailSheet(
             group: group,
+            isLoading: viewModel.isLoading || isOperationInProgress,
+            hasPendingMergeConfirmation: viewModel.pendingSingleMergeTarget?.id == group.id
+              && viewModel.pendingSingleMergeTarget?.signature == group.ignoreSignature,
             onUpdateCustomization: { updatedCustomization in
               viewModel.updateDuplicateGroupCustomization(updatedCustomization, for: group.id)
             },
-            onMergeGroup: {
-              pendingSingleMergeTarget = ContactListViewModel.ConfirmedBatchTarget(
-                id: group.id,
-                signature: group.ignoreSignature
-              )
+            onPrepareMergeConfirmation: {
+              if viewModel.prepareSingleDuplicateMergeConfirmation(for: group.id) == nil {
+                return false
+              } else {
+                return true
+              }
+            },
+            onCancelMergeConfirmation: {
+              viewModel.cancelSingleDuplicateMergeConfirmation()
+            },
+            onConfirmMerge: {
+              pendingConfirmedSingleMerge = true
             }
           )
         }
@@ -1550,14 +1566,11 @@ struct ContactListView: View {
     }
   }
 
-  private func mergeSingleGroup(target: ContactListViewModel.ConfirmedBatchTarget) {
+  private func executeConfirmedSingleGroupMerge() {
     overlayActivity = .primaryCategoryAction
     isOperationInProgress = true
     Task {
-      await viewModel.mergeSingleDuplicateGroup(
-        id: target.id,
-        expectedSignature: target.signature
-      )
+      await viewModel.confirmPendingSingleDuplicateMerge()
       isOperationInProgress = false
     }
   }
