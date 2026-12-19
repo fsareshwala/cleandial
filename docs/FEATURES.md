@@ -1,15 +1,16 @@
 # Clean Dial — Feature Ledger & Provenance
 
 Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (except repo-root
-`GoogleService-Info.plist`; targets and tests in `AGENTS.md §2`).
+`GoogleService-Info.plist` and `PRIVACY.md`; targets and tests in `AGENTS.md §2`).
 
 ## Implemented Features
 
 ### 1. Contacts Permission Flow & Authorization States
 
 - `MainView` switches on `CNContactStore.authorizationStatus(for: .contacts)`
-  (`NSContactsUsageDescription` discloses on-device formatting, country-code inference, and
-  duplicate merging): `.authorized` / `.limited` → `ContactListView`; `.notDetermined` →
+  (`NSContactsUsageDescription` discloses on-device formatting, country-code inference, invalid
+  repair, card polishing/cleanup, duplicate merging, and user-requested backup exports):
+  `.authorized` / `.limited` → `ContactListView`; `.notDetermined` →
   `LandingView` (three `FeatureView` callouts, **Continue** requesting access and refreshing
   `authorizationStatus`); `.denied` / `@unknown default` → `DeniedView` (**Open Settings** via
   `UIApplication.openSettingsURLString`); `.restricted` → `RestrictedView`.
@@ -102,14 +103,18 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 
 - Top-trailing `ellipsis.rectangle` menu (**About Clean Dial**) presents `Sheet.about` in one `Form`:
   hero (`AppIconInApp`, `Clean Dial`, `Util.appVersion()` + `100% On-Device` badges); `About` rows
-  (**Privacy Policy** covering non-note contact/container scope, in-memory contact/undo state, local
-  country preferences, SHA-256 ignore hashes, `.vcf` exports, non-IDFA Firebase telemetry, and
-  `AppLinks`; **Share Clean Dial** `ShareLink`; **Bugs or Feature Requests**; **Source Code**); and
-  `Other Apps from the Developer` (`OtherAppsView`, listing `Forecash` and logging
-  `.tapOtherApp(name: app.appName)`).
-- **Rationale:** Scales with Dynamic Type while keeping privacy disclosures aligned with storage.
-- **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `ContactListView.swift`, `Util.swift`,
-  `Sheet.swift`, `ios-shared` (`OtherApps`).
+  (**Privacy Policy** mirrored verbatim in root `PRIVACY.md` and enforced by `SupportingTypesTests`,
+  covering all 6 cleanup tools, offline `PhoneNumberKit`, Limited Contacts Access, non-note
+  contact/container/group scope and note exclusions for `.vcf` exports and deletion undo, 20-entry
+  in-memory undo state, `UserDefaults` country codes and SHA-256 ignore digests, user-chosen `.vcf`
+  export destinations, non-IDFA/non-SKAdNetwork Firebase telemetry including IDFV and exact
+  aggregate-count events, bundled `OtherApps` metadata, user controls, and `AppLinks`; **Share Clean
+  Dial** `ShareLink`; **Bugs or Feature Requests**; **Source Code**); and `Other Apps from the
+  Developer` (`OtherAppsView`, listing `Forecash` and logging `.tapOtherApp(name: app.appName)`).
+- **Rationale:** Scales with Dynamic Type while keeping in-app and web privacy disclosures aligned
+  with storage.
+- **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `PRIVACY.md`, `ContactListView.swift`,
+  `Util.swift`, `Sheet.swift`, `ios-shared` (`OtherApps`).
 
 ### 7. De-Identified Usage Analytics, Crash Reporting & Privacy Manifest
 

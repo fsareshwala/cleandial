@@ -1498,10 +1498,74 @@ struct SupportingTypesTests {
     #expect(policy.contains(AppLinks.googlePrivacyPolicyURLString))
     #expect(policy.contains(AppLinks.firebasePrivacyURLString))
     #expect(policy.contains("country-code inference"))
+    #expect(policy.contains("invalid-number repair"))
+    #expect(policy.contains("card polishing"))
+    #expect(policy.contains("incomplete-card cleanup"))
     #expect(policy.contains("duplicate"))
+    #expect(policy.contains("Limited Contacts Access"))
     #expect(policy.contains("Contact notes are never accessed"))
+    #expect(policy.contains("UserDefaults"))
+    #expect(policy.contains("SHA-256"))
+    #expect(policy.contains(".vcf"))
     #expect(policy.contains("Google Analytics for Firebase"))
     #expect(policy.contains("Firebase Crashlytics"))
+    #expect(policy.contains("IDFV"))
+    #expect(policy.contains("SKAdNetwork"))
+    #expect(policy.contains("counts of formatted numbers") == false)
+    #expect(policy.contains("DEBUG") == false)
+  }
+
+  @Test func privacyPolicyMatchesMarkdownSource() throws {
+    let privacyURL = try #require(
+      Bundle(for: MockBundle.self).url(forResource: "PRIVACY", withExtension: "md"),
+      "PRIVACY.md must be bundled as a resource in cleandialTests"
+    )
+    let markdown = try String(contentsOf: privacyURL, encoding: .utf8)
+
+    let rawBlocks = markdown
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .components(separatedBy: "\n\n")
+    let titleBlock = try #require(rawBlocks.first)
+    #expect(titleBlock == "# \(PrivacyPolicyView.title)")
+
+    var renderedSections: [String] = []
+    var pendingHeading: String?
+
+    for block in rawBlocks.dropFirst() {
+      let trimmedLines = block
+        .components(separatedBy: .newlines)
+        .map { line in
+          line.trimmingCharacters(in: .whitespaces)
+        }
+
+      let normalized: String
+      if let firstLine = trimmedLines.first, firstLine.hasPrefix("- ") {
+        var bulletItems: [String] = []
+        for line in trimmedLines {
+          if line.hasPrefix("- ") {
+            bulletItems.append("• \(line.dropFirst(2))")
+          } else if !bulletItems.isEmpty {
+            bulletItems[bulletItems.count - 1] += " \(line)"
+          }
+        }
+
+        normalized = bulletItems.joined(separator: "\n")
+      } else {
+        normalized = trimmedLines.joined(separator: " ")
+      }
+
+      if normalized.hasPrefix("## ") {
+        pendingHeading = "**\(normalized.dropFirst(3))**"
+      } else if let heading = pendingHeading {
+        renderedSections.append("\(heading)\n\(normalized)")
+        pendingHeading = nil
+      } else {
+        renderedSections.append(normalized)
+      }
+    }
+
+    #expect(pendingHeading == nil)
+    #expect(renderedSections.joined(separator: "\n\n") == PrivacyPolicyView.policyText)
   }
 
   @Test func bundleInfoPlistDisablesDefaultTelemetryAndAdNetworkRegistration() {
@@ -1513,7 +1577,10 @@ struct SupportingTypesTests {
     let usageDescription = info?["NSContactsUsageDescription"] as? String ?? ""
     #expect(usageDescription.contains("format phone numbers"))
     #expect(usageDescription.contains("country codes"))
+    #expect(usageDescription.contains("repair invalid entries"))
+    #expect(usageDescription.contains("polish"))
     #expect(usageDescription.contains("duplicate"))
+    #expect(usageDescription.contains("export backups"))
   }
 
   @Test func appPrivacyManifestDeclaresUserDefaultsAndUnlinkedTelemetry() throws {

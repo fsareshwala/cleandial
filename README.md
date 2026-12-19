@@ -92,20 +92,27 @@ The app is available on the App Store as
 
 ## Privacy
 
-Your contacts never leave your device.
+Clean Dial never transmits your contacts off your device.
 
 - **100% Local Contact Processing:** All contact scanning, phone number formatting, country-code
-  inference, duplicate merging, card polishing, smart repair, `.vcf` backup generation, and session
-  undo happen entirely on-device using Apple's `Contacts` framework and `PhoneNumberKit` (contact
-  notes are never accessed). None of your contacts, phone numbers, or address book details are ever
-  uploaded to external servers or shared with third parties. Undo snapshots exist strictly in memory
-  while the app is open, and only your country preferences and irreversible SHA-256 digests of
-  dismissed suggestions are stored locally in `UserDefaults`.
+  inference, duplicate merging, card polishing, incomplete-card cleanup, smart invalid repair,
+  `.vcf` backup generation, and session undo happen entirely on-device using Apple's `Contacts` and
+  `ContactsUI` frameworks and bundled offline `PhoneNumberKit` metadata (contact notes are never
+  accessed and are excluded from `.vcf` backups and deletion undo snapshots). Edits are saved
+  directly to your on-device iOS Contacts database (which iOS itself may sync with accounts you
+  configure, such as iCloud), undo snapshots (up to 20 actions) exist strictly in memory while the
+  app is open, `.vcf` backups are saved only to the destination you select in the iOS export sheet,
+  and local app preferences (`UserDefaults`) store only your 2-letter country preferences and
+  one-way SHA-256 digests of dismissed suggestions.
 - **De-Identified Diagnostics:** Clean Dial uses Google Analytics for Firebase (without Advertising
-  ID / IDFA support) and Firebase Crashlytics in release builds only for pseudonymous feature-usage
-  metrics (such as default country code and aggregate formatting or merge counts) and crash
-  reports to improve stability. Contact data never leaves your device.
-- **Open Source:** Every line of code is publicly auditable in this repository.
+  ID / IDFA support, cross-app tracking, or SKAdNetwork registration) and Firebase Crashlytics for
+  pseudonymous feature-usage events (such as selected default 2-letter country code, formatting
+  standard, repair/category types, and aggregate counts solely for added country codes, merged
+  duplicate groups, polished cards, and removed incomplete cards), device/app metadata (including
+  Apple's Identifier for Vendor / IDFV, per-install Firebase/Crashlytics identifiers, and coarse
+  IP-derived region), and crash stack traces. Contact data is never included.
+- **Open Source:** Every line of code is publicly auditable in this repository. See the full
+  [Privacy Policy](PRIVACY.md) for complete details.
 
 ## See Also
 
