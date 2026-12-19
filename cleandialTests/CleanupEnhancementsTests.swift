@@ -3143,4 +3143,226 @@ struct CleanupEnhancementsTests {
       #expect(analyzed.repairAction == .convertVanity(formatted: vanityCase.expected))
     }
   }
+
+  @Test
+  func contactMergerBlocksConflictingPersonNameGraftingAndResetsWinningNameMetadata() throws {
+    let sharedPhone = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0100"))
+    ]
+
+    // 1. Survivor "Robert Smith" + absorbed "Dr. Sarah Marie Smith Jr." (nickname "Sally",
+    // previousFamilyName "Jones") never grafts Sarah's prefix, middle, suffix, nickname, or
+    // previousFamilyName onto Robert.
+    let robertMutable = CNMutableContact()
+    robertMutable.givenName = "Robert"
+    robertMutable.familyName = "Smith"
+    robertMutable.phoneNumbers = sharedPhone
+    robertMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "robert@smith.io" as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "rsmith@corp.io" as NSString),
+    ]
+    let robertCard = robertMutable.copy() as! CNContact
+
+    let sarahMutable = CNMutableContact()
+    sarahMutable.namePrefix = "Dr."
+    sarahMutable.givenName = "Sarah"
+    sarahMutable.middleName = "Marie"
+    sarahMutable.familyName = "Smith"
+    sarahMutable.nameSuffix = "Jr."
+    sarahMutable.nickname = "Sally"
+    sarahMutable.previousFamilyName = "Jones"
+    sarahMutable.phoneNumbers = sharedPhone
+    let sarahCard = sarahMutable.copy() as! CNContact
+
+    let robertSarahGroup = try #require(
+      DuplicateDetector.detectGroups(from: [robertCard, sarahCard], defaultRegionCode: "US").first
+    )
+    #expect(robertSarahGroup.confidence == .needsReview)
+    #expect(robertSarahGroup.mergeOperation.survivorIdentifier == robertCard.identifier)
+    let mergedRobert = robertSarahGroup.mergeOperation.survivorMutableContact
+    #expect(mergedRobert.namePrefix.isEmpty)
+    #expect(mergedRobert.givenName == "Robert")
+    #expect(mergedRobert.middleName.isEmpty)
+    #expect(mergedRobert.familyName == "Smith")
+    #expect(mergedRobert.nameSuffix.isEmpty)
+    #expect(mergedRobert.nickname.isEmpty)
+    #expect(mergedRobert.previousFamilyName.isEmpty)
+
+    // 2. When Sarah is the richer primary survivor and the user selects Robert as Winning Name,
+    // Sarah's stale nickname ("Sally") and previousFamilyName ("Jones") are cleared, while any
+    // compatible same-person donor ("R. Smith" with nickname "Rob", previousFamilyName "Miller")
+    // still backfills cleanly.
+    let richSarahMutable = sarahMutable.mutableCopy() as! CNMutableContact
+    richSarahMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "sarah@smith.io" as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "dr.sarah@hospital.org" as NSString),
+    ]
+    richSarahMutable.imageData = Data([0x89, 0x50])
+    let richSarahCard = richSarahMutable.copy() as! CNContact
+
+    let plainRobertCard = makeTestCNContact(
+      givenName: "Robert",
+      familyName: "Smith",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0100")]
+    )
+
+    let sarahSurvivorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [richSarahCard, plainRobertCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(sarahSurvivorGroup.mergeOperation.survivorIdentifier == richSarahCard.identifier)
+
+    var robertWinsName = DuplicateMergeCustomization()
+    robertWinsName.preferredNameSourceID = plainRobertCard.identifier
+    let customizedRobertOnly = ContactMerger.rebuildDuplicateGroup(
+      sarahSurvivorGroup,
+      with: robertWinsName,
+      defaultRegionCode: "US"
+    )
+    let robertFromSarah = customizedRobertOnly.mergeOperation.survivorMutableContact
+    #expect(robertFromSarah.namePrefix.isEmpty)
+    #expect(robertFromSarah.givenName == "Robert")
+    #expect(robertFromSarah.middleName.isEmpty)
+    #expect(robertFromSarah.familyName == "Smith")
+    #expect(robertFromSarah.nameSuffix.isEmpty)
+    #expect(robertFromSarah.nickname.isEmpty)
+    #expect(robertFromSarah.previousFamilyName.isEmpty)
+
+    let initialRobertDonorMutable = CNMutableContact()
+    initialRobertDonorMutable.givenName = "R."
+    initialRobertDonorMutable.familyName = "Smith"
+    initialRobertDonorMutable.nickname = "Rob"
+    initialRobertDonorMutable.previousFamilyName = "Miller"
+    initialRobertDonorMutable.phoneNumbers = sharedPhone
+    let initialRobertDonor = initialRobertDonorMutable.copy() as! CNContact
+
+    let threeCardGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [richSarahCard, plainRobertCard, initialRobertDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let customizedWithCompatibleDonor = ContactMerger.rebuildDuplicateGroup(
+      threeCardGroup,
+      with: robertWinsName,
+      defaultRegionCode: "US"
+    )
+    let robertWithCompatible = customizedWithCompatibleDonor.mergeOperation.survivorMutableContact
+    #expect(robertWithCompatible.givenName == "Robert")
+    #expect(robertWithCompatible.familyName == "Smith")
+    #expect(robertWithCompatible.nickname == "Rob")
+    #expect(robertWithCompatible.previousFamilyName == "Miller")
+
+    // 3. Given-only "Alice" + "Bob Jones" never fabricates "Alice Jones", and given-only "Thomas"
+    // + surname-only "Dr. Thomas" never fabricates "Dr. Thomas Thomas" in either survivor order.
+    let aliceRich = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0100")],
+      emails: [
+        (label: CNLabelHome, value: "alice@home.io"),
+        (label: CNLabelWork, value: "alice@work.io"),
+      ],
+      hasPhoto: true
+    )
+    let bobJones = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Jones",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0100")]
+    )
+    let aliceBobGroup = try #require(
+      DuplicateDetector.detectGroups(from: [aliceRich, bobJones], defaultRegionCode: "US").first
+    )
+    #expect(aliceBobGroup.mergeOperation.survivorIdentifier == aliceRich.identifier)
+    #expect(aliceBobGroup.mergeOperation.survivorMutableContact.givenName == "Alice")
+    #expect(aliceBobGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+
+    let thomasGivenRich = makeTestCNContact(
+      givenName: "Thomas",
+      familyName: "",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0100")],
+      emails: [(label: CNLabelHome, value: "thomas@home.io")]
+    )
+    let drThomasSurnameMutable = CNMutableContact()
+    drThomasSurnameMutable.namePrefix = "Dr."
+    drThomasSurnameMutable.familyName = "Thomas"
+    drThomasSurnameMutable.phoneNumbers = sharedPhone
+    let drThomasSurname = drThomasSurnameMutable.copy() as! CNContact
+
+    let thomasFirstGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [thomasGivenRich, drThomasSurname],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(thomasFirstGroup.mergeOperation.survivorMutableContact.namePrefix.isEmpty)
+    #expect(thomasFirstGroup.mergeOperation.survivorMutableContact.givenName == "Thomas")
+    #expect(thomasFirstGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+
+    var drThomasSurvivor = DuplicateMergeCustomization()
+    drThomasSurvivor.preferredSurvivorID = drThomasSurname.identifier
+    let drThomasFirstGroup = ContactMerger.rebuildDuplicateGroup(
+      thomasFirstGroup,
+      with: drThomasSurvivor,
+      defaultRegionCode: "US"
+    )
+    #expect(drThomasFirstGroup.mergeOperation.survivorMutableContact.namePrefix == "Dr.")
+    #expect(drThomasFirstGroup.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(drThomasFirstGroup.mergeOperation.survivorMutableContact.familyName == "Thomas")
+
+    // 4. Genuine same-person cards ("John" + "John Doe", "J. Doe" + "John M. Doe Jr.") enrich
+    // losslessly across all compatible person-name fields.
+    let johnGivenRich = makeTestCNContact(
+      givenName: "John",
+      familyName: "",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0170")],
+      emails: [(label: CNLabelWork, value: "john@doe.io")]
+    )
+    let johnDoe = makeTestCNContact(
+      givenName: "John",
+      familyName: "Doe",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0170")]
+    )
+    let johnEnriched = try #require(
+      DuplicateDetector.detectGroups(from: [johnGivenRich, johnDoe], defaultRegionCode: "US").first
+    ).mergeOperation.survivorMutableContact
+    #expect(johnEnriched.givenName == "John")
+    #expect(johnEnriched.familyName == "Doe")
+
+    let jDoeRich = makeTestCNContact(
+      givenName: "J.",
+      familyName: "Doe",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0171")],
+      emails: [
+        (label: CNLabelHome, value: "jdoe@home.io"),
+        (label: CNLabelWork, value: "jdoe@work.io"),
+      ]
+    )
+    let johnMDoeJrMutable = CNMutableContact()
+    johnMDoeJrMutable.givenName = "John"
+    johnMDoeJrMutable.middleName = "M."
+    johnMDoeJrMutable.familyName = "Doe"
+    johnMDoeJrMutable.nameSuffix = "Jr."
+    johnMDoeJrMutable.nickname = "Johnny"
+    johnMDoeJrMutable.previousFamilyName = "Smith"
+    johnMDoeJrMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0171")
+      )
+    ]
+    let johnMDoeJr = johnMDoeJrMutable.copy() as! CNContact
+
+    let jDoeEnriched = try #require(
+      DuplicateDetector.detectGroups(from: [jDoeRich, johnMDoeJr], defaultRegionCode: "US").first
+    ).mergeOperation.survivorMutableContact
+    #expect(jDoeEnriched.givenName == "John")
+    #expect(jDoeEnriched.middleName == "M.")
+    #expect(jDoeEnriched.familyName == "Doe")
+    #expect(jDoeEnriched.nameSuffix == "Jr.")
+    #expect(jDoeEnriched.nickname == "Johnny")
+    #expect(jDoeEnriched.previousFamilyName == "Smith")
+  }
 }

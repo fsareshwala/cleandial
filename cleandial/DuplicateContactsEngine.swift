@@ -1355,12 +1355,329 @@ enum ContactMerger {
       }
     }
 
-    fillScalarIfEmpty(
-      key: CNContactNamePrefixKey,
-      getter: { $0.namePrefix },
-      mutableGetter: { $0.namePrefix },
-      setter: { $0.namePrefix = $1 }
-    )
+    func containsKanaScalar(_ text: String) -> Bool {
+      for scalar in text.unicodeScalars {
+        let v = scalar.value
+        if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
+          return true
+        }
+      }
+
+      return false
+    }
+
+    func nameComponentsMatch(_ lhs: String, _ rhs: String) -> Bool {
+      let trimmedLHS = lhs.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+      let trimmedRHS = rhs.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+      guard !trimmedLHS.isEmpty && !trimmedRHS.isEmpty else {
+        return false
+      }
+
+      if containsKanaScalar(trimmedLHS) || containsKanaScalar(trimmedRHS) {
+        return trimmedLHS.caseInsensitiveCompare(trimmedRHS) == .orderedSame
+      }
+
+      let foldedLHS = foldToken(trimmedLHS)
+      let foldedRHS = foldToken(trimmedRHS)
+      guard !foldedLHS.isEmpty && !foldedRHS.isEmpty else {
+        return trimmedLHS.caseInsensitiveCompare(trimmedRHS) == .orderedSame
+      }
+
+      return foldedLHS == foldedRHS
+    }
+
+    func isSingleLetterInitial(_ folded: String) -> Bool {
+      guard folded.count == 1, let scalar = folded.unicodeScalars.first else {
+        return false
+      }
+
+      let v = scalar.value
+      if (v >= 0x3040 && v <= 0x312F)
+        || (v >= 0x3400 && v <= 0x9FFF)
+        || (v >= 0xAC00 && v <= 0xD7AF)
+        || (v >= 0xF900 && v <= 0xFAFF)
+        || (v >= 0xFF66 && v <= 0xFF9F)
+      {
+        return false
+      }
+
+      return scalar.properties.isAlphabetic
+    }
+
+    func tokensOverlapInitialOrExact(_ a: String, _ b: String) -> Bool {
+      guard !a.isEmpty && !b.isEmpty else {
+        return false
+      }
+
+      if a == b {
+        return true
+      }
+
+      if isSingleLetterInitial(a) && b.hasPrefix(a) {
+        return true
+      }
+
+      if isSingleLetterInitial(b) && a.hasPrefix(b) {
+        return true
+      }
+
+      return false
+    }
+
+    func middleTokensConflict(_ a: String, _ b: String) -> Bool {
+      if a.isEmpty || b.isEmpty || a == b {
+        return false
+      }
+
+      if tokensOverlapInitialOrExact(a, b) {
+        return false
+      }
+
+      if !containsKanaScalar(a) && !containsKanaScalar(b) {
+        if a.hasPrefix(b) || b.hasPrefix(a) {
+          return false
+        }
+      }
+
+      return true
+    }
+
+    func mergedPersonString(
+      key: String,
+      extractor: (CNMutableContact) -> String
+    ) -> String {
+      guard survivor.isKeyAvailable(key) else {
+        return ""
+      }
+
+      return extractor(merged).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func isDonorPersonNameCompatible(_ donor: CNContact) -> Bool {
+      let rawTGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
+      let rawTMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
+      let rawTFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
+      let tPrefix = foldToken(mergedPersonString(key: CNContactNamePrefixKey) { $0.namePrefix })
+      let tGiven = foldToken(rawTGiven)
+      let tMiddle = foldToken(rawTMiddle)
+      let tFamily = foldToken(rawTFamily)
+      let tSuffix = foldToken(mergedPersonString(key: CNContactNameSuffixKey) { $0.nameSuffix })
+      let tPrevFamily = foldToken(
+        mergedPersonString(key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
+      )
+      let tNickname = foldToken(mergedPersonString(key: CNContactNicknameKey) { $0.nickname })
+
+      let rawDGiven = safeString(donor, key: CNContactGivenNameKey) { $0.givenName }
+      let rawDMiddle = safeString(donor, key: CNContactMiddleNameKey) { $0.middleName }
+      let rawDFamily = safeString(donor, key: CNContactFamilyNameKey) { $0.familyName }
+      let dPrefix = foldToken(safeString(donor, key: CNContactNamePrefixKey) { $0.namePrefix })
+      let dGiven = foldToken(rawDGiven)
+      let dMiddle = foldToken(rawDMiddle)
+      let dFamily = foldToken(rawDFamily)
+      let dSuffix = foldToken(safeString(donor, key: CNContactNameSuffixKey) { $0.nameSuffix })
+      let dPrevFamily = foldToken(
+        safeString(donor, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
+      )
+      let dNickname = foldToken(safeString(donor, key: CNContactNicknameKey) { $0.nickname })
+      let dOrg = foldToken(
+        safeString(donor, key: CNContactOrganizationNameKey) { $0.organizationName }
+      )
+      let dIsOrgCard = donor.isKeyAvailable(CNContactTypeKey) && donor.contactType == .organization
+
+      let targetHasAnyPersonField =
+        !tPrefix.isEmpty || !tGiven.isEmpty || !tMiddle.isEmpty || !tFamily.isEmpty
+        || !tSuffix.isEmpty || !tPrevFamily.isEmpty || !tNickname.isEmpty
+      if !targetHasAnyPersonField {
+        return true
+      }
+
+      if !tPrefix.isEmpty && !dPrefix.isEmpty && tPrefix != dPrefix {
+        return false
+      }
+
+      if !tSuffix.isEmpty && !dSuffix.isEmpty && tSuffix != dSuffix {
+        return false
+      }
+
+      if !tNickname.isEmpty && !dNickname.isEmpty && tNickname != dNickname {
+        return false
+      }
+
+      if !tPrevFamily.isEmpty && !dPrevFamily.isEmpty && tPrevFamily != dPrevFamily {
+        return false
+      }
+
+      if (containsKanaScalar(rawTMiddle) || containsKanaScalar(rawDMiddle))
+        && !rawTMiddle.isEmpty
+        && !rawDMiddle.isEmpty
+        && !nameComponentsMatch(rawTMiddle, rawDMiddle)
+      {
+        return false
+      }
+
+      if middleTokensConflict(tMiddle, dMiddle) {
+        return false
+      }
+
+      let targetHasCoreName = !tGiven.isEmpty || !tMiddle.isEmpty || !tFamily.isEmpty
+      let donorHasCoreName = !dGiven.isEmpty || !dMiddle.isEmpty || !dFamily.isEmpty
+
+      if targetHasCoreName && !donorHasCoreName {
+        if dIsOrgCard || !dOrg.isEmpty {
+          return false
+        }
+
+        if !dPrefix.isEmpty || !dSuffix.isEmpty || !dPrevFamily.isEmpty {
+          return false
+        }
+
+        if !dNickname.isEmpty && dNickname == tGiven {
+          return true
+        }
+
+        return false
+      }
+
+      if !targetHasCoreName && donorHasCoreName {
+        if !tNickname.isEmpty && dNickname.isEmpty && tNickname != dGiven {
+          return false
+        }
+
+        if !tPrefix.isEmpty && !dGiven.isEmpty && dFamily.isEmpty {
+          return false
+        }
+
+        return true
+      }
+
+      if !targetHasCoreName && !donorHasCoreName {
+        if dIsOrgCard || !dOrg.isEmpty {
+          return false
+        }
+
+        return true
+      }
+
+      if (containsKanaScalar(rawTGiven) || containsKanaScalar(rawDGiven))
+        && !rawTGiven.isEmpty
+        && !rawDGiven.isEmpty
+        && !nameComponentsMatch(rawTGiven, rawDGiven)
+      {
+        return false
+      }
+
+      if (containsKanaScalar(rawTFamily) || containsKanaScalar(rawDFamily))
+        && !rawTFamily.isEmpty
+        && !rawDFamily.isEmpty
+        && !nameComponentsMatch(rawTFamily, rawDFamily)
+      {
+        return false
+      }
+
+      var effTGiven = tGiven
+      var effTFamily = tFamily
+      var effDGiven = dGiven
+      var effDFamily = dFamily
+
+      if effDFamily.isEmpty && !effTFamily.isEmpty && !effDGiven.isEmpty {
+        let tFamWords = effTFamily.split(separator: " ").map(String.init)
+        let dGivWords = effDGiven.split(separator: " ").map(String.init)
+        if dGivWords.count > tFamWords.count
+          && Array(dGivWords.suffix(tFamWords.count)) == tFamWords
+        {
+          effDGiven = dGivWords.dropLast(tFamWords.count).joined(separator: " ")
+          effDFamily = effTFamily
+        }
+      } else if effTFamily.isEmpty && !effDFamily.isEmpty && !effTGiven.isEmpty {
+        let dFamWords = effDFamily.split(separator: " ").map(String.init)
+        let tGivWords = effTGiven.split(separator: " ").map(String.init)
+        if tGivWords.count > dFamWords.count
+          && Array(tGivWords.suffix(dFamWords.count)) == dFamWords
+        {
+          effTGiven = tGivWords.dropLast(dFamWords.count).joined(separator: " ")
+          effTFamily = effDFamily
+        }
+      }
+
+      let tIsGivenOnly = !effTGiven.isEmpty && effTFamily.isEmpty
+      let dIsGivenOnly = !effDGiven.isEmpty && effDFamily.isEmpty
+      let tIsFamilyOnly = effTGiven.isEmpty && !effTFamily.isEmpty
+      let dIsFamilyOnly = effDGiven.isEmpty && !effDFamily.isEmpty
+      if (tIsGivenOnly && dIsFamilyOnly) || (tIsFamilyOnly && dIsGivenOnly) {
+        return false
+      }
+
+      if !effTFamily.isEmpty && !effDFamily.isEmpty
+        && !tokensOverlapInitialOrExact(effTFamily, effDFamily)
+      {
+        return false
+      }
+
+      if effTGiven.isEmpty && effDGiven.isEmpty {
+        return true
+      }
+
+      if effTGiven.isEmpty || effDGiven.isEmpty {
+        if (effTGiven.isEmpty && !tPrefix.isEmpty) || (effDGiven.isEmpty && !dPrefix.isEmpty) {
+          return false
+        }
+
+        if (effTGiven.isEmpty && !tNickname.isEmpty && tNickname != effDGiven)
+          || (effDGiven.isEmpty && !dNickname.isEmpty && dNickname != effTGiven)
+        {
+          return false
+        }
+
+        return true
+      }
+
+      if tokensOverlapInitialOrExact(effTGiven, effDGiven) {
+        return true
+      }
+
+      let tGivenWords = effTGiven.split(separator: " ").map(String.init)
+      let dGivenWords = effDGiven.split(separator: " ").map(String.init)
+      if dGivenWords.count == 2 && tGivenWords.count == 1 {
+        if tokensOverlapInitialOrExact(tGivenWords[0], dGivenWords[0])
+          && (tMiddle.isEmpty || tokensOverlapInitialOrExact(tMiddle, dGivenWords[1]))
+        {
+          return true
+        }
+      } else if tGivenWords.count == 2 && dGivenWords.count == 1 {
+        if tokensOverlapInitialOrExact(dGivenWords[0], tGivenWords[0])
+          && (dMiddle.isEmpty || tokensOverlapInitialOrExact(dMiddle, tGivenWords[1]))
+        {
+          return true
+        }
+      }
+
+      return false
+    }
+
+    func fillCompatiblePersonScalarIfEmpty(
+      key: String,
+      from donors: [CNContact],
+      getter: (CNContact) -> String,
+      mutableGetter: (CNMutableContact) -> String,
+      setter: (CNMutableContact, String) -> Void
+    ) {
+      guard survivor.isKeyAvailable(key) else {
+        return
+      }
+
+      if !mutableGetter(merged).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return
+      }
+
+      for donor in donors where donor.isKeyAvailable(key) && isDonorPersonNameCompatible(donor) {
+        let candidate = getter(donor).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !candidate.isEmpty {
+          setter(merged, candidate)
+          newlyAddedFieldCount += 1
+          return
+        }
+      }
+    }
 
     // Normalize unstructured single-field names (e.g. givenName = "John Smith", familyName = "")
     // to a donor's structured (givenName, middleName, familyName) when tokens match, and avoid
@@ -1413,6 +1730,7 @@ enum ContactMerger {
         where donor.isKeyAvailable(CNContactGivenNameKey)
           && donor.isKeyAvailable(CNContactMiddleNameKey)
           && donor.isKeyAvailable(CNContactFamilyNameKey)
+          && isDonorPersonNameCompatible(donor)
         {
           let donorGiven = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
           let donorMiddle = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1435,26 +1753,6 @@ enum ContactMerger {
           }
         }
       }
-    }
-
-    func tokensOverlapInitialOrExact(_ a: String, _ b: String) -> Bool {
-      guard !a.isEmpty && !b.isEmpty else {
-        return false
-      }
-
-      if a == b {
-        return true
-      }
-
-      if a.count == 1 && b.hasPrefix(a) {
-        return true
-      }
-
-      if b.count == 1 && a.hasPrefix(b) {
-        return true
-      }
-
-      return false
     }
 
     func trimTrailingMatchingWords(
@@ -1494,7 +1792,8 @@ enum ContactMerger {
         middle: merged.middleName,
         family: merged.familyName
       )
-      for donor in absorbed where donor.isKeyAvailable(CNContactGivenNameKey) {
+      for donor in absorbed
+      where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
         let rawCandidate = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
         var words = rawCandidate.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
@@ -1516,7 +1815,8 @@ enum ContactMerger {
         middle: merged.middleName,
         family: merged.familyName
       )
-      for donor in absorbed where donor.isKeyAvailable(CNContactFamilyNameKey) {
+      for donor in absorbed
+      where donor.isKeyAvailable(CNContactFamilyNameKey) && isDonorPersonNameCompatible(donor) {
         let candidate = donor.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
         if !candidateTokens.isEmpty
@@ -1536,7 +1836,8 @@ enum ContactMerger {
       let familyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
       let exactBoundaryTokens = Set(givenTokens).union(familyTokens)
       let interiorTokens = Set(givenTokens.dropFirst()).union(familyTokens.dropLast())
-      for donor in absorbed where donor.isKeyAvailable(CNContactMiddleNameKey) {
+      for donor in absorbed
+      where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
         let candidate = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidateFolded = foldToken(candidate)
         let duplicatesBoundary = exactBoundaryTokens.contains(candidateFolded)
@@ -1552,52 +1853,16 @@ enum ContactMerger {
       }
     }
 
-    fillScalarIfEmpty(
-      key: CNContactPreviousFamilyNameKey,
-      getter: { $0.previousFamilyName },
-      mutableGetter: { $0.previousFamilyName },
-      setter: { $0.previousFamilyName = $1 }
-    )
-    fillScalarIfEmpty(
-      key: CNContactNameSuffixKey,
-      getter: { $0.nameSuffix },
-      mutableGetter: { $0.nameSuffix },
-      setter: { $0.nameSuffix = $1 }
-    )
-    fillScalarIfEmpty(
-      key: CNContactNicknameKey,
-      getter: { $0.nickname },
-      mutableGetter: { $0.nickname },
-      setter: { $0.nickname = $1 }
-    )
-    fillScalarIfEmpty(
-      key: CNContactOrganizationNameKey,
-      getter: { $0.organizationName },
-      mutableGetter: { $0.organizationName },
-      setter: { $0.organizationName = $1 }
-    )
-    fillScalarIfEmpty(
-      key: CNContactDepartmentNameKey,
-      getter: { $0.departmentName },
-      mutableGetter: { $0.departmentName },
-      setter: { $0.departmentName = $1 }
-    )
-    fillScalarIfEmpty(
-      key: CNContactJobTitleKey,
-      getter: { $0.jobTitle },
-      mutableGetter: { $0.jobTitle },
-      setter: { $0.jobTitle = $1 }
-    )
-
     // Upgrade 1-letter initial given/middle names (e.g. "D." -> "Daniel", "M." -> "Michelle")
-    // when an absorbed duplicate card carries the expanded name, stripping any trailing tokens
-    // that already appear in middleName or familyName so names never duplicate.
+    // when a compatible absorbed duplicate card carries the expanded name, stripping any trailing
+    // tokens that already appear in middleName or familyName so names never duplicate.
     if survivor.isKeyAvailable(CNContactGivenNameKey) {
       let currentGivenFolded = foldToken(merged.givenName)
-      if currentGivenFolded.count == 1 {
+      if isSingleLetterInitial(currentGivenFolded) {
         let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ")
           .map(String.init)
-        for donor in absorbed where donor.isKeyAvailable(CNContactGivenNameKey) {
+        for donor in absorbed
+        where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
           let donorGiven = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
           var words = donorGiven.split(whereSeparator: { $0.isWhitespace }).map(String.init)
           words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
@@ -1608,7 +1873,7 @@ enum ContactMerger {
             let trailingWord = words[words.count - 1]
             let trailingFolded = foldToken(trailingWord)
             if tokensOverlapInitialOrExact(trailingFolded, existingMiddleFolded) {
-              if existingMiddleFolded.count == 1
+              if isSingleLetterInitial(existingMiddleFolded)
                 && trailingFolded.count > 1
                 && survivor.isKeyAvailable(CNContactMiddleNameKey)
               {
@@ -1637,10 +1902,11 @@ enum ContactMerger {
 
     if survivor.isKeyAvailable(CNContactMiddleNameKey) {
       let currentMiddleFolded = foldToken(merged.middleName)
-      if currentMiddleFolded.count == 1 {
+      if isSingleLetterInitial(currentMiddleFolded) {
         let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ")
           .map(String.init)
-        for donor in absorbed where donor.isKeyAvailable(CNContactMiddleNameKey) {
+        for donor in absorbed
+        where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
           let donorMiddle = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
           var words = donorMiddle.split(whereSeparator: { $0.isWhitespace }).map(String.init)
           words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
@@ -1655,6 +1921,53 @@ enum ContactMerger {
       }
     }
 
+    fillCompatiblePersonScalarIfEmpty(
+      key: CNContactNamePrefixKey,
+      from: absorbed,
+      getter: { $0.namePrefix },
+      mutableGetter: { $0.namePrefix },
+      setter: { $0.namePrefix = $1 }
+    )
+    fillCompatiblePersonScalarIfEmpty(
+      key: CNContactPreviousFamilyNameKey,
+      from: absorbed,
+      getter: { $0.previousFamilyName },
+      mutableGetter: { $0.previousFamilyName },
+      setter: { $0.previousFamilyName = $1 }
+    )
+    fillCompatiblePersonScalarIfEmpty(
+      key: CNContactNameSuffixKey,
+      from: absorbed,
+      getter: { $0.nameSuffix },
+      mutableGetter: { $0.nameSuffix },
+      setter: { $0.nameSuffix = $1 }
+    )
+    fillCompatiblePersonScalarIfEmpty(
+      key: CNContactNicknameKey,
+      from: absorbed,
+      getter: { $0.nickname },
+      mutableGetter: { $0.nickname },
+      setter: { $0.nickname = $1 }
+    )
+    fillScalarIfEmpty(
+      key: CNContactOrganizationNameKey,
+      getter: { $0.organizationName },
+      mutableGetter: { $0.organizationName },
+      setter: { $0.organizationName = $1 }
+    )
+    fillScalarIfEmpty(
+      key: CNContactDepartmentNameKey,
+      getter: { $0.departmentName },
+      mutableGetter: { $0.departmentName },
+      setter: { $0.departmentName = $1 }
+    )
+    fillScalarIfEmpty(
+      key: CNContactJobTitleKey,
+      getter: { $0.jobTitle },
+      mutableGetter: { $0.jobTitle },
+      setter: { $0.jobTitle = $1 }
+    )
+
     // If an organization card won survivorship over a person card, switch contactType to .person
     // once person name fields are populated so iOS Contacts renders the person's full name.
     if survivor.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization {
@@ -1662,7 +1975,7 @@ enum ContactMerger {
         !merged.givenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || !merged.familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       let anyPersonCard = ([survivor] + absorbed).contains { card in
-        card.isKeyAvailable(CNContactTypeKey) && card.contactType == .person
+        return card.isKeyAvailable(CNContactTypeKey) && card.contactType == .person
       }
       if hasPersonName && anyPersonCard {
         merged.contactType = .person
@@ -1704,10 +2017,7 @@ enum ContactMerger {
           merged.organizationName = sourceOrg
         }
 
-        if !sourceNickname.isEmpty
-          && survivor.isKeyAvailable(CNContactNicknameKey)
-          && merged.nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
+        if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
           merged.nickname = sourceNickname
         }
 
@@ -1716,39 +2026,79 @@ enum ContactMerger {
         }
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
-        if survivor.isKeyAvailable(CNContactNamePrefixKey)
-          && nameSource.isKeyAvailable(CNContactNamePrefixKey)
-        {
-          merged.namePrefix = nameSource.namePrefix
+        if survivor.isKeyAvailable(CNContactNamePrefixKey) {
+          if nameSource.isKeyAvailable(CNContactNamePrefixKey) {
+            merged.namePrefix = nameSource.namePrefix
+          } else {
+            merged.namePrefix = ""
+          }
         }
 
-        if survivor.isKeyAvailable(CNContactGivenNameKey)
-          && nameSource.isKeyAvailable(CNContactGivenNameKey)
-        {
-          merged.givenName = nameSource.givenName
+        if survivor.isKeyAvailable(CNContactGivenNameKey) {
+          if nameSource.isKeyAvailable(CNContactGivenNameKey) {
+            merged.givenName = nameSource.givenName
+          } else {
+            merged.givenName = ""
+          }
         }
 
-        if survivor.isKeyAvailable(CNContactMiddleNameKey)
-          && nameSource.isKeyAvailable(CNContactMiddleNameKey)
-        {
-          merged.middleName = nameSource.middleName
+        if survivor.isKeyAvailable(CNContactMiddleNameKey) {
+          if nameSource.isKeyAvailable(CNContactMiddleNameKey) {
+            merged.middleName = nameSource.middleName
+          } else {
+            merged.middleName = ""
+          }
         }
 
-        if survivor.isKeyAvailable(CNContactFamilyNameKey)
-          && nameSource.isKeyAvailable(CNContactFamilyNameKey)
-        {
-          merged.familyName = nameSource.familyName
+        if survivor.isKeyAvailable(CNContactFamilyNameKey) {
+          if nameSource.isKeyAvailable(CNContactFamilyNameKey) {
+            merged.familyName = nameSource.familyName
+          } else {
+            merged.familyName = ""
+          }
         }
 
-        if survivor.isKeyAvailable(CNContactNameSuffixKey)
-          && nameSource.isKeyAvailable(CNContactNameSuffixKey)
-        {
-          merged.nameSuffix = nameSource.nameSuffix
+        if survivor.isKeyAvailable(CNContactNameSuffixKey) {
+          if nameSource.isKeyAvailable(CNContactNameSuffixKey) {
+            merged.nameSuffix = nameSource.nameSuffix
+          } else {
+            merged.nameSuffix = ""
+          }
         }
 
-        if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
-          merged.nickname = sourceNickname
+        if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey) {
+          if nameSource.isKeyAvailable(CNContactPreviousFamilyNameKey) {
+            merged.previousFamilyName = nameSource.previousFamilyName
+          } else {
+            merged.previousFamilyName = ""
+          }
         }
+
+        if survivor.isKeyAvailable(CNContactNicknameKey) {
+          if nameSource.isKeyAvailable(CNContactNicknameKey) {
+            merged.nickname = nameSource.nickname
+          } else {
+            merged.nickname = ""
+          }
+        }
+
+        let otherGroupCards = allGroupCards.filter { card in
+          return card.identifier != nameSource.identifier
+        }
+        fillCompatiblePersonScalarIfEmpty(
+          key: CNContactPreviousFamilyNameKey,
+          from: otherGroupCards,
+          getter: { $0.previousFamilyName },
+          mutableGetter: { $0.previousFamilyName },
+          setter: { $0.previousFamilyName = $1 }
+        )
+        fillCompatiblePersonScalarIfEmpty(
+          key: CNContactNicknameKey,
+          from: otherGroupCards,
+          getter: { $0.nickname },
+          mutableGetter: { $0.nickname },
+          setter: { $0.nickname = $1 }
+        )
 
         if survivor.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .person
@@ -1756,37 +2106,6 @@ enum ContactMerger {
       } else if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
         merged.nickname = sourceNickname
       }
-    }
-
-    func containsKanaScalar(_ text: String) -> Bool {
-      for scalar in text.unicodeScalars {
-        let v = scalar.value
-        if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
-          return true
-        }
-      }
-
-      return false
-    }
-
-    func nameComponentsMatch(_ lhs: String, _ rhs: String) -> Bool {
-      let trimmedLHS = lhs.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-      let trimmedRHS = rhs.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-      guard !trimmedLHS.isEmpty && !trimmedRHS.isEmpty else {
-        return false
-      }
-
-      if containsKanaScalar(trimmedLHS) || containsKanaScalar(trimmedRHS) {
-        return trimmedLHS.caseInsensitiveCompare(trimmedRHS) == .orderedSame
-      }
-
-      let foldedLHS = foldToken(trimmedLHS)
-      let foldedRHS = foldToken(trimmedRHS)
-      guard !foldedLHS.isEmpty && !foldedRHS.isEmpty else {
-        return trimmedLHS.caseInsensitiveCompare(trimmedRHS) == .orderedSame
-      }
-
-      return foldedLHS == foldedRHS
     }
 
     func reconcilePhoneticComponent(
