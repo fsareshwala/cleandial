@@ -185,8 +185,14 @@ struct AddressBookCountryProfile: Sendable {
   }
 
   static func extractEmailRegions(from deviceContact: CNContact) -> Set<String> {
+    return Set(extractEmailTLDByRegion(from: deviceContact).keys)
+  }
+
+  /// Maps each inferred ISO 3166-1 alpha-2 region from non-generic email ccTLDs on `deviceContact`
+  /// to the actual lowercase TLD suffix matched (preserving `.uk` for `GB` instead of `.gb`).
+  static func extractEmailTLDByRegion(from deviceContact: CNContact) -> [String: String] {
     guard deviceContact.isKeyAvailable(CNContactEmailAddressesKey) else {
-      return []
+      return [:]
     }
 
     // Generic / repurposed ccTLDs that do not reliably indicate geographic residence.
@@ -195,7 +201,7 @@ struct AddressBookCountryProfile: Sendable {
       "NU", "PW", "SC", "SH", "SO", "TK", "TO", "TV", "VC", "WS",
     ]
 
-    var regions: Set<String> = []
+    var tldByRegion: [String: String] = [:]
     for labeledEmail in deviceContact.emailAddresses {
       let email = String(labeledEmail.value).trimmingCharacters(in: .whitespacesAndNewlines)
       guard let atIndex = email.lastIndex(of: "@") else {
@@ -209,14 +215,16 @@ struct AddressBookCountryProfile: Sendable {
 
       let tld = String(domain[domain.index(after: dotIndex)...]).uppercased()
       if tld == "UK" {
-        regions.insert("GB")
+        tldByRegion["GB"] = "uk"
       } else if tld.count == 2 && !genericCCs.contains(tld) && CountryCatalog.option(for: tld) != nil
       {
-        regions.insert(tld)
+        if tldByRegion[tld] == nil {
+          tldByRegion[tld] = tld.lowercased()
+        }
       }
     }
 
-    return regions
+    return tldByRegion
   }
 
   static func extractScriptRegions(from fullName: String, deviceContact: CNContact) -> Set<String> {
@@ -924,7 +932,10 @@ enum CountryCodeResolver {
     let postalRegions =
       profile.postalRegionsByContactID[contactID]
       ?? AddressBookCountryProfile.extractPostalRegions(from: contact.deviceContact)
-    let emailRegions = AddressBookCountryProfile.extractEmailRegions(from: contact.deviceContact)
+    let emailTLDByRegion = AddressBookCountryProfile.extractEmailTLDByRegion(
+      from: contact.deviceContact
+    )
+    let emailRegions = Set(emailTLDByRegion.keys)
     let scriptRegions = AddressBookCountryProfile.extractScriptRegions(
       from: contact.name,
       deviceContact: contact.deviceContact
@@ -978,7 +989,7 @@ enum CountryCodeResolver {
       pinnedRegionCodes: Set(pinnedRegionCodes.map { $0.uppercased() }),
       siblingRegions: siblingRegions,
       postalRegions: postalRegions,
-      emailRegions: emailRegions,
+      emailTLDByRegion: emailTLDByRegion,
       scriptRegions: scriptRegions,
       profile: profile,
       phoneNumberUtility: phoneNumberUtility
@@ -1319,7 +1330,7 @@ enum CountryCodeResolver {
     pinnedRegionCodes: Set<String>,
     siblingRegions: Set<String>,
     postalRegions: Set<String>,
-    emailRegions: Set<String>,
+    emailTLDByRegion: [String: String],
     scriptRegions: Set<String>,
     profile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
@@ -1431,8 +1442,8 @@ enum CountryCodeResolver {
       }
 
       // Signal 4: Non-generic email ccTLD (+35)
-      if emailRegions.contains(region) {
-        recordSignal(weight: 35, reason: ".\(region.lowercased()) email domain")
+      if let matchedEmailTLD = emailTLDByRegion[region] {
+        recordSignal(weight: 35, reason: ".\(matchedEmailTLD) email domain")
       }
 
       // Signal 5: Raw national digit-grouping & punctuation template match (+35)

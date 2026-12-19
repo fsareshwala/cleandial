@@ -2906,4 +2906,73 @@ struct CleanupEnhancementsTests {
     viewModel.searchText = "x 5678"
     #expect(viewModel.filteredReadyCountryCodeItems.map(\.contact.name) == ["Local Branch"])
   }
+
+  @Test func ukEmailDomainsRenderDotUKReasonTagWhileResolvingToGBDeterministically() throws {
+    // 1. .co.uk and .uk emails resolve to ISO region "GB" (+44) and display ".uk email domain"
+    // rather than a nonexistent ".gb email domain" tag.
+    let coUkCard = makeTestCNContact(
+      givenName: "Oliver",
+      familyName: " Bennett",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "07400123456")],
+      emails: [(label: CNLabelWork, value: "oliver@agency.co.uk")]
+    )
+    let coUkContact = Contact(deviceContact: coUkCard, devicePhoneNumber: coUkCard.phoneNumbers[0])
+    let coUkResolved = try #require(
+      CountryCodeResolver.resolve(for: coUkContact, defaultRegionCode: "US")
+    )
+    #expect(coUkResolved.confidence == .high)
+    #expect(coUkResolved.selectedCandidate.regionCode == "GB")
+    #expect(coUkResolved.selectedCandidate.e164 == "+447400123456")
+    #expect(coUkResolved.selectedCandidate.reason == ".uk email domain")
+
+    // 2. When a card carries both a legacy .gb email and a .uk email in either order, ".uk" is
+    // chosen deterministically; a card with only .gb renders ".gb email domain".
+    let gbThenUkCard = makeTestCNContact(
+      givenName: "Harriet",
+      familyName: "Jones",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "07400654321")],
+      emails: [
+        (label: CNLabelOther, value: "harriet@archive.gov.gb"),
+        (label: CNLabelWork, value: "harriet@nhs.uk"),
+      ]
+    )
+    let ukThenGbCard = makeTestCNContact(
+      givenName: "Harriet",
+      familyName: "Jones",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "07400654321")],
+      emails: [
+        (label: CNLabelWork, value: "harriet@nhs.uk"),
+        (label: CNLabelOther, value: "harriet@archive.gov.gb"),
+      ]
+    )
+    let gbOnlyCard = makeTestCNContact(
+      givenName: "Archive",
+      familyName: "Desk",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "07400654322")],
+      emails: [(label: CNLabelWork, value: "desk@archive.gov.gb")]
+    )
+
+    let gbThenUkRes = try #require(
+      CountryCodeResolver.resolve(
+        for: Contact(deviceContact: gbThenUkCard, devicePhoneNumber: gbThenUkCard.phoneNumbers[0]),
+        defaultRegionCode: "US"
+      )
+    )
+    let ukThenGbRes = try #require(
+      CountryCodeResolver.resolve(
+        for: Contact(deviceContact: ukThenGbCard, devicePhoneNumber: ukThenGbCard.phoneNumbers[0]),
+        defaultRegionCode: "US"
+      )
+    )
+    let gbOnlyRes = try #require(
+      CountryCodeResolver.resolve(
+        for: Contact(deviceContact: gbOnlyCard, devicePhoneNumber: gbOnlyCard.phoneNumbers[0]),
+        defaultRegionCode: "US"
+      )
+    )
+
+    #expect(gbThenUkRes.selectedCandidate.reason == ".uk email domain")
+    #expect(ukThenGbRes.selectedCandidate.reason == ".uk email domain")
+    #expect(gbOnlyRes.selectedCandidate.reason == ".gb email domain")
+  }
 }

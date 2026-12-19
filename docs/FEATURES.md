@@ -151,7 +151,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   overlap review), and embedded calling codes (rejecting
   mid-group area-code splits and area-code-less local numbers), enforces territory ownership,
   deduplicates by E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts
-  (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (`.uk` → `GB`),
+  (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (`.uk` → `GB`, displaying
+  the matched `.uk` TLD in reason tags),
   `libphonenumber` grouping, label alignment, and prefix/org/surname affinity: **Needs Review**
   (unchecked, `< 25`-pt margin, `NeedsReviewCountryCodeRowView`: `<flag> +<CC>` / `Other…` pills)
   vs. **Ready to Add** (checked, unique or `>= 25` margin, `ReadyCountryCodeRowView`: reason tags,
