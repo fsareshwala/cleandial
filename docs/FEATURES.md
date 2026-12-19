@@ -23,7 +23,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** paths are under `cleandial/` (exc
 
 - Header renders `AccountFilterBar` (`§13`), `HealthSummaryCard` (`AddressBookHealth` ring over
   `max(totalContacts, totalContactCards, issueCount)`, capped at 99% while unignored issues remain,
-  scan spinner, monospaced summary), **Undo** banner (`§13`), and `SmartTileGrid` over
+  scan spinner, monospaced exact-card-count summary), **Undo** banner (`§13`), and `SmartTileGrid`
+  over
   `actionableCategories` (`count > 0` among `Format Numbers` [**Default**], `Country Codes`,
   `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`; 1-tile full-width span, 0-count hidden).
 - At 0 items, `selectedCategory` auto-advances—or hides the grid for `"All Clean"`—clearing stale

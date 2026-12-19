@@ -1940,4 +1940,25 @@ struct CleanupEnhancementsTests {
     #expect(settledGroup.customization.isDefault)
     #expect(settledGroup.mergeOperation.survivorIdentifier == richerPrimary.identifier)
   }
+
+  @Test func addressBookHealthSummaryUsesExactContactCardCountAndSingularGrammar() {
+    let singleCardMultipleCardIssues = AddressBookHealth(
+      totalContacts: 1,
+      totalContactCards: 1,
+      pendingFormatCount: 0,
+      invalidCount: 0,
+      cardPolishCount: 1,
+      incompleteCardCount: 1
+    )
+    #expect(singleCardMultipleCardIssues.summaryText == "1 number, 1 contact • 2 items to review")
+
+    let singleCardMultiPhones = AddressBookHealth(
+      totalContacts: 2,
+      totalContactCards: 1,
+      pendingFormatCount: 2,
+      invalidCount: 0,
+      cardPolishCount: 1
+    )
+    #expect(singleCardMultiPhones.summaryText == "2 numbers, 1 contact • 3 items to review")
+  }
 }

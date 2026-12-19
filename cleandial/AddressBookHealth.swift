@@ -107,8 +107,21 @@ struct AddressBookHealth: Equatable, Sendable {
 
     let cardIssueCount = duplicateGroupCount + cardPolishCount + incompleteCardCount
     if (issueCount > totalContacts || totalContactCards > totalContacts) && cardIssueCount > 0 {
-      let cardCount = max(totalContactCards, duplicateGroupCount * 2, cardIssueCount)
-      return "\(totalContacts) \(numberWord), \(cardCount) contacts • \(reviewItemsSuffix)"
+      let cardCount: Int
+      if totalContactCards > 0 {
+        cardCount = totalContactCards
+      } else {
+        cardCount = max(duplicateGroupCount * 2, cardIssueCount)
+      }
+
+      let cardWord: String
+      if cardCount == 1 {
+        cardWord = "contact"
+      } else {
+        cardWord = "contacts"
+      }
+
+      return "\(totalContacts) \(numberWord), \(cardCount) \(cardWord) • \(reviewItemsSuffix)"
     }
 
     return "\(totalContacts) \(numberWord) • \(reviewItemsSuffix)"
