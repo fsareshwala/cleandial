@@ -2742,4 +2742,94 @@ struct CleanupEnhancementsTests {
       ]
     )
   }
+
+  @Test func givenOnlyAndSurnameOnlyOrPrefixedSingleTokenContactsRequireReviewWhenSharingPhone()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0188"))
+    ]
+
+    // 1. "Dr. Thomas" (surname-only with honorific prefix) + "Thomas" (given-name-only) sharing a
+    // phone routes to Needs Review (unchecked) rather than auto-checked Ready to Merge.
+    let drThomasMutable = CNMutableContact()
+    drThomasMutable.namePrefix = "Dr."
+    drThomasMutable.familyName = "Thomas"
+    drThomasMutable.phoneNumbers = sharedPhone
+    let drThomasCard = drThomasMutable.copy() as! CNContact
+
+    let givenThomasCard = makeTestCNContact(
+      givenName: "Thomas",
+      familyName: "",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0188")]
+    )
+
+    let drVsGivenGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [drThomasCard, givenThomasCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(drVsGivenGroup.confidence == .needsReview)
+    #expect(!drVsGivenGroup.isChecked)
+
+    // 2. Unprefixed given-name-only ("Thomas", "") vs surname-only ("", "Thomas") sharing a phone
+    // or email also routes to Needs Review, and does NOT falsely cluster when contact points differ.
+    let surnameOnlyThomas = makeTestCNContact(
+      givenName: "",
+      familyName: "Thomas",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0188")]
+    )
+    let swappedRoleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [givenThomasCard, surnameOnlyThomas],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(swappedRoleGroup.confidence == .needsReview)
+    #expect(!swappedRoleGroup.isChecked)
+
+    let unrelatedGivenThomas = makeTestCNContact(
+      givenName: "Thomas",
+      familyName: "",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let unrelatedSurnameThomas = makeTestCNContact(
+      givenName: "",
+      familyName: "Thomas",
+      phones: [(label: CNLabelWork, value: "+1 650-555-0199")]
+    )
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [unrelatedGivenThomas, unrelatedSurnameThomas],
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+
+    // 3. Two surname-only cards where one carries an honorific prefix ("Dr. Thomas" vs
+    // surname-only "Thomas") or two given-only cards where one carries "Dr." also require review.
+    let drVsSurnameGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [drThomasCard, surnameOnlyThomas],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(drVsSurnameGroup.confidence == .needsReview)
+    #expect(!drVsSurnameGroup.isChecked)
+
+    let drGivenThomasMutable = CNMutableContact()
+    drGivenThomasMutable.namePrefix = "Dr."
+    drGivenThomasMutable.givenName = "Thomas"
+    drGivenThomasMutable.phoneNumbers = sharedPhone
+    let drGivenThomasCard = drGivenThomasMutable.copy() as! CNContact
+
+    let drGivenGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [drGivenThomasCard, givenThomasCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(drGivenGroup.confidence == .needsReview)
+    #expect(!drGivenGroup.isChecked)
+  }
 }

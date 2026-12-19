@@ -179,7 +179,18 @@ enum DuplicateDetector {
       }
 
       if fp.foldedPersonFullName.count >= 2 {
-        fullNameBuckets[fp.foldedPersonFullName, default: []].append(index)
+        let nameBucketKey: String
+        if fp.givenFolded.isEmpty && !fp.familyFolded.isEmpty {
+          nameBucketKey = "family:\(fp.foldedPersonFullName)"
+        } else if !fp.givenFolded.isEmpty && fp.familyFolded.isEmpty
+          && !fp.foldedPersonFullName.contains(" ")
+        {
+          nameBucketKey = "given:\(fp.foldedPersonFullName)"
+        } else {
+          nameBucketKey = fp.foldedPersonFullName
+        }
+
+        fullNameBuckets[nameBucketKey, default: []].append(index)
       } else if fp.foldedPersonFullName.isEmpty && fp.foldedOrgName.count >= 2 {
         orgOnlyBuckets[fp.foldedOrgName, default: []].append(index)
       }
@@ -983,7 +994,29 @@ enum DuplicateDetector {
       return .distinctNames
     }
 
+    // Do not equate a given-name-only card ("Thomas") with a surname-only card ("Dr. Thomas" or
+    // family-only "Thomas"), since opposite single-component roles may denote different people.
+    let aIsGivenOnly = !a.givenFolded.isEmpty && a.familyFolded.isEmpty
+    let bIsGivenOnly = !b.givenFolded.isEmpty && b.familyFolded.isEmpty
+    let aIsFamilyOnly = a.givenFolded.isEmpty && !a.familyFolded.isEmpty
+    let bIsFamilyOnly = b.givenFolded.isEmpty && !b.familyFolded.isEmpty
+    if (aIsGivenOnly && bIsFamilyOnly) || (aIsFamilyOnly && bIsGivenOnly) {
+      return .distinctNames
+    }
+
     if a.foldedPersonFullName == b.foldedPersonFullName {
+      if aIsFamilyOnly && bIsFamilyOnly {
+        if a.prefixFolded != b.prefixFolded || a.nicknameFolded != b.nicknameFolded {
+          return .distinctNames
+        }
+      }
+
+      if aIsGivenOnly && bIsGivenOnly && !a.givenFolded.contains(" ") {
+        if a.prefixFolded != b.prefixFolded {
+          return .distinctNames
+        }
+      }
+
       if a.middleFolded.isEmpty || b.middleFolded.isEmpty || a.middleFolded == b.middleFolded {
         return .exact
       }
@@ -1036,6 +1069,10 @@ enum DuplicateDetector {
     if a.familyFolded.isEmpty && !b.familyFolded.isEmpty && !a.givenFolded.isEmpty
       && a.givenFolded == b.givenFolded
     {
+      if !a.prefixFolded.isEmpty && a.prefixFolded != b.prefixFolded {
+        return .distinctNames
+      }
+
       if middleNamesConflict(a.middleFolded, b.middleFolded) {
         return .distinctNames
       }
@@ -1046,6 +1083,10 @@ enum DuplicateDetector {
     if b.familyFolded.isEmpty && !a.familyFolded.isEmpty && !b.givenFolded.isEmpty
       && b.givenFolded == a.givenFolded
     {
+      if !b.prefixFolded.isEmpty && b.prefixFolded != a.prefixFolded {
+        return .distinctNames
+      }
+
       if middleNamesConflict(a.middleFolded, b.middleFolded) {
         return .distinctNames
       }

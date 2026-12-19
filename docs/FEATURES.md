@@ -169,7 +169,7 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email,
   compatible names, no identity conflicts) vs. **Needs Review** (unchecked; name-only, ambiguous
-  bare digits, main vs. extension, org+person, or
+  bare digits, main vs. extension, org+person, given-only vs. surname-only role mismatches, or
   name/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/birthday conflicts).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
   **Make Primary**, **Winning Name** (distinct person or org names, preserving person fields when an
