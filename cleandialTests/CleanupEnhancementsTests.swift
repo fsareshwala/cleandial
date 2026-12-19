@@ -3878,4 +3878,119 @@ struct CleanupEnhancementsTests {
     await viewModel.confirmPendingBatchDuplicateMerge()
     #expect(store.mergedBatches.count == 1)
   }
+
+  @MainActor
+  @Test
+  func liveSearchExtensionQueriesMatchNonTrailingExtensionsInMultiNumberInvalidItems() async {
+    let commaMultiCard = makeTestCNContact(
+      givenName: "Comma",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0100 x1234, 415-555-0101")]
+    )
+    let commaExtMultiCard = makeTestCNContact(
+      givenName: "CommaExt",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0102, ext. 2345, 415-555-0103")]
+    )
+    let semicolonMultiCard = makeTestCNContact(
+      givenName: "Semicolon",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0104 ext. 3456; 415-555-0105")]
+    )
+    let rfcSemicolonMultiCard = makeTestCNContact(
+      givenName: "RFCExt",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0106;ext=4567, 415-555-0107")]
+    )
+    let orWordMultiCard = makeTestCNContact(
+      givenName: "OrBranch",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0108 x5678 or 415-555-0109")]
+    )
+    let ampersandMultiCard = makeTestCNContact(
+      givenName: "Ampersand",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0110 ext 6789 & 415-555-0111")]
+    )
+    let andWordUnparseableCard = makeTestCNContact(
+      givenName: "AndNote",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0112 x7890 and 555-0199")]
+    )
+    let bulletUnparseableCard = makeTestCNContact(
+      givenName: "BulletNote",
+      familyName: "Desk",
+      phones: [(label: CNLabelWork, value: "415-555-0113 ext. 8901 • 555-0199")]
+    )
+    // Decoys whose numbers/names contain "1234" or trailing "Model X 9999" without a phone extension.
+    let subscriberDecoyCard = makeTestCNContact(
+      givenName: "Plain",
+      familyName: "Numbers",
+      phones: [(label: CNLabelWork, value: "415-512-3400, 415-555-0199")]
+    )
+    let proseDecoyCard = makeTestCNContact(
+      givenName: "Tesla",
+      familyName: "Model X 9999",
+      phones: [(label: CNLabelWork, value: "415-555-0150, 415-555-0151")]
+    )
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    store.allRecords =
+      [
+        commaMultiCard,
+        commaExtMultiCard,
+        semicolonMultiCard,
+        rfcSemicolonMultiCard,
+        orWordMultiCard,
+        ampersandMultiCard,
+        andWordUnparseableCard,
+        bulletUnparseableCard,
+        subscriberDecoyCard,
+        proseDecoyCard,
+      ]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(viewModel.invalidNumberItems.count == 10)
+
+    let expectedMatches: [(query: String, expectedName: String)] = [
+      ("ext 1234", "Comma Desk"),
+      ("x 1234", "Comma Desk"),
+      ("x 2345", "CommaExt Desk"),
+      ("ext 2345", "CommaExt Desk"),
+      ("x 3456", "Semicolon Desk"),
+      ("ext 3456", "Semicolon Desk"),
+      ("x 4567", "RFCExt Desk"),
+      ("ext 4567", "RFCExt Desk"),
+      ("ext 5678", "OrBranch Desk"),
+      ("x 5678", "OrBranch Desk"),
+      ("x 6789", "Ampersand Desk"),
+      ("ext 6789", "Ampersand Desk"),
+      ("ext 7890", "AndNote Desk"),
+      ("x 7890", "AndNote Desk"),
+      ("x 8901", "BulletNote Desk"),
+      ("ext 8901", "BulletNote Desk"),
+    ]
+
+    for testCase in expectedMatches {
+      viewModel.searchText = testCase.query
+      #expect(
+        viewModel.filteredInvalidNumberItems.map(\.contact.name) == [testCase.expectedName]
+      )
+    }
+
+    viewModel.searchText = "ext 9999"
+    #expect(viewModel.filteredInvalidNumberItems.isEmpty)
+  }
 }

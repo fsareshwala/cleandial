@@ -2995,29 +2995,87 @@ final class ContactListViewModel {
     }
   }
 
+  nonisolated private static let multiNumberSearchSeparatorRegex: NSRegularExpression? =
+    try? NSRegularExpression(
+      pattern:
+        #"(?i)(?:[/|\r\n•&]|;(?!\s*ext\s*=)|,(?!\s*\(?\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*[0-9])|\s+(?:or|and)\s+)"#
+    )
+
+  nonisolated private static func isPlausiblePhoneBodyBeforeExtension(_ body: String) -> Bool {
+    let digitCount = CountryCodeResolver.extractAllASCIIDigits(from: body).count
+    guard digitCount >= 3 else {
+      return false
+    }
+
+    var letterCount = 0
+    for scalar in body.unicodeScalars {
+      if scalar.properties.isAlphabetic {
+        letterCount += 1
+      }
+    }
+
+    if letterCount <= digitCount * 2 {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  nonisolated private static func splitMultiNumberSearchSegments(_ text: String) -> [String] {
+    guard let regex = multiNumberSearchSeparatorRegex else {
+      return [text]
+    }
+
+    let fullNSRange = NSRange(text.startIndex..<text.endIndex, in: text)
+    let matches = regex.matches(in: text, options: [], range: fullNSRange)
+    if matches.isEmpty {
+      return [text]
+    }
+
+    var segments: [String] = []
+    var currentStart = text.startIndex
+    for match in matches {
+      guard let separatorRange = Range(match.range, in: text) else {
+        continue
+      }
+
+      let piece = String(text[currentStart..<separatorRange.lowerBound])
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      if !piece.isEmpty {
+        segments.append(piece)
+      }
+
+      currentStart = separatorRange.upperBound
+    }
+
+    let trailingPiece = String(text[currentStart...])
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trailingPiece.isEmpty {
+      segments.append(trailingPiece)
+    }
+
+    return segments
+  }
+
   nonisolated private static func fieldContainsExtensionDigits(
     _ targetExtensionDigits: String,
     in field: String
   ) -> Bool {
     let sanitizedField = CountryCodeResolver.sanitizeRawPhoneString(field)
-    if let directExt = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedField)
-      .extensionDigits,
+    let directSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedField)
+    if let directExt = directSplit.extensionDigits,
+      isPlausiblePhoneBodyBeforeExtension(directSplit.body),
       directExt.contains(targetExtensionDigits)
     {
       return true
     }
 
-    let segments = sanitizedField.split { ch in
-      if ch == "/" || ch == "|" || ch == "\n" || ch == "\r" {
-        return true
-      } else {
-        return false
-      }
-    }
+    let segments = splitMultiNumberSearchSegments(sanitizedField)
     if segments.count > 1 {
       for segment in segments {
-        if let segExt = CountryCodeResolver.splitPhoneBodyAndExtension(from: String(segment))
-          .extensionDigits,
+        let segSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: segment)
+        if let segExt = segSplit.extensionDigits,
+          isPlausiblePhoneBodyBeforeExtension(segSplit.body),
           segExt.contains(targetExtensionDigits)
         {
           return true
