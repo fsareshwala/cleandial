@@ -215,8 +215,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   badges, and donor backfill, gates
   person-name attribute backfilling to compatible non-conflicting donors, preserves notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
-  numbers, yearless-birthday/postal enrichment [treating whitespace-only postal subfields as empty
-  during subfield backfill and `isoCountryCode` preview fallback], `.organization` → `.person`
+  numbers, yearless-birthday/postal enrichment [normalizing `"UK"`/non-catalog `isoCountryCode`
+  values via `CountryCatalog` with `country` fallback and canonical `"GB"` preference, and treating
+  whitespace-only postal subfields as empty during subfield backfill and `isoCountryCode` preview
+  fallback], `.organization` → `.person`
   normalization, distinct field unions, and `AGENTS.md §3` lazy full-res photos), atomically
   deletes absorbed cards in one `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while

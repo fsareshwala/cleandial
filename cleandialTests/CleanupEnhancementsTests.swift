@@ -7045,4 +7045,213 @@ struct CleanupEnhancementsTests {
     )
     #expect(zwjEmojiContact.name == "👩🏽‍💻 Maya")
   }
+
+  @Test
+  func contactMergerNormalizesUKAndNonCatalogISOCountryCodesDuringAddressDeduplication() throws {
+    // 1. Identical UK addresses with isoCountryCode = "UK" on primary survivor and "GB" on donor
+    // deduplicate into one address, normalize merged isoCountryCode to canonical "GB" in both
+    // primary directions, and share a stable address selectionKey across primary switches.
+    let ukSurvivorMutable = CNMutableContact()
+    ukSurvivorMutable.givenName = "Oliver"
+    ukSurvivorMutable.familyName = "Bennett"
+    ukSurvivorMutable.jobTitle = "Partner"
+    ukSurvivorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+44 7400 123456")
+      )
+    ]
+    let ukAddr = CNMutablePostalAddress()
+    ukAddr.street = "10 Downing St"
+    ukAddr.city = "London"
+    ukAddr.postalCode = "SW1A 2AA"
+    ukAddr.country = "United Kingdom"
+    ukAddr.isoCountryCode = "UK"
+    let ukLabeledAddr = CNLabeledValue(
+      label: CNLabelWork,
+      value: ukAddr.copy() as! CNPostalAddress
+    )
+    ukSurvivorMutable.postalAddresses = [ukLabeledAddr]
+    let ukSurvivorCard = ukSurvivorMutable.copy() as! CNContact
+
+    let gbDonorMutable = CNMutableContact()
+    gbDonorMutable.givenName = "Oliver"
+    gbDonorMutable.familyName = "Bennett"
+    gbDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+44 7400 123456")
+      )
+    ]
+    let gbAddr = CNMutablePostalAddress()
+    gbAddr.street = "10 Downing St"
+    gbAddr.city = "London"
+    gbAddr.postalCode = "SW1A 2AA"
+    gbAddr.country = "United Kingdom"
+    gbAddr.isoCountryCode = "GB"
+    gbDonorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: gbAddr.copy() as! CNPostalAddress)
+    ]
+    let gbDonorCard = gbDonorMutable.copy() as! CNContact
+
+    let ukVsGBGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [ukSurvivorCard, gbDonorCard],
+        defaultRegionCode: "GB"
+      ).first
+    )
+    #expect(ukVsGBGroup.mergeOperation.survivorIdentifier == ukSurvivorCard.identifier)
+    let mergedUKVsGB = ukVsGBGroup.mergeOperation.survivorMutableContact.postalAddresses
+    #expect(mergedUKVsGB.count == 1)
+    #expect(mergedUKVsGB[0].identifier == ukLabeledAddr.identifier)
+    #expect(mergedUKVsGB[0].value.isoCountryCode == "GB")
+    #expect(ukVsGBGroup.mergedPreview.addresses.count == 1)
+    #expect(ukVsGBGroup.mergedPreview.conciseSummary == "Removes redundant duplicate card")
+
+    var reversedPrimary = DuplicateMergeCustomization()
+    reversedPrimary.preferredSurvivorID = gbDonorCard.identifier
+    let gbPrimaryGroup = ContactMerger.rebuildDuplicateGroup(
+      ukVsGBGroup,
+      with: reversedPrimary,
+      defaultRegionCode: "GB"
+    )
+    #expect(gbPrimaryGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 1)
+    #expect(
+      gbPrimaryGroup.mergeOperation.survivorMutableContact.postalAddresses[0].value.isoCountryCode
+        == "GB"
+    )
+    #expect(
+      ukVsGBGroup.mergedPreview.addresses[0].selectionKey
+        == gbPrimaryGroup.mergedPreview.addresses[0].selectionKey
+    )
+
+    // Also verify AddressBookCountryProfile.extractPostalRegions maps isoCountryCode = "UK"
+    // (even with empty country) to canonical "GB".
+    let ukISOOnlyMutable = CNMutableContact()
+    let ukISOOnlyAddr = CNMutablePostalAddress()
+    ukISOOnlyAddr.city = "London"
+    ukISOOnlyAddr.isoCountryCode = "UK"
+    ukISOOnlyMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: ukISOOnlyAddr.copy() as! CNPostalAddress)
+    ]
+    let ukISOOnlyCard = ukISOOnlyMutable.copy() as! CNContact
+    #expect(AddressBookCountryProfile.extractPostalRegions(from: ukISOOnlyCard) == ["GB"])
+
+    // 2. UK address with isoCountryCode = "UK" merges cleanly with isoCountryCode = "" +
+    // country = "United Kingdom" or country = "UK", normalizing isoCountryCode to "GB".
+    for countryLabel in ["United Kingdom", "UK"] {
+      let blankISODonorMutable = CNMutableContact()
+      blankISODonorMutable.givenName = "Oliver"
+      blankISODonorMutable.familyName = "Bennett"
+      blankISODonorMutable.phoneNumbers = [
+        CNLabeledValue(
+          label: CNLabelPhoneNumberMobile,
+          value: CNPhoneNumber(stringValue: "+44 7400 123456")
+        )
+      ]
+      let blankISOAddr = CNMutablePostalAddress()
+      blankISOAddr.street = "10 Downing St"
+      blankISOAddr.city = "London"
+      blankISOAddr.postalCode = "SW1A 2AA"
+      blankISOAddr.country = countryLabel
+      blankISOAddr.isoCountryCode = ""
+      blankISODonorMutable.postalAddresses = [
+        CNLabeledValue(label: CNLabelWork, value: blankISOAddr.copy() as! CNPostalAddress)
+      ]
+      let blankISODonorCard = blankISODonorMutable.copy() as! CNContact
+
+      let group = try #require(
+        DuplicateDetector.detectGroups(
+          from: [ukSurvivorCard, blankISODonorCard],
+          defaultRegionCode: "GB"
+        ).first
+      )
+      let mergedPostal = group.mergeOperation.survivorMutableContact.postalAddresses
+      #expect(mergedPostal.count == 1)
+      #expect(mergedPostal[0].value.isoCountryCode == "GB")
+    }
+
+    // 3. Unrecognized non-catalog 2-letter isoCountryCode ("ZZ") falls back to address.country
+    // rather than conflicting with "GB", and prefers canonical "GB" on the merged address.
+    let nonCatalogSurvivorMutable = CNMutableContact()
+    nonCatalogSurvivorMutable.givenName = "Sophie"
+    nonCatalogSurvivorMutable.familyName = "Clarke"
+    nonCatalogSurvivorMutable.jobTitle = "Lead"
+    nonCatalogSurvivorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+44 7400 654321")
+      )
+    ]
+    let nonCatalogAddr = CNMutablePostalAddress()
+    nonCatalogAddr.street = "221B Baker St"
+    nonCatalogAddr.city = "London"
+    nonCatalogAddr.postalCode = "NW1 6XE"
+    nonCatalogAddr.country = "United Kingdom"
+    nonCatalogAddr.isoCountryCode = "ZZ"
+    nonCatalogSurvivorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: nonCatalogAddr.copy() as! CNPostalAddress)
+    ]
+    let nonCatalogSurvivorCard = nonCatalogSurvivorMutable.copy() as! CNContact
+
+    let canonicalGBDonorMutable = CNMutableContact()
+    canonicalGBDonorMutable.givenName = "Sophie"
+    canonicalGBDonorMutable.familyName = "Clarke"
+    canonicalGBDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+44 7400 654321")
+      )
+    ]
+    let canonicalGBAddr = CNMutablePostalAddress()
+    canonicalGBAddr.street = "221B Baker St"
+    canonicalGBAddr.city = "London"
+    canonicalGBAddr.postalCode = "NW1 6XE"
+    canonicalGBAddr.country = "United Kingdom"
+    canonicalGBAddr.isoCountryCode = "GB"
+    canonicalGBDonorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: canonicalGBAddr.copy() as! CNPostalAddress)
+    ]
+    let canonicalGBDonorCard = canonicalGBDonorMutable.copy() as! CNContact
+
+    let nonCatalogGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [nonCatalogSurvivorCard, canonicalGBDonorCard],
+        defaultRegionCode: "GB"
+      ).first
+    )
+    let mergedNonCatalog = nonCatalogGroup.mergeOperation.survivorMutableContact.postalAddresses
+    #expect(mergedNonCatalog.count == 1)
+    #expect(mergedNonCatalog[0].value.isoCountryCode == "GB")
+
+    // 4. Genuinely distinct countries ("UK" vs "CA" in London) still remain separate addresses.
+    let canadaDonorMutable = CNMutableContact()
+    canadaDonorMutable.givenName = "Oliver"
+    canadaDonorMutable.familyName = "Bennett"
+    canadaDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+44 7400 123456")
+      )
+    ]
+    let canadaAddr = CNMutablePostalAddress()
+    canadaAddr.street = "10 Downing St"
+    canadaAddr.city = "London"
+    canadaAddr.country = "Canada"
+    canadaAddr.isoCountryCode = "CA"
+    canadaDonorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: canadaAddr.copy() as! CNPostalAddress)
+    ]
+    let canadaDonorCard = canadaDonorMutable.copy() as! CNContact
+
+    let distinctCountriesGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [ukSurvivorCard, canadaDonorCard],
+        defaultRegionCode: "GB"
+      ).first
+    )
+    #expect(
+      distinctCountriesGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2
+    )
+  }
 }

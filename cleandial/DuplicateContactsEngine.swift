@@ -3221,13 +3221,12 @@ enum ContactMerger {
   }
 
   private static func canonicalPostalCountryKey(_ address: CNPostalAddress) -> String {
-    let iso = address.isoCountryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-    if iso.count == 2 {
-      return iso
+    if let resolvedISO = CountryCatalog.resolveRegionCode(fromCountryName: address.isoCountryCode) {
+      return resolvedISO
     }
 
-    if let resolved = CountryCatalog.resolveRegionCode(fromCountryName: address.country) {
-      return resolved
+    if let resolvedCountry = CountryCatalog.resolveRegionCode(fromCountryName: address.country) {
+      return resolvedCountry
     }
 
     return foldToken(address.country)
@@ -3313,6 +3312,20 @@ enum ContactMerger {
     return ""
   }
 
+  private static func mergedPostalISOCountryCode(primary: String, secondary: String) -> String {
+    let primaryCanonical = CountryCatalog.resolveRegionCode(fromCountryName: primary)
+    let secondaryCanonical = CountryCatalog.resolveRegionCode(fromCountryName: secondary)
+    if let primaryCanonical {
+      return primaryCanonical
+    }
+
+    if let secondaryCanonical {
+      return secondaryCanonical
+    }
+
+    return mergedPostalSubfield(primary: primary, secondary: secondary)
+  }
+
   private static func mergeAddressFields(
     primary: CNPostalAddress,
     secondary: CNPostalAddress
@@ -3346,7 +3359,7 @@ enum ContactMerger {
       primary: mutable.country,
       secondary: secondary.country
     )
-    mutable.isoCountryCode = mergedPostalSubfield(
+    mutable.isoCountryCode = mergedPostalISOCountryCode(
       primary: mutable.isoCountryCode,
       secondary: secondary.isoCountryCode
     )

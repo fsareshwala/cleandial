@@ -170,9 +170,10 @@ struct AddressBookCountryProfile: Sendable {
     var regions: Set<String> = []
     for labeledAddress in deviceContact.postalAddresses {
       let address = labeledAddress.value
-      let iso = address.isoCountryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-      if iso.count == 2 && CountryCatalog.option(for: iso) != nil {
-        regions.insert(iso)
+      if let resolvedISO = CountryCatalog.resolveRegionCode(
+        fromCountryName: address.isoCountryCode
+      ) {
+        regions.insert(resolvedISO)
         continue
       }
 

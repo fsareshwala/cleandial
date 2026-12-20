@@ -128,10 +128,10 @@ enum CountryCatalog {
     return result
   }
 
-  /// Resolves a free-form postal country name (e.g., `"India"`, `"USA"`, `"South Korea"`) to an
-  /// ISO 3166-1 alpha-2 code when `CNPostalAddress.isoCountryCode` is absent.
+  /// Resolves a free-form postal country name or alias (e.g., `"India"`, `"USA"`, `"UK"`,
+  /// `"U.K."`, `"South Korea"`) to an ISO 3166-1 alpha-2 code in `CountryCatalog`.
   static func resolveRegionCode(fromCountryName rawName: String) -> String? {
-    let cleaned = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(rawName)
     guard !cleaned.isEmpty else {
       return nil
     }
@@ -142,6 +142,10 @@ enum CountryCatalog {
     }
 
     let key = normalizeCountryNameKey(cleaned)
+    if key.count == 2 && optionsByRegion[key.uppercased()] != nil {
+      return key.uppercased()
+    }
+
     return regionByNormalizedName[key]
   }
 
