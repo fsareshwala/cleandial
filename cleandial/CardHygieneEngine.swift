@@ -1687,6 +1687,33 @@ enum IncompleteCardsEngine {
     }
   }
 
+  static func hasDefinedDateComponent(_ value: Int?) -> Bool {
+    guard let value else {
+      return false
+    }
+
+    if value == NSDateComponentUndefined {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  static func isNonEmptyBirthdayComponents(_ components: DateComponents?) -> Bool {
+    guard let components else {
+      return false
+    }
+
+    if hasDefinedDateComponent(components.year)
+      || hasDefinedDateComponent(components.month)
+      || hasDefinedDateComponent(components.day)
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
   private static func extractNonEmptyPhones(_ contact: CNContact) -> [String] {
     guard contact.isKeyAvailable(CNContactPhoneNumbersKey) else {
       return []
@@ -1767,16 +1794,14 @@ enum IncompleteCardsEngine {
   }
 
   private static func hasAnyBirthdayDateRelationOrPhoto(_ contact: CNContact) -> Bool {
-    if contact.isKeyAvailable(CNContactBirthdayKey),
-      let birthday = contact.birthday,
-      birthday.year != nil || birthday.month != nil || birthday.day != nil
+    if contact.isKeyAvailable(CNContactBirthdayKey)
+      && isNonEmptyBirthdayComponents(contact.birthday)
     {
       return true
     }
 
-    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey),
-      let altBirthday = contact.nonGregorianBirthday,
-      altBirthday.year != nil || altBirthday.month != nil || altBirthday.day != nil
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey)
+      && isNonEmptyBirthdayComponents(contact.nonGregorianBirthday)
     {
       return true
     }

@@ -210,7 +210,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
   (`settingLabel`/`settingValue`; scores survivorship and builds titles, source summaries/URL
-  badges, and merged social/IM/relation/URL/postal unions from non-blank entries only, gates
+  badges, and merged social/IM/relation/URL/postal/date unions from non-blank entries only, treats
+  component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,
+  badges, and donor backfill, gates
   person-name attribute backfilling to compatible non-conflicting donors, preserves notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
   numbers, yearless-birthday/postal enrichment [treating whitespace-only postal subfields as empty

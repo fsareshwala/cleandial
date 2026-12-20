@@ -6689,4 +6689,186 @@ struct CleanupEnhancementsTests {
       #expect(overrideCandidate.e164 == alignedCase.expectedE164)
     }
   }
+
+  @Test
+  func contactMergerTreatsComponentEmptyBirthdaysAsNilDuringBackfillAndClearsSurvivorJunk() throws {
+    // 1. Winning survivor carrying component-empty DateComponents() on birthday and
+    // nonGregorianBirthday backfills real donor birthdays (and omits spurious "Birthday" badge on
+    // the empty-component survivor).
+    let survivorWithEmptyBday = CNMutableContact()
+    survivorWithEmptyBday.givenName = "Claire"
+    survivorWithEmptyBday.familyName = "Moreau"
+    survivorWithEmptyBday.organizationName = "Atelier Moreau"
+    survivorWithEmptyBday.jobTitle = "Director"
+    survivorWithEmptyBday.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0191")
+      )
+    ]
+    survivorWithEmptyBday.birthday = DateComponents()
+    survivorWithEmptyBday.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .chinese)
+    )
+    let survivorCard1 = survivorWithEmptyBday.copy() as! CNContact
+
+    let realBdayDonor = CNMutableContact()
+    realBdayDonor.givenName = "Claire"
+    realBdayDonor.familyName = "Moreau"
+    realBdayDonor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0191")
+      )
+    ]
+    realBdayDonor.birthday = DateComponents(year: 1991, month: 4, day: 19)
+    var donorLunar = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      year: 8,
+      month: 3,
+      day: 5
+    )
+    donorLunar.era = 78
+    donorLunar.isLeapMonth = false
+    realBdayDonor.nonGregorianBirthday = donorLunar
+    let donorCard1 = realBdayDonor.copy() as! CNContact
+
+    let backfillGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [survivorCard1, donorCard1],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(backfillGroup.mergeOperation.survivorIdentifier == survivorCard1.identifier)
+    let merged1 = backfillGroup.mergeOperation.survivorMutableContact
+    #expect(merged1.birthday?.year == 1991)
+    #expect(merged1.birthday?.month == 4)
+    #expect(merged1.birthday?.day == 19)
+    #expect(merged1.nonGregorianBirthday?.year == 8)
+    #expect(merged1.nonGregorianBirthday?.month == 3)
+    #expect(merged1.nonGregorianBirthday?.day == 5)
+    #expect(backfillGroup.mergedPreview.birthdaySummary != nil)
+    #expect(backfillGroup.mergedPreview.extraFieldsCount == 0)
+    #expect(backfillGroup.mergedPreview.conciseSummary == "Keeps 1 number")
+
+    let survivorSummary1 = try #require(
+      backfillGroup.sourceSummaries.first(where: { summary in
+        return summary.id == survivorCard1.identifier
+      })
+    )
+    #expect(!survivorSummary1.metadataBadges.contains("Birthday"))
+    let donorSummary1 = try #require(
+      backfillGroup.sourceSummaries.first(where: { summary in
+        return summary.id == donorCard1.identifier
+      })
+    )
+    #expect(donorSummary1.metadataBadges.contains("Birthday"))
+
+    // 2. When no donor has a real birthday (donor is nil or also component-empty), survivor's
+    // component-empty DateComponents() is cleared to nil without inflating newlyAddedFieldCount
+    // or extraFieldsCount, and a nil survivor never absorbs a donor's empty DateComponents().
+    let nilSurvivor = CNMutableContact()
+    nilSurvivor.givenName = "Henrik"
+    nilSurvivor.familyName = "Lindqvist"
+    nilSurvivor.jobTitle = "Engineer"
+    nilSurvivor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0192")
+      )
+    ]
+    let nilSurvivorCard = nilSurvivor.copy() as! CNContact
+
+    let emptyDonor = CNMutableContact()
+    emptyDonor.givenName = "Henrik"
+    emptyDonor.familyName = "Lindqvist"
+    emptyDonor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0192")
+      )
+    ]
+    emptyDonor.birthday = DateComponents()
+    emptyDonor.nonGregorianBirthday = DateComponents(calendar: Calendar(identifier: .hebrew))
+    emptyDonor.dates = [
+      CNLabeledValue(label: CNLabelDateAnniversary, value: NSDateComponents())
+    ]
+    let emptyDonorCard = emptyDonor.copy() as! CNContact
+
+    let nilVsEmptyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [emptyDonorCard, nilSurvivorCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(nilVsEmptyGroup.mergeOperation.survivorIdentifier == nilSurvivorCard.identifier)
+    let mergedNilVsEmpty = nilVsEmptyGroup.mergeOperation.survivorMutableContact
+    #expect(mergedNilVsEmpty.birthday == nil)
+    #expect(mergedNilVsEmpty.nonGregorianBirthday == nil)
+    #expect(mergedNilVsEmpty.dates.isEmpty)
+    #expect(nilVsEmptyGroup.mergedPreview.birthdaySummary == nil)
+    #expect(nilVsEmptyGroup.mergedPreview.extraFieldsCount == 0)
+    #expect(nilVsEmptyGroup.mergedPreview.conciseSummary == "Removes redundant duplicate card")
+
+    // Reversing primary via customization so emptyDonorCard is survivor clears its empty birthdays
+    // to nil when no donor has a real birthday.
+    var emptyPrimaryCustom = DuplicateMergeCustomization()
+    emptyPrimaryCustom.preferredSurvivorID = emptyDonorCard.identifier
+    let customizedEmptySurvivorGroup = ContactMerger.rebuildDuplicateGroup(
+      nilVsEmptyGroup,
+      with: emptyPrimaryCustom,
+      defaultRegionCode: "US"
+    )
+    #expect(
+      customizedEmptySurvivorGroup.mergeOperation.survivorIdentifier == emptyDonorCard.identifier
+    )
+    #expect(customizedEmptySurvivorGroup.mergeOperation.survivorMutableContact.birthday == nil)
+    #expect(
+      customizedEmptySurvivorGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday == nil
+    )
+
+    // 3. In a 3-card merge where an earlier donor has component-empty birthdays and a later donor
+    // has real birthdays, the empty donor never blocks the later donor's real birthdays.
+    let middleEmptyDonor = CNMutableContact()
+    middleEmptyDonor.givenName = "Henrik"
+    middleEmptyDonor.familyName = "Lindqvist"
+    middleEmptyDonor.departmentName = "Platform"
+    middleEmptyDonor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0192")
+      )
+    ]
+    middleEmptyDonor.birthday = DateComponents()
+    middleEmptyDonor.nonGregorianBirthday = DateComponents()
+    let middleEmptyDonorCard = middleEmptyDonor.copy() as! CNContact
+
+    let trailingRealDonor = CNMutableContact()
+    trailingRealDonor.givenName = "Henrik"
+    trailingRealDonor.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0192")
+      )
+    ]
+    trailingRealDonor.birthday = DateComponents(month: 11, day: 7)
+    trailingRealDonor.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .hebrew),
+      month: 2,
+      day: 14
+    )
+    let trailingRealDonorCard = trailingRealDonor.copy() as! CNContact
+
+    let threeCardGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [nilSurvivorCard, middleEmptyDonorCard, trailingRealDonorCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let mergedThree = threeCardGroup.mergeOperation.survivorMutableContact
+    #expect(mergedThree.birthday?.month == 11)
+    #expect(mergedThree.birthday?.day == 7)
+    #expect(mergedThree.nonGregorianBirthday?.month == 2)
+    #expect(mergedThree.nonGregorianBirthday?.day == 14)
+  }
 }

@@ -443,9 +443,18 @@ enum DuplicateDetector {
     if contact.isKeyAvailable(CNContactBirthdayKey),
       let bday = contact.birthday,
       let month = bday.month,
-      let day = bday.day
+      let day = bday.day,
+      month != NSDateComponentUndefined,
+      day != NSDateComponentUndefined
     {
-      birthdayYMD = (year: bday.year, month: month, day: day)
+      let validYear: Int?
+      if let year = bday.year, year != NSDateComponentUndefined {
+        validYear = year
+      } else {
+        validYear = nil
+      }
+
+      birthdayYMD = (year: validYear, month: month, day: day)
     }
 
     let personTokens = [given, family].filter { !$0.isEmpty }
@@ -1352,15 +1361,19 @@ enum ContactMerger {
   }
 
   private static func hasNonEmptyBirthday(_ contact: CNContact) -> Bool {
-    guard contact.isKeyAvailable(CNContactBirthdayKey), let bday = contact.birthday else {
-      return false
+    if contact.isKeyAvailable(CNContactBirthdayKey)
+      && IncompleteCardsEngine.isNonEmptyBirthdayComponents(contact.birthday)
+    {
+      return true
     }
 
-    if bday.year != nil || bday.month != nil || bday.day != nil {
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey)
+      && IncompleteCardsEngine.isNonEmptyBirthdayComponents(contact.nonGregorianBirthday)
+    {
       return true
-    } else {
-      return false
     }
+
+    return false
   }
 
   private static func nonBlankPhoneCount(in contact: CNContact) -> Int {
@@ -2368,22 +2381,33 @@ enum ContactMerger {
       phoneticSetter: { $0.phoneticOrganizationName = $1 }
     )
 
-    // 2. Birthdays (including enriching a yearless month/day birthday with a donor's birth year)
+    // 2. Birthdays (including enriching a yearless month/day birthday with a donor's birth year;
+    // component-empty DateComponents() values are treated as absent and cleared to nil).
     if survivor.isKeyAvailable(CNContactBirthdayKey) {
-      if merged.birthday == nil {
+      if !IncompleteCardsEngine.isNonEmptyBirthdayComponents(merged.birthday) {
+        merged.birthday = nil
         for donor in absorbed where donor.isKeyAvailable(CNContactBirthdayKey) {
-          if let bday = donor.birthday {
+          if let bday = donor.birthday,
+            IncompleteCardsEngine.isNonEmptyBirthdayComponents(bday)
+          {
             merged.birthday = bday
             newlyAddedFieldCount += 1
             break
           }
         }
-      } else if var existingBday = merged.birthday, existingBday.year == nil {
+      } else if var existingBday = merged.birthday,
+        !IncompleteCardsEngine.hasDefinedDateComponent(existingBday.year),
+        let existingMonth = existingBday.month,
+        let existingDay = existingBday.day,
+        existingMonth != NSDateComponentUndefined,
+        existingDay != NSDateComponentUndefined
+      {
         for donor in absorbed where donor.isKeyAvailable(CNContactBirthdayKey) {
           if let donorBday = donor.birthday,
             let donorYear = donorBday.year,
-            donorBday.month == existingBday.month,
-            donorBday.day == existingBday.day
+            donorYear != NSDateComponentUndefined,
+            donorBday.month == existingMonth,
+            donorBday.day == existingDay
           {
             existingBday.year = donorYear
             merged.birthday = existingBday
@@ -2395,26 +2419,40 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
-      if merged.nonGregorianBirthday == nil {
+      if !IncompleteCardsEngine.isNonEmptyBirthdayComponents(merged.nonGregorianBirthday) {
+        merged.nonGregorianBirthday = nil
         for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
-          if let altBday = donor.nonGregorianBirthday {
+          if let altBday = donor.nonGregorianBirthday,
+            IncompleteCardsEngine.isNonEmptyBirthdayComponents(altBday)
+          {
             merged.nonGregorianBirthday = altBday
             newlyAddedFieldCount += 1
             break
           }
         }
-      } else if var existingAlt = merged.nonGregorianBirthday, existingAlt.year == nil {
+      } else if var existingAlt = merged.nonGregorianBirthday,
+        !IncompleteCardsEngine.hasDefinedDateComponent(existingAlt.year),
+        let existingMonth = existingAlt.month,
+        let existingDay = existingAlt.day,
+        existingMonth != NSDateComponentUndefined,
+        existingDay != NSDateComponentUndefined
+      {
         for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
           if let donorAlt = donor.nonGregorianBirthday,
             let donorYear = donorAlt.year,
+            donorYear != NSDateComponentUndefined,
             donorAlt.calendar?.identifier == existingAlt.calendar?.identifier,
             donorAlt.isLeapMonth == existingAlt.isLeapMonth,
-            (existingAlt.era == nil || donorAlt.era == nil || existingAlt.era == donorAlt.era),
-            donorAlt.month == existingAlt.month,
-            donorAlt.day == existingAlt.day
+            (!IncompleteCardsEngine.hasDefinedDateComponent(existingAlt.era)
+              || !IncompleteCardsEngine.hasDefinedDateComponent(donorAlt.era)
+              || existingAlt.era == donorAlt.era),
+            donorAlt.month == existingMonth,
+            donorAlt.day == existingDay
           {
             existingAlt.year = donorYear
-            if existingAlt.era == nil {
+            if !IncompleteCardsEngine.hasDefinedDateComponent(existingAlt.era),
+              IncompleteCardsEngine.hasDefinedDateComponent(donorAlt.era)
+            {
               existingAlt.era = donorAlt.era
             }
 
@@ -3398,21 +3436,33 @@ enum ContactMerger {
       return nil
     }
 
-    guard let month = bday.month, let day = bday.day else {
+    guard
+      let month = bday.month,
+      let day = bday.day,
+      month != NSDateComponentUndefined,
+      day != NSDateComponentUndefined
+    else {
       return nil
+    }
+
+    let validYear: Int?
+    if let year = bday.year, year != NSDateComponentUndefined {
+      validYear = year
+    } else {
+      validYear = nil
     }
 
     var comps = DateComponents()
     comps.month = month
     comps.day = day
-    comps.year = bday.year ?? 2000
+    comps.year = validYear ?? 2000
     let calendar = Calendar(identifier: .gregorian)
     guard let date = calendar.date(from: comps) else {
       return nil
     }
 
     let formatter = DateFormatter()
-    if bday.year != nil {
+    if validYear != nil {
       formatter.setLocalizedDateFormatFromTemplate("yMMMd")
     } else {
       formatter.setLocalizedDateFormatFromTemplate("MMMd")
