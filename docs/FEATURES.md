@@ -164,9 +164,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `+CC`/postal + pinned + contact hints), `00` / `00X` / `00XX` / `011` IDD prefixes (group-aligned
   territory `internationalPrefix` patterns + post-IDD calling-code group alignment + metadata-backed
   foreign `00...` carrier-IDD groups with ITU `00` fallback and grouped/ungrouped overlap review),
-  and embedded calling codes
-  (rejecting
-  mid-group area-code splits and area-code-less local numbers), enforces territory ownership,
+  and embedded calling codes (including embedded `CC + "0" + national` trunk-zero forms, rejecting
+  mid-group area-code splits across post-IDD and embedded-CC digit groups and area-code-less local
+  numbers), enforces territory ownership,
   deduplicates by E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts
   (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (`.uk` → `GB`, displaying
   the matched `.uk` TLD in reason tags),

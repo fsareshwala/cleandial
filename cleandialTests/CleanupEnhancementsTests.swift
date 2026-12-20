@@ -5815,4 +5815,144 @@ struct CleanupEnhancementsTests {
         == "+78005550199"
     )
   }
+
+  @Test
+  func resolverAndOverridesRejectMidGroupPostIDDAndEmbeddedTrunkZeroCallingCodeSlices() throws {
+    // 1. Post-IDD calling-code mid-group splits ("00 (646) 556-7890", "011 (646) 556-7890") and
+    // active-pool territory internationalPrefix mid-group splits ("0111 415 555 0100" under US,
+    // "004 312 3456" under AT, "004 4020 7946 0958" and "0114 4020 7946 0958" under GB) are
+    // rejected across both automatic inference and manual overrides.
+    let rejectedIDDSlices: [(raw: String, defaults: [String], pinned: [String], overrideRegion: String)] =
+      [
+        ("00 (646) 556-7890", ["US", "NZ"], ["NZ"], "NZ"),
+        ("011 (646) 556-7890", ["US", "CA", "NZ"], ["NZ"], "NZ"),
+        ("0111 415 555 0100", ["US", "CA"], ["US", "CA"], "US"),
+        ("004 312 3456", ["AT", "US"], ["AT"], "AT"),
+        ("004 4020 7946 0958", ["GB", "US"], ["GB"], "GB"),
+        ("0114 4020 7946 0958", ["GB", "US"], ["GB"], "GB"),
+      ]
+
+    for sliceCase in rejectedIDDSlices {
+      let card = makeTestCNContact(
+        givenName: "MidGroup",
+        familyName: "IDDSlice",
+        phones: [(label: CNLabelWork, value: sliceCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      for defaultRegion in sliceCase.defaults {
+        #expect(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: defaultRegion,
+            pinnedRegionCodes: sliceCase.pinned
+          ) == nil
+        )
+      }
+
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: sliceCase.overrideRegion
+        ) == nil
+      )
+    }
+
+    // 2. Embedded calling code + trunk '0' mid-group area-code splits ("(860) 201-0012" -> CN,
+    // "(530) 234-5678" -> CU, "(440) 800-1111" -> GB, "(310) 800-1111" -> NL) never slice 2-digit
+    // calling codes + '0' out of 3-digit NANP area codes.
+    let nanpVsForeignTrunkZeroCases: [(raw: String, expectedUSE164: String, foreignRegion: String)] =
+      [
+        ("(860) 201-0012", "+18602010012", "CN"),
+        ("(530) 234-5678", "+15302345678", "CU"),
+        ("(440) 800-1111", "+14408001111", "GB"),
+        ("(310) 800-1111", "+13108001111", "NL"),
+      ]
+
+    for testCase in nanpVsForeignTrunkZeroCases {
+      let card = makeTestCNContact(
+        givenName: "AreaCode",
+        familyName: "Guard",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+
+      // Rejected for the mid-group foreign country even when it is the sole default country
+      // (only unrelated 10-digit out-of-pool mobile candidates, if any, may appear in Needs Review).
+      if let foreignDefaultResolution = CountryCodeResolver.resolve(
+        for: contact,
+        defaultRegionCode: testCase.foreignRegion
+      ) {
+        #expect(foreignDefaultResolution.selectedCandidate.regionCode != testCase.foreignRegion)
+        #expect(
+          !foreignDefaultResolution.candidates.contains(where: { candidate in
+            return candidate.regionCode == testCase.foreignRegion
+          })
+        )
+      }
+
+      // When US is default and the foreign country is pinned, resolves cleanly to US without
+      // polluting candidates with a mid-group foreign slice.
+      let usResolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: "US",
+          pinnedRegionCodes: [testCase.foreignRegion]
+        )
+      )
+      #expect(usResolution.confidence == .high)
+      #expect(usResolution.selectedCandidate.regionCode == "US")
+      #expect(usResolution.selectedCandidate.e164 == testCase.expectedUSE164)
+      #expect(
+        !usResolution.candidates.contains(where: { candidate in
+          return candidate.regionCode == testCase.foreignRegion
+        })
+      )
+
+      // Manual override to the foreign country is also rejected.
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: testCase.foreignRegion
+        ) == nil
+      )
+    }
+
+    // 3. Cleanly group-aligned embedded calling code + trunk '0' numbers ("44 (0) 20 7946 0958"
+    // and "44 020 7946 0958") where ccDigits ("44") ends on a group boundary still align and
+    // resolve cleanly across active-pool, out-of-pool, and manual override paths.
+    for alignedUKRaw in ["44 (0) 20 7946 0958", "44 020 7946 0958"] {
+      let card = makeTestCNContact(
+        givenName: "Aligned",
+        familyName: "TrunkZero",
+        phones: [(label: CNLabelWork, value: alignedUKRaw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+
+      let inPool = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: "US",
+          pinnedRegionCodes: ["GB"]
+        )
+      )
+      #expect(inPool.confidence == .high)
+      #expect(inPool.selectedCandidate.regionCode == "GB")
+      #expect(inPool.selectedCandidate.e164 == "+442079460958")
+
+      let outOfPool = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: "US"
+        )
+      )
+      #expect(outOfPool.selectedCandidate.regionCode == "GB")
+      #expect(outOfPool.selectedCandidate.e164 == "+442079460958")
+
+      let overrideGB = try #require(
+        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "GB")
+      )
+      #expect(overrideGB.regionCode == "GB")
+      #expect(overrideGB.e164 == "+442079460958")
+    }
+  }
 }
