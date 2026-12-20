@@ -64,7 +64,21 @@ enum CountryCatalog {
     return map
   }()
 
-  private static let regionByNormalizedName: [String: String] = buildCountryNameLookup()
+  private static let regionByNormalizedName: [String: String] = buildCountryNameLookup(
+    forRegionCodes: allOptions.map(\.regionCode),
+    includeNonDialingPostalAliases: false
+  )
+
+  /// Official 2-letter ISO 3166-1 / CLDR leaf country and territory codes, including postal
+  /// territories without standalone E.164 dialing metadata (such as `PN`, `AQ`, `GS`, `TF`, `UM`,
+  /// `IC`, `EA`, `CQ`, `BV`, `HM`, `CP`, and `DG`) while excluding bogus placeholders (`ZZ`, `XX`)
+  /// and supranational macro-groupings (`EU`, `EZ`, `QO`, `UN`).
+  static let postalISORegionCodes: Set<String> = buildPostalISORegionCodes()
+
+  private static let postalRegionByNormalizedName: [String: String] = buildCountryNameLookup(
+    forRegionCodes: Array(postalISORegionCodes),
+    includeNonDialingPostalAliases: true
+  )
 
   static func option(for regionCode: String) -> CountryOption? {
     return optionsByRegion[regionCode.uppercased()]
@@ -149,6 +163,29 @@ enum CountryCatalog {
     return regionByNormalizedName[key]
   }
 
+  /// Resolves a free-form postal country name, alias, or 2-letter ISO 3166-1 / CLDR region code
+  /// (including `"UK"` → `"GB"` and official postal territories outside `PhoneNumberKit`'s E.164
+  /// catalog such as `"PN"`, `"AQ"`, `"GS"`, `"TF"`, `"UM"`, `"IC"`, `"EA"`, `"CQ"`, `"BV"`, and
+  /// `"HM"`, while rejecting unrecognized placeholders like `"ZZ"` or `"XX"`).
+  static func resolvePostalRegionCode(fromCountryOrISOCode rawValue: String) -> String? {
+    let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(rawValue)
+    guard !cleaned.isEmpty else {
+      return nil
+    }
+
+    let upper = cleaned.uppercased()
+    if upper.count == 2 && postalISORegionCodes.contains(upper) {
+      return upper
+    }
+
+    let key = normalizeCountryNameKey(cleaned)
+    if key.count == 2 && postalISORegionCodes.contains(key.uppercased()) {
+      return key.uppercased()
+    }
+
+    return postalRegionByNormalizedName[key]
+  }
+
   // MARK: - Private Builders
 
   private static func buildAllOptions() -> [CountryOption] {
@@ -186,7 +223,22 @@ enum CountryCatalog {
     return items
   }
 
-  private static func buildCountryNameLookup() -> [String: String] {
+  private static func buildPostalISORegionCodes() -> Set<String> {
+    var codes = Set(optionsByRegion.keys)
+    for region in Locale.Region.isoRegions {
+      let code = region.identifier.uppercased()
+      if isTwoLetterASCII(code) && region.subRegions.isEmpty {
+        codes.insert(code)
+      }
+    }
+
+    return codes
+  }
+
+  private static func buildCountryNameLookup(
+    forRegionCodes regionCodes: [String],
+    includeNonDialingPostalAliases: Bool
+  ) -> [String: String] {
     var lookup: [String: String] = [
       "antiguaandbarbuda": "AG",
       "bosniaandherzegovina": "BA",
@@ -228,13 +280,21 @@ enum CountryCatalog {
       "wales": "GB",
     ]
 
+    if includeNonDialingPostalAliases {
+      lookup["frenchsouthernandantarcticlands"] = "TF"
+      lookup["heardislandandmcdonaldislands"] = "HM"
+      lookup["pitcairn"] = "PN"
+      lookup["southgeorgiaandthesouthsandwichislands"] = "GS"
+      lookup["unitedstatesminoroutlyingislands"] = "UM"
+    }
+
     let locales = [Locale.current, Locale(identifier: "en_US_POSIX")]
-    for option in allOptions {
+    for regionCode in regionCodes.sorted() {
       for locale in locales {
-        if let name = locale.localizedString(forRegionCode: option.regionCode) {
-          lookup[normalizeCountryNameKey(name)] = option.regionCode
+        if let name = locale.localizedString(forRegionCode: regionCode) {
+          lookup[normalizeCountryNameKey(name)] = regionCode
           let ampersandExpanded = name.replacingOccurrences(of: "&", with: "and")
-          lookup[normalizeCountryNameKey(ampersandExpanded)] = option.regionCode
+          lookup[normalizeCountryNameKey(ampersandExpanded)] = regionCode
         }
       }
     }

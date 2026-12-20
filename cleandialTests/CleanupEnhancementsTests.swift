@@ -7434,4 +7434,201 @@ struct CleanupEnhancementsTests {
       ) == nil
     )
   }
+
+  @Test
+  func postalAddressMergingPreservesNonCatalogISORegionCodesWithoutPollutingDialingProfile() throws
+  {
+    let nonCatalogPostalCodes = ["PN", "AQ", "GS", "TF", "UM", "IC", "EA", "CQ", "BV", "HM"]
+    for code in nonCatalogPostalCodes {
+      #expect(CountryCatalog.resolvePostalRegionCode(fromCountryOrISOCode: code) == code)
+      #expect(
+        CountryCatalog.resolvePostalRegionCode(fromCountryOrISOCode: code.lowercased()) == code
+      )
+      // Phone country-code inference remains strictly restricted to E.164 dialing territories.
+      #expect(CountryCatalog.resolveRegionCode(fromCountryName: code) == nil)
+    }
+
+    #expect(CountryCatalog.resolvePostalRegionCode(fromCountryOrISOCode: "UK") == "GB")
+    #expect(CountryCatalog.resolvePostalRegionCode(fromCountryOrISOCode: "ZZ") == nil)
+    #expect(CountryCatalog.resolvePostalRegionCode(fromCountryOrISOCode: "XX") == nil)
+
+    // 1. An address with country = "" and a valid non-catalog ISO code ("PN", "AQ", "UM", "IC")
+    // never merges with a matching street/city in "US" and never has its ISO code overwritten.
+    for isoCode in ["PN", "AQ", "UM", "IC"] {
+      let usCardMutable = CNMutableContact()
+      usCardMutable.givenName = "Claire"
+      usCardMutable.familyName = "Fletcher"
+      usCardMutable.jobTitle = "Expedition Lead"
+      usCardMutable.phoneNumbers = [
+        CNLabeledValue(
+          label: CNLabelPhoneNumberMobile,
+          value: CNPhoneNumber(stringValue: "+1 415 555 0144")
+        )
+      ]
+      let usAddr = CNMutablePostalAddress()
+      usAddr.street = "1 Station Rd"
+      usAddr.city = "Outpost"
+      usAddr.country = "United States"
+      usAddr.isoCountryCode = "US"
+      usCardMutable.postalAddresses = [
+        CNLabeledValue(label: CNLabelHome, value: usAddr.copy() as! CNPostalAddress)
+      ]
+      let usCard = usCardMutable.copy() as! CNContact
+
+      let isoOnlyMutable = CNMutableContact()
+      isoOnlyMutable.givenName = "Claire"
+      isoOnlyMutable.familyName = "Fletcher"
+      isoOnlyMutable.phoneNumbers = [
+        CNLabeledValue(
+          label: CNLabelPhoneNumberMobile,
+          value: CNPhoneNumber(stringValue: "+1 415 555 0144")
+        )
+      ]
+      let isoOnlyAddr = CNMutablePostalAddress()
+      isoOnlyAddr.street = "1 Station Rd"
+      isoOnlyAddr.city = "Outpost"
+      isoOnlyAddr.country = ""
+      isoOnlyAddr.isoCountryCode = isoCode.lowercased()
+      isoOnlyMutable.postalAddresses = [
+        CNLabeledValue(label: CNLabelWork, value: isoOnlyAddr.copy() as! CNPostalAddress)
+      ]
+      let isoOnlyCard = isoOnlyMutable.copy() as! CNContact
+
+      #expect(AddressBookCountryProfile.extractPostalRegions(from: isoOnlyCard).isEmpty)
+
+      let group = try #require(
+        DuplicateDetector.detectGroups(
+          from: [usCard, isoOnlyCard],
+          defaultRegionCode: "US"
+        ).first
+      )
+      let mergedAddresses = group.mergeOperation.survivorMutableContact.postalAddresses
+      #expect(mergedAddresses.count == 2)
+      let mergedISOCodes = Set(mergedAddresses.map { $0.value.isoCountryCode.uppercased() })
+      #expect(mergedISOCodes == ["US", isoCode])
+    }
+
+    // Also verify partial address enrichment preserves canonical uppercase "PN" when merging with
+    // a countryless duplicate of the same street/city.
+    let partialPrimaryMutable = CNMutableContact()
+    partialPrimaryMutable.givenName = "Arthur"
+    partialPrimaryMutable.familyName = "Christian"
+    partialPrimaryMutable.jobTitle = "Postmaster"
+    partialPrimaryMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+64 21 555 0199")
+      )
+    ]
+    let partialAddr = CNMutablePostalAddress()
+    partialAddr.street = "1 Hilltop Way"
+    partialAddr.city = "Adamstown"
+    partialPrimaryMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: partialAddr.copy() as! CNPostalAddress)
+    ]
+    let partialPrimary = partialPrimaryMutable.copy() as! CNContact
+
+    let pnDonorMutable = CNMutableContact()
+    pnDonorMutable.givenName = "Arthur"
+    pnDonorMutable.familyName = "Christian"
+    pnDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+64 21 555 0199")
+      )
+    ]
+    let pnDonorAddr = CNMutablePostalAddress()
+    pnDonorAddr.street = "1 Hilltop Way"
+    pnDonorAddr.city = "Adamstown"
+    pnDonorAddr.country = ""
+    pnDonorAddr.isoCountryCode = "pn"
+    pnDonorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: pnDonorAddr.copy() as! CNPostalAddress)
+    ]
+    let pnDonor = pnDonorMutable.copy() as! CNContact
+
+    let enrichedGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [partialPrimary, pnDonor],
+        defaultRegionCode: "NZ"
+      ).first
+    )
+    let enrichedAddresses = enrichedGroup.mergeOperation.survivorMutableContact.postalAddresses
+    #expect(enrichedAddresses.count == 1)
+    #expect(enrichedAddresses[0].value.isoCountryCode == "PN")
+
+    // 2. Two identical country-only addresses with country = "", isoCountryCode = "PN" deduplicate.
+    let pnCountryOnlyAMutable = CNMutableContact()
+    pnCountryOnlyAMutable.givenName = "Meralda"
+    pnCountryOnlyAMutable.familyName = "Warren"
+    pnCountryOnlyAMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+64 21 555 0123")
+      )
+    ]
+    let pnOnlyAddrA = CNMutablePostalAddress()
+    pnOnlyAddrA.country = ""
+    pnOnlyAddrA.isoCountryCode = "PN"
+    pnCountryOnlyAMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: pnOnlyAddrA.copy() as! CNPostalAddress)
+    ]
+    let pnCountryOnlyA = pnCountryOnlyAMutable.copy() as! CNContact
+
+    let pnCountryOnlyBMutable = CNMutableContact()
+    pnCountryOnlyBMutable.givenName = "Meralda"
+    pnCountryOnlyBMutable.familyName = "Warren"
+    pnCountryOnlyBMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+64 21 555 0123")
+      )
+    ]
+    let pnOnlyAddrB = CNMutablePostalAddress()
+    pnOnlyAddrB.country = ""
+    pnOnlyAddrB.isoCountryCode = "pn"
+    pnCountryOnlyBMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: pnOnlyAddrB.copy() as! CNPostalAddress)
+    ]
+    let pnCountryOnlyB = pnCountryOnlyBMutable.copy() as! CNContact
+
+    let countryOnlyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [pnCountryOnlyA, pnCountryOnlyB],
+        defaultRegionCode: "NZ"
+      ).first
+    )
+    let deduplicatedPN = countryOnlyGroup.mergeOperation.survivorMutableContact.postalAddresses
+    #expect(deduplicatedPN.count == 1)
+    #expect(deduplicatedPN[0].value.isoCountryCode == "PN")
+
+    // 3. Distinct non-catalog ISO addresses with empty country ("PN" vs "AQ") produce distinct
+    // canonicalPostalAddressSelectionKey values, while "ZZ" + "United Kingdom" still resolves via
+    // country to "GB".
+    let aqOnlyAddr = CNMutablePostalAddress()
+    aqOnlyAddr.country = ""
+    aqOnlyAddr.isoCountryCode = "AQ"
+    let pnSelectionKey = ContactMerger.canonicalPostalAddressSelectionKey(
+      pnOnlyAddrA.copy() as! CNPostalAddress
+    )
+    let aqSelectionKey = ContactMerger.canonicalPostalAddressSelectionKey(
+      aqOnlyAddr.copy() as! CNPostalAddress
+    )
+    #expect(pnSelectionKey != aqSelectionKey)
+    #expect(pnSelectionKey.hasSuffix("|PN"))
+    #expect(aqSelectionKey.hasSuffix("|AQ"))
+
+    let zzUKAddr = CNMutablePostalAddress()
+    zzUKAddr.street = "221B Baker St"
+    zzUKAddr.city = "London"
+    zzUKAddr.country = "United Kingdom"
+    zzUKAddr.isoCountryCode = "ZZ"
+    #expect(
+      ContactMerger.canonicalPostalCountryKey(zzUKAddr.copy() as! CNPostalAddress) == "GB"
+    )
+    #expect(
+      ContactMerger.canonicalPostalAddressSelectionKey(zzUKAddr.copy() as! CNPostalAddress)
+        .hasSuffix("|GB")
+    )
+  }
 }
