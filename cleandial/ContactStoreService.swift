@@ -16,7 +16,7 @@ struct ContactAccountContainer: Equatable, Identifiable, Sendable {
   let contactCount: Int
 
   var displayName: String {
-    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(name)
     if !trimmed.isEmpty {
       return trimmed
     }
@@ -1562,8 +1562,8 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   private static func preferredPhoneLabel(existing: String?, incoming: String?) -> String? {
-    let existingEmpty = (existing ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    let incomingEmpty = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let existingEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(existing ?? "").isEmpty
+    let incomingEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(incoming ?? "").isEmpty
     if existingEmpty && !incomingEmpty {
       return incoming
     }

@@ -325,7 +325,7 @@ struct AddressBookCountryProfile: Sendable {
       return nil
     }
 
-    let trimmed = deviceContact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(deviceContact.organizationName)
       .lowercased()
     if trimmed.count < 2 {
       return nil
@@ -339,7 +339,7 @@ struct AddressBookCountryProfile: Sendable {
       return nil
     }
 
-    let trimmed = deviceContact.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(deviceContact.familyName)
       .lowercased()
     if trimmed.count < 3 {
       return nil

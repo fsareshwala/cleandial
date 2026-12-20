@@ -1331,7 +1331,7 @@ enum ContactMerger {
   }
 
   private static func isNonEmptyPhoneString(_ raw: String) -> Bool {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
     if trimmed.isEmpty || CountryCodeResolver.sanitizeRawPhoneString(trimmed).isEmpty {
       return false
     } else {
@@ -1340,8 +1340,11 @@ enum ContactMerger {
   }
 
   private static func isNonEmptyURLString(_ raw: String) -> Bool {
-    let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    let key = cleaned.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
+    let strippedSlashes = cleaned.lowercased().trimmingCharacters(
+      in: CharacterSet(charactersIn: "/")
+    )
+    let key = CountryCodeResolver.trimInvisibleAndWhitespace(strippedSlashes)
     if cleaned.isEmpty || key.isEmpty {
       return false
     } else {
@@ -1519,12 +1522,17 @@ enum ContactMerger {
         return
       }
 
-      if !mutableGetter(merged).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let current = mutableGetter(merged)
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(current).isEmpty {
         return
       }
 
+      if !current.isEmpty {
+        setter(merged, "")
+      }
+
       for donor in absorbed where donor.isKeyAvailable(key) {
-        let candidate = getter(donor).trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(getter(donor))
         if !candidate.isEmpty {
           setter(merged, candidate)
           newlyAddedFieldCount += 1
@@ -1544,9 +1552,18 @@ enum ContactMerger {
       return false
     }
 
+    func normalizeInvisiblePersonToken(_ raw: String) -> String {
+      let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(raw)
+      return stripped
+        .split(whereSeparator: { $0.isWhitespace })
+        .map { CountryCodeResolver.trimInvisibleAndWhitespace(String($0)) }
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+    }
+
     func nameComponentsMatch(_ lhs: String, _ rhs: String) -> Bool {
-      let trimmedLHS = lhs.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-      let trimmedRHS = rhs.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+      let trimmedLHS = normalizeInvisiblePersonToken(lhs)
+      let trimmedRHS = normalizeInvisiblePersonToken(rhs)
       guard !trimmedLHS.isEmpty && !trimmedRHS.isEmpty else {
         return false
       }
@@ -1628,7 +1645,7 @@ enum ContactMerger {
         return ""
       }
 
-      return extractor(merged).trimmingCharacters(in: .whitespacesAndNewlines)
+      return CountryCodeResolver.trimInvisibleAndWhitespace(extractor(merged))
     }
 
     func isDonorPersonNameCompatible(_ donor: CNContact) -> Bool {
@@ -1843,12 +1860,17 @@ enum ContactMerger {
         return
       }
 
-      if !mutableGetter(merged).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let current = mutableGetter(merged)
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(current).isEmpty {
         return
       }
 
+      if !current.isEmpty {
+        setter(merged, "")
+      }
+
       for donor in donors where donor.isKeyAvailable(key) && isDonorPersonNameCompatible(donor) {
-        let candidate = getter(donor).trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(getter(donor))
         if !candidate.isEmpty {
           setter(merged, candidate)
           newlyAddedFieldCount += 1
@@ -1873,19 +1895,40 @@ enum ContactMerger {
 
     func populatedNameFieldCount(given: String, middle: String, family: String) -> Int {
       var count = 0
-      if !given.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(given).isEmpty {
         count += 1
       }
 
-      if !middle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(middle).isEmpty {
         count += 1
       }
 
-      if !family.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(family).isEmpty {
         count += 1
       }
 
       return count
+    }
+
+    if survivor.isKeyAvailable(CNContactGivenNameKey)
+      && CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
+      && !merged.givenName.isEmpty
+    {
+      merged.givenName = ""
+    }
+
+    if survivor.isKeyAvailable(CNContactMiddleNameKey)
+      && CountryCodeResolver.trimInvisibleAndWhitespace(merged.middleName).isEmpty
+      && !merged.middleName.isEmpty
+    {
+      merged.middleName = ""
+    }
+
+    if survivor.isKeyAvailable(CNContactFamilyNameKey)
+      && CountryCodeResolver.trimInvisibleAndWhitespace(merged.familyName).isEmpty
+      && !merged.familyName.isEmpty
+    {
+      merged.familyName = ""
     }
 
     let canReadAllPersonNameKeys =
@@ -1910,9 +1953,9 @@ enum ContactMerger {
           && donor.isKeyAvailable(CNContactFamilyNameKey)
           && isDonorPersonNameCompatible(donor)
         {
-          let donorGiven = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
-          let donorMiddle = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
-          let donorFamily = donor.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorGiven = CountryCodeResolver.trimInvisibleAndWhitespace(donor.givenName)
+          let donorMiddle = CountryCodeResolver.trimInvisibleAndWhitespace(donor.middleName)
+          let donorFamily = CountryCodeResolver.trimInvisibleAndWhitespace(donor.familyName)
           let donorTokens = personNameTokens(
             given: donorGiven,
             middle: donorMiddle,
@@ -1962,7 +2005,7 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactGivenNameKey)
-      && merged.givenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
     {
       let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
       let existingTokens = personNameTokens(
@@ -1972,7 +2015,7 @@ enum ContactMerger {
       )
       for donor in absorbed
       where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
-        let rawCandidate = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCandidate = normalizeInvisiblePersonToken(donor.givenName)
         var words = rawCandidate.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
         let candidate = words.joined(separator: " ")
@@ -1986,7 +2029,7 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactFamilyNameKey)
-      && merged.familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && CountryCodeResolver.trimInvisibleAndWhitespace(merged.familyName).isEmpty
     {
       let existingTokens = personNameTokens(
         given: merged.givenName,
@@ -1995,7 +2038,7 @@ enum ContactMerger {
       )
       for donor in absorbed
       where donor.isKeyAvailable(CNContactFamilyNameKey) && isDonorPersonNameCompatible(donor) {
-        let candidate = donor.familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(donor.familyName)
         let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
         if !candidateTokens.isEmpty
           && Array(existingTokens.suffix(candidateTokens.count)) != candidateTokens
@@ -2008,7 +2051,7 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
-      && merged.middleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && CountryCodeResolver.trimInvisibleAndWhitespace(merged.middleName).isEmpty
     {
       let givenTokens = foldToken(merged.givenName).split(separator: " ").map(String.init)
       let familyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
@@ -2016,7 +2059,7 @@ enum ContactMerger {
       let interiorTokens = Set(givenTokens.dropFirst()).union(familyTokens.dropLast())
       for donor in absorbed
       where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
-        let candidate = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(donor.middleName)
         let candidateFolded = foldToken(candidate)
         let duplicatesBoundary = exactBoundaryTokens.contains(candidateFolded)
         let overlapsInterior = interiorTokens.contains { token in
@@ -2041,7 +2084,7 @@ enum ContactMerger {
           .map(String.init)
         for donor in absorbed
         where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
-          let donorGiven = donor.givenName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorGiven = normalizeInvisiblePersonToken(donor.givenName)
           var words = donorGiven.split(whereSeparator: { $0.isWhitespace }).map(String.init)
           words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
 
@@ -2085,7 +2128,7 @@ enum ContactMerger {
           .map(String.init)
         for donor in absorbed
         where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
-          let donorMiddle = donor.middleName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let donorMiddle = normalizeInvisiblePersonToken(donor.middleName)
           var words = donorMiddle.split(whereSeparator: { $0.isWhitespace }).map(String.init)
           words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
           let cleanedDonorMiddle = words.joined(separator: " ")
@@ -2150,8 +2193,8 @@ enum ContactMerger {
     // once person name fields are populated so iOS Contacts renders the person's full name.
     if survivor.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization {
       let hasPersonName =
-        !merged.givenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        || !merged.familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(merged.familyName).isEmpty
       let anyPersonCard = ([survivor] + absorbed).contains { card in
         return card.isKeyAvailable(CNContactTypeKey) && card.contactType == .person
       }
@@ -2205,59 +2248,36 @@ enum ContactMerger {
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
         if survivor.isKeyAvailable(CNContactNamePrefixKey) {
-          if nameSource.isKeyAvailable(CNContactNamePrefixKey) {
-            merged.namePrefix = nameSource.namePrefix
-          } else {
-            merged.namePrefix = ""
-          }
+          merged.namePrefix = sourcePrefix
         }
 
         if survivor.isKeyAvailable(CNContactGivenNameKey) {
-          if nameSource.isKeyAvailable(CNContactGivenNameKey) {
-            merged.givenName = nameSource.givenName
-          } else {
-            merged.givenName = ""
-          }
+          merged.givenName = sourceGiven
         }
 
         if survivor.isKeyAvailable(CNContactMiddleNameKey) {
-          if nameSource.isKeyAvailable(CNContactMiddleNameKey) {
-            merged.middleName = nameSource.middleName
-          } else {
-            merged.middleName = ""
-          }
+          merged.middleName = sourceMiddle
         }
 
         if survivor.isKeyAvailable(CNContactFamilyNameKey) {
-          if nameSource.isKeyAvailable(CNContactFamilyNameKey) {
-            merged.familyName = nameSource.familyName
-          } else {
-            merged.familyName = ""
-          }
+          merged.familyName = sourceFamily
         }
 
         if survivor.isKeyAvailable(CNContactNameSuffixKey) {
-          if nameSource.isKeyAvailable(CNContactNameSuffixKey) {
-            merged.nameSuffix = nameSource.nameSuffix
-          } else {
-            merged.nameSuffix = ""
-          }
+          merged.nameSuffix = sourceSuffix
         }
 
         if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey) {
-          if nameSource.isKeyAvailable(CNContactPreviousFamilyNameKey) {
-            merged.previousFamilyName = nameSource.previousFamilyName
-          } else {
-            merged.previousFamilyName = ""
+          merged.previousFamilyName = safeString(
+            nameSource,
+            key: CNContactPreviousFamilyNameKey
+          ) {
+            $0.previousFamilyName
           }
         }
 
         if survivor.isKeyAvailable(CNContactNicknameKey) {
-          if nameSource.isKeyAvailable(CNContactNicknameKey) {
-            merged.nickname = nameSource.nickname
-          } else {
-            merged.nickname = ""
-          }
+          merged.nickname = sourceNickname
         }
 
         let otherGroupCards = allGroupCards.filter { card in
@@ -2304,12 +2324,10 @@ enum ContactMerger {
         key: phoneticKey,
         extractor: phoneticGetter
       )
-      let trimmedMergedName = mergedComponentValue
-        .split(whereSeparator: { $0.isWhitespace })
-        .joined(separator: " ")
-      let primarySourceName = safeString(primarySource, key: nameKey, extractor: nameGetter)
-        .split(whereSeparator: { $0.isWhitespace })
-        .joined(separator: " ")
+      let trimmedMergedName = normalizeInvisiblePersonToken(mergedComponentValue)
+      let primarySourceName = normalizeInvisiblePersonToken(
+        safeString(primarySource, key: nameKey, extractor: nameGetter)
+      )
       let primarySourcePhonetic = safeString(
         primarySource,
         key: phoneticKey,
@@ -2560,7 +2578,7 @@ enum ContactMerger {
       }
 
       for entry in card.phoneNumbers {
-        let rawVal = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawVal = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.stringValue)
         guard isNonEmptyPhoneString(rawVal) else {
           continue
         }
@@ -2603,8 +2621,12 @@ enum ContactMerger {
             didUpgradeToPlus = false
           }
 
-          let existingLabelEmpty = (existing.label ?? "").isEmpty
-          let candidateLabelEmpty = (entry.label ?? "").isEmpty
+          let existingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+            existing.label ?? ""
+          ).isEmpty
+          let candidateLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+            entry.label ?? ""
+          ).isEmpty
           if existingLabelEmpty && !candidateLabelEmpty {
             mergedPhones[existingIdx] = existing.settingLabel(entry.label, value: chosenValue)
           } else if chosenValue.stringValue != existingStr {
@@ -2655,7 +2677,9 @@ enum ContactMerger {
         let key = trimmed.lowercased()
         if let existingIdx = emailIndexByKey[key] {
           let existing = mergedEmails[existingIdx]
-          if (existing.label ?? "").isEmpty && !(entry.label ?? "").isEmpty {
+          if CountryCodeResolver.trimInvisibleAndWhitespace(existing.label ?? "").isEmpty
+            && !CountryCodeResolver.trimInvisibleAndWhitespace(entry.label ?? "").isEmpty
+          {
             mergedEmails[existingIdx] = existing.settingLabel(entry.label)
           }
         } else {
@@ -2717,8 +2741,12 @@ enum ContactMerger {
               primary: existingLabeled.value,
               secondary: addr
             )
-            let existingLabelEmpty = (existingLabeled.label ?? "").isEmpty
-            let incomingLabelEmpty = (entry.label ?? "").isEmpty
+            let existingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+              existingLabeled.label ?? ""
+            ).isEmpty
+            let incomingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+              entry.label ?? ""
+            ).isEmpty
             if existingLabelEmpty && !incomingLabelEmpty {
               mergedAddresses[matchIdx] = existingLabeled.settingLabel(
                 entry.label,
@@ -2757,11 +2785,21 @@ enum ContactMerger {
             continue
           }
 
-          let cleaned = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-          let key = cleaned.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+          let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(rawURL)
+          let strippedSlashes = cleaned.lowercased().trimmingCharacters(
+            in: CharacterSet(charactersIn: "/")
+          )
+          let key = CountryCodeResolver.trimInvisibleAndWhitespace(strippedSlashes)
           if !seenURLs.contains(key) {
             seenURLs.insert(key)
-            urls.append(entry)
+            let normalizedEntry: CNLabeledValue<NSString>
+            if cleaned != rawURL {
+              normalizedEntry = entry.settingValue(cleaned as NSString)
+            } else {
+              normalizedEntry = entry
+            }
+
+            urls.append(normalizedEntry)
             if idx > 0 {
               extraFieldsCount += 1
               newlyAddedFieldCount += 1
@@ -2783,17 +2821,15 @@ enum ContactMerger {
             continue
           }
 
-          let service = entry.value.service
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let service = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.service)
             .lowercased()
-          let username = entry.value.username
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let username = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.username)
             .lowercased()
-          let urlString = entry.value.urlString
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let urlString = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.urlString)
             .lowercased()
-          let userIdentifier = entry.value.userIdentifier
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let userIdentifier = CountryCodeResolver.trimInvisibleAndWhitespace(
+            entry.value.userIdentifier
+          )
             .lowercased()
           let key = "\(service)|\(username)|\(urlString)|\(userIdentifier)"
           if !seenSocials.contains(key) {
@@ -2820,11 +2856,9 @@ enum ContactMerger {
             continue
           }
 
-          let service = entry.value.service
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let service = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.service)
             .lowercased()
-          let username = entry.value.username
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let username = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.username)
             .lowercased()
           let key = "\(service)|\(username)"
           if !seenIMs.contains(key) {
@@ -2851,8 +2885,7 @@ enum ContactMerger {
             continue
           }
 
-          let trimmedName = entry.value.name
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let trimmedName = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.name)
             .lowercased()
           let foldedName = foldToken(entry.value.name)
           let nameKey: String
@@ -2862,8 +2895,7 @@ enum ContactMerger {
             nameKey = foldedName
           }
 
-          let labelKey = (entry.label ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let labelKey = CountryCodeResolver.trimInvisibleAndWhitespace(entry.label ?? "")
             .lowercased()
           let key = "\(labelKey)|\(nameKey)"
           if !seenRelations.contains(key) {
@@ -3090,7 +3122,7 @@ enum ContactMerger {
     var phones: [String] = []
     if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
       for entry in contact.phoneNumbers {
-        let trimmedPhone = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPhone = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.stringValue)
         guard isNonEmptyPhoneString(trimmedPhone) else {
           continue
         }
@@ -3220,7 +3252,7 @@ enum ContactMerger {
       address.isoCountryCode,
     ]
     for field in fields {
-      if !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(field).isEmpty {
         return false
       }
     }
@@ -3311,12 +3343,12 @@ enum ContactMerger {
   }
 
   private static func mergedPostalSubfield(primary: String, secondary: String) -> String {
-    let trimmedPrimary = primary.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedPrimary = CountryCodeResolver.trimInvisibleAndWhitespace(primary)
     if !trimmedPrimary.isEmpty {
       return trimmedPrimary
     }
 
-    let trimmedSecondary = secondary.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedSecondary = CountryCodeResolver.trimInvisibleAndWhitespace(secondary)
     if !trimmedSecondary.isEmpty {
       return trimmedSecondary
     }
@@ -3501,17 +3533,17 @@ enum ContactMerger {
   }
 
   private static func formatPostalAddressOneLine(_ address: CNPostalAddress) -> String {
-    let trimmedCountry = address.country.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedCountry = CountryCodeResolver.trimInvisibleAndWhitespace(address.country)
     let countryDisplay: String
     if trimmedCountry.isEmpty {
-      countryDisplay = address.isoCountryCode.trimmingCharacters(in: .whitespacesAndNewlines)
+      countryDisplay = CountryCodeResolver.trimInvisibleAndWhitespace(address.isoCountryCode)
     } else {
       countryDisplay = trimmedCountry
     }
 
     var streetLines: [String] = []
     for rawLine in address.street.components(separatedBy: .newlines) {
-      let trimmedLine = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmedLine = CountryCodeResolver.trimInvisibleAndWhitespace(rawLine)
       if !trimmedLine.isEmpty {
         streetLines.append(trimmedLine)
       }
@@ -3530,7 +3562,7 @@ enum ContactMerger {
     ]
     var parts: [String] = []
     for rawPart in rawParts {
-      let trimmedPart = rawPart.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmedPart = CountryCodeResolver.trimInvisibleAndWhitespace(rawPart)
       if !trimmedPart.isEmpty {
         parts.append(trimmedPart)
       }
@@ -3636,7 +3668,8 @@ private func safeString(
 }
 
 private func foldToken(_ raw: String) -> String {
-  let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(raw)
+  let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(stripped)
   guard !trimmed.isEmpty else {
     return ""
   }

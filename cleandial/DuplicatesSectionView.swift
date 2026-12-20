@@ -210,7 +210,7 @@ struct DuplicateGroupDetailSheet: View {
         continue
       }
 
-      let trimmed = candidateName.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(candidateName)
       if !trimmed.isEmpty && !seenNames.contains(trimmed) {
         seenNames.insert(trimmed)
         unique.append(summary)

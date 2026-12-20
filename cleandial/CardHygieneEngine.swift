@@ -98,7 +98,7 @@ enum CardPolishEngine {
     "NJ", "OJ", "PJ", "QJ", "RJ", "SJ", "TJ", "UJ", "VJ", "WJ", "XJ", "YJ", "ZJ",
     "JD", "JR", "SR", "II", "III", "IV", "VI", "VII", "VIII", "MD", "DO", "PHD",
     "DDS", "DMD", "DVM", "RN", "CPA", "ESQ", "LLM", "LLB", "LLD", "MBA",
-    "LLC", "PLLC", "LLP", "PLC", "PC", "LP", "USA",
+    "IBM", "LLC", "PLLC", "LLP", "PLC", "PC", "LP", "USA",
     "CEO", "CTO", "CFO", "COO", "VP", "IT", "HR", "PR", "UK", "US", "EU",
   ]
 
@@ -439,7 +439,7 @@ enum CardPolishEngine {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
   ) -> CanonicalCardPhone {
-    let raw = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let raw = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.stringValue)
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
     guard !sanitized.isEmpty else {
       return CanonicalCardPhone(
@@ -523,8 +523,8 @@ enum CardPolishEngine {
   }
 
   private static func chooseRicherPhoneLabel(existing: String?, incoming: String?) -> String? {
-    let cleanExisting = (existing ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanIncoming = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanExisting = CountryCodeResolver.trimInvisibleAndWhitespace(existing ?? "")
+    let cleanIncoming = CountryCodeResolver.trimInvisibleAndWhitespace(incoming ?? "")
     if cleanExisting.isEmpty && !cleanIncoming.isEmpty {
       return incoming
     }
@@ -548,7 +548,7 @@ enum CardPolishEngine {
   }
 
   private static func isGenericFallbackPhoneLabel(_ label: String) -> Bool {
-    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(label)
     if trimmed.isEmpty || trimmed == CNLabelOther {
       return true
     }
@@ -559,7 +559,7 @@ enum CardPolishEngine {
   }
 
   private static func isRawSyncPhoneLabel(_ label: String) -> Bool {
-    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(label)
     // Native Apple phone label constants whose runtime values are plain display strings ("iPhone"
     // and "Apple Watch", rather than "_$!<...>!$_") must be recognized as rich canonical labels.
     if trimmed == CNLabelPhoneNumberiPhone || trimmed == CNLabelPhoneNumberAppleWatch {
@@ -598,7 +598,7 @@ enum CardPolishEngine {
     isOrganizationCard: Bool
   ) -> String? {
     let raw = currentRawLabel ?? ""
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
     if trimmed == CNLabelPhoneNumberiPhone {
       if raw != CNLabelPhoneNumberiPhone {
         return CNLabelPhoneNumberiPhone
@@ -712,7 +712,7 @@ enum CardPolishEngine {
   }
 
   private static func displayPhoneLabel(_ rawLabel: String?) -> String {
-    guard let rawLabel, !rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    guard let rawLabel, !CountryCodeResolver.trimInvisibleAndWhitespace(rawLabel).isEmpty else {
       return "unlabeled"
     }
 
@@ -772,8 +772,12 @@ enum CardPolishEngine {
           preferredVal = existingVal
         }
 
-        let existingLabelEmpty = (existing.label ?? "").isEmpty
-        let incomingLabelEmpty = (entry.label ?? "").isEmpty
+        let existingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+          existing.label ?? ""
+        ).isEmpty
+        let incomingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+          entry.label ?? ""
+        ).isEmpty
         if existingLabelEmpty && !incomingLabelEmpty {
           result[existingIdx] = existing.settingLabel(entry.label, value: preferredVal as NSString)
         } else if preferredVal != existingVal {
@@ -913,31 +917,43 @@ enum CardPolishEngine {
       }
     }
 
-    let wholeNameAllCaps = isEntirePersonNameAllUppercase(
-      given: newGiven,
-      middle: newMiddle,
-      family: newFamily
-    )
+    let shouldPreserveOrgIdentityCasing =
+      isOrgCard || (matchesOrgName && newMiddle.isEmpty && newFamily.isEmpty)
 
-    // Normalize ALL-CAPS or all-lowercase person name components conservatively.
-    let casedGiven = normalizePersonNameCasing(
-      newGiven,
-      allowLowercaseParticles: false,
-      allowStandaloneParticle: false,
-      wholeNameIsAllUppercase: wholeNameAllCaps
-    )
-    let casedMiddle = normalizePersonNameCasing(
-      newMiddle,
-      allowLowercaseParticles: true,
-      allowStandaloneParticle: !newFamily.isEmpty,
-      wholeNameIsAllUppercase: wholeNameAllCaps
-    )
-    let casedFamily = normalizePersonNameCasing(
-      newFamily,
-      allowLowercaseParticles: true,
-      allowStandaloneParticle: false,
-      wholeNameIsAllUppercase: wholeNameAllCaps
-    )
+    let casedGiven: String
+    let casedMiddle: String
+    let casedFamily: String
+    if shouldPreserveOrgIdentityCasing {
+      casedGiven = newGiven
+      casedMiddle = newMiddle
+      casedFamily = newFamily
+    } else {
+      let wholeNameAllCaps = isEntirePersonNameAllUppercase(
+        given: newGiven,
+        middle: newMiddle,
+        family: newFamily
+      )
+
+      // Normalize ALL-CAPS or all-lowercase person name components conservatively.
+      casedGiven = normalizePersonNameCasing(
+        newGiven,
+        allowLowercaseParticles: false,
+        allowStandaloneParticle: false,
+        wholeNameIsAllUppercase: wholeNameAllCaps
+      )
+      casedMiddle = normalizePersonNameCasing(
+        newMiddle,
+        allowLowercaseParticles: true,
+        allowStandaloneParticle: !newFamily.isEmpty,
+        wholeNameIsAllUppercase: wholeNameAllCaps
+      )
+      casedFamily = normalizePersonNameCasing(
+        newFamily,
+        allowLowercaseParticles: true,
+        allowStandaloneParticle: false,
+        wholeNameIsAllUppercase: wholeNameAllCaps
+      )
+    }
 
     let didChangePersonName =
       casedGiven != origGiven || casedMiddle != origMiddle || casedFamily != origFamily
@@ -1082,7 +1098,11 @@ enum CardPolishEngine {
     }
 
     // Three-word single-field names (e.g. "John Paul Smith", "Maria de Cruz", or "Camille St. Clair")
-    let middleStripped = words[1].trimmingCharacters(in: .punctuationCharacters).lowercased()
+    let middleStripped = CountryCodeResolver.trimInvisibleAndWhitespace(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(words[1])
+    )
+      .trimmingCharacters(in: .punctuationCharacters)
+      .lowercased()
     if lowercaseNobiliaryParticles.contains(middleStripped)
       || compoundSurnamePrefixes.contains(middleStripped)
     {
@@ -1128,7 +1148,10 @@ enum CardPolishEngine {
   /// "M.D.", "Ph.D.", "D.D.S.", or "L.L.C.") without collapsing hyphens or other internal
   /// punctuation so hyphenated surnames and compound tokens remain distinct.
   private static func normalizedAbbreviationToken(_ token: String) -> String {
-    let trimmed = token.trimmingCharacters(in: .punctuationCharacters)
+    let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(token)
+    )
+    let trimmed = cleaned.trimmingCharacters(in: .punctuationCharacters)
     guard trimmed.contains(".") else {
       return trimmed.lowercased()
     }
@@ -1145,7 +1168,10 @@ enum CardPolishEngine {
   }
 
   private static func isPreservedUppercaseToken(_ token: String) -> Bool {
-    let trimmedUpper = token.trimmingCharacters(in: .punctuationCharacters).uppercased()
+    let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(token)
+    )
+    let trimmedUpper = cleaned.trimmingCharacters(in: .punctuationCharacters).uppercased()
     if preservedUppercaseShortTokens.contains(trimmedUpper) {
       return true
     }
@@ -1318,7 +1344,11 @@ enum CardPolishEngine {
       return word
     }
 
-    let strippedUpper = word.trimmingCharacters(in: .punctuationCharacters).uppercased()
+    let strippedUpper = CountryCodeResolver.trimInvisibleAndWhitespace(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(word)
+    )
+      .trimmingCharacters(in: .punctuationCharacters)
+      .uppercased()
     let strippedLower = strippedUpper.lowercased()
     if allUpper {
       if isPreservedUppercaseToken(word) {
@@ -1371,7 +1401,11 @@ enum CardPolishEngine {
       } else if char == "'" || char == "’" {
         result.append(char)
         forceCapitalizeAtIndex = nil
-        let remaining = String(characters[(idx + 1)...])
+        let remaining = CountryCodeResolver.trimInvisibleAndWhitespace(
+          CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(
+            String(characters[(idx + 1)...])
+          )
+        )
           .trimmingCharacters(in: .punctuationCharacters)
           .lowercased()
         if remaining == "s" {
@@ -1431,13 +1465,17 @@ enum CardPolishEngine {
   }
 
   private static func collapseWhitespace(_ raw: String) -> String {
-    let parts = raw.split(whereSeparator: { $0.isWhitespace })
+    let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(raw)
+    let parts = stripped
+      .split(whereSeparator: { $0.isWhitespace })
+      .map { CountryCodeResolver.trimInvisibleAndWhitespace(String($0)) }
+      .filter { !$0.isEmpty }
     return parts.joined(separator: " ")
   }
 
   private static func formatRawPersonPreview(given: String, middle: String, family: String) -> String {
     let parts = [given, middle, family]
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .map { CountryCodeResolver.trimInvisibleAndWhitespace($0) }
       .filter { !$0.isEmpty }
     return parts.joined(separator: " ")
   }
@@ -1769,7 +1807,12 @@ enum IncompleteCardsEngine {
   private static func hasAnyURLSocialOrIM(_ contact: CNContact) -> Bool {
     if contact.isKeyAvailable(CNContactUrlAddressesKey) {
       for entry in contact.urlAddresses {
-        if !CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value)).isEmpty {
+        let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
+        let strippedSlashes = cleaned.lowercased().trimmingCharacters(
+          in: CharacterSet(charactersIn: "/")
+        )
+        if !cleaned.isEmpty && !CountryCodeResolver.trimInvisibleAndWhitespace(strippedSlashes).isEmpty
+        {
           return true
         }
       }

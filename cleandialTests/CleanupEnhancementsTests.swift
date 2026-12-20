@@ -7829,4 +7829,227 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.isSearchActive)
     #expect(viewModel.filteredReadyDuplicateGroups.count == 1)
   }
+
+  @Test
+  func invisibleOnlyFieldsAndInvisibleSuffixedTokensNormalizeAcrossContactMergerAndCardPolish()
+    throws
+  {
+    // 1a. ContactMerger: invisible-only survivor scalar fields, person name fields, postal
+    // subfields, and URLs never block backfilling real donor values.
+    let survivorMutable = CNMutableContact()
+    survivorMutable.givenName = "Elena"
+    survivorMutable.middleName = "\u{200B}"
+    survivorMutable.familyName = "\u{200E}"
+    survivorMutable.namePrefix = "\u{200E}"
+    survivorMutable.nickname = "\u{200F}"
+    survivorMutable.organizationName = "\u{200E}"
+    survivorMutable.departmentName = "\u{200B}"
+    survivorMutable.jobTitle = "\u{200E}"
+    survivorMutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+    survivorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0171")
+      )
+    ]
+    let survivorAddr = CNMutablePostalAddress()
+    survivorAddr.street = "500 Market St"
+    survivorAddr.city = "San Francisco"
+    survivorAddr.state = "\u{200E}"
+    survivorAddr.postalCode = "\u{200B}"
+    survivorAddr.country = "\u{200E}"
+    survivorAddr.isoCountryCode = "US"
+    survivorMutable.postalAddresses = [
+      CNLabeledValue(label: "\u{200E}", value: survivorAddr.copy() as! CNPostalAddress)
+    ]
+    survivorMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelURLAddressHomePage, value: "\u{200E}" as NSString)
+    ]
+    let survivorCard = survivorMutable.copy() as! CNContact
+
+    let donorMutable = CNMutableContact()
+    donorMutable.givenName = "Elena"
+    donorMutable.middleName = "Marie"
+    donorMutable.familyName = "Vance"
+    donorMutable.namePrefix = "Dr."
+    donorMutable.nickname = "Lena"
+    donorMutable.organizationName = "Apex Bio"
+    donorMutable.departmentName = "Research"
+    donorMutable.jobTitle = "Principal Scientist"
+    donorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0171")
+      )
+    ]
+    let donorAddr = CNMutablePostalAddress()
+    donorAddr.street = "500 Market St"
+    donorAddr.city = "San Francisco"
+    donorAddr.state = "CA"
+    donorAddr.postalCode = "94105"
+    donorAddr.country = ""
+    donorAddr.isoCountryCode = "US"
+    donorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: donorAddr.copy() as! CNPostalAddress)
+    ]
+    donorMutable.urlAddresses = [
+      CNLabeledValue(
+        label: CNLabelURLAddressHomePage,
+        value: "\u{200E}https://apexbio.example.com\u{200F}" as NSString
+      )
+    ]
+    let donorCard = donorMutable.copy() as! CNContact
+
+    let backfillGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [survivorCard, donorCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let merged = backfillGroup.mergeOperation.survivorMutableContact
+    #expect(merged.givenName == "Elena")
+    #expect(merged.middleName == "Marie")
+    #expect(merged.familyName == "Vance")
+    #expect(merged.namePrefix == "Dr.")
+    #expect(merged.nickname == "Lena")
+    #expect(merged.organizationName == "Apex Bio")
+    #expect(merged.departmentName == "Research")
+    #expect(merged.jobTitle == "Principal Scientist")
+    #expect(merged.postalAddresses.count == 1)
+    #expect(merged.postalAddresses[0].label == CNLabelWork)
+    #expect(merged.postalAddresses[0].value.state == "CA")
+    #expect(merged.postalAddresses[0].value.postalCode == "94105")
+    #expect(merged.postalAddresses[0].value.country.isEmpty)
+    #expect(backfillGroup.mergedPreview.addresses.count == 1)
+    #expect(backfillGroup.mergedPreview.addresses[0].value.hasSuffix("US"))
+    #expect(merged.urlAddresses.map { String($0.value) } == ["https://apexbio.example.com"])
+
+    // 1b. Invisible-only donor postal addresses, URLs, and scalars never inflate richnessScore,
+    // newlyAddedFieldCount, extraFieldsCount, or MergedContactPreview.
+    let cleanPrimaryMutable = CNMutableContact()
+    cleanPrimaryMutable.givenName = "Marcus"
+    cleanPrimaryMutable.familyName = "Cole"
+    cleanPrimaryMutable.jobTitle = "Architect"
+    cleanPrimaryMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0172")
+      )
+    ]
+    cleanPrimaryMutable.urlAddresses = [
+      CNLabeledValue(
+        label: CNLabelURLAddressHomePage,
+        value: "https://marcuscole.example.com" as NSString
+      )
+    ]
+    let cleanPrimary = cleanPrimaryMutable.copy() as! CNContact
+
+    let invisiblePaddedDonorMutable = CNMutableContact()
+    invisiblePaddedDonorMutable.givenName = "Marcus"
+    invisiblePaddedDonorMutable.familyName = "Cole"
+    invisiblePaddedDonorMutable.organizationName = "\u{200E}"
+    invisiblePaddedDonorMutable.departmentName = "\u{200F}"
+    invisiblePaddedDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0172")
+      )
+    ]
+    let blankInvisibleAddr = CNMutablePostalAddress()
+    blankInvisibleAddr.street = "\u{200E}"
+    blankInvisibleAddr.city = "\u{200B}"
+    blankInvisibleAddr.country = "\u{200F}"
+    invisiblePaddedDonorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: blankInvisibleAddr.copy() as! CNPostalAddress)
+    ]
+    invisiblePaddedDonorMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "\u{200E}" as NSString),
+      CNLabeledValue(
+        label: CNLabelURLAddressHomePage,
+        value: "\u{200E}https://marcuscole.example.com/" as NSString
+      ),
+    ]
+    let invisiblePaddedDonor = invisiblePaddedDonorMutable.copy() as! CNContact
+
+    let noInflationGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [invisiblePaddedDonor, cleanPrimary],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(noInflationGroup.mergeOperation.survivorIdentifier == cleanPrimary.identifier)
+    #expect(noInflationGroup.mergedPreview.addresses.isEmpty)
+    #expect(noInflationGroup.mergedPreview.extraFieldsCount == 0)
+    #expect(noInflationGroup.mergedPreview.conciseSummary == "Removes redundant duplicate card")
+
+    // 2. CardPolishEngine:
+    // - invisible-only familyName = "\u{200E}" clears to "" and allows single-field splitting;
+    // - "Acme LLC\u{200E}" and "\u{200E}Dr. John" strip invisible marks and match
+    //   organizationIndicators / leadingHonorificPrefixes without splitting;
+    // - "IBM\u{200E}" strips "\u{200E}" and preserves uppercase "IBM" (never "Ibm\u{200E}");
+    // - internal U+200C ZWNJ joiners inside names are preserved.
+    let splitBlockedByInvisibleFamily = makeTestCNContact(
+      givenName: "John Smith",
+      familyName: "\u{200E}",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0181")]
+    )
+    let acmeInvisibleSuffix = makeTestCNContact(
+      givenName: "Acme LLC\u{200E}",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0182")]
+    )
+    let honorificInvisiblePrefix = makeTestCNContact(
+      givenName: "\u{200E}Dr. John",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0183")]
+    )
+    let ibmInvisibleSuffix = makeTestCNContact(
+      givenName: "IBM\u{200E}",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0184")]
+    )
+    let zwnjPreservedName = makeTestCNContact(
+      givenName: "فاطمه\u{200C}زهرا\u{200E}",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0185")]
+    )
+
+    let polishItems = CardPolishEngine.detectItems(
+      from: [
+        splitBlockedByInvisibleFamily,
+        acmeInvisibleSuffix,
+        honorificInvisiblePrefix,
+        ibmInvisibleSuffix,
+        zwnjPreservedName,
+      ],
+      defaultRegionCode: "US"
+    )
+    #expect(polishItems.count == 5)
+
+    let splitPolished = try #require(
+      polishItems.first { $0.id == splitBlockedByInvisibleFamily.identifier }
+    )
+    #expect(splitPolished.updatedMutableContact.givenName == "John")
+    #expect(splitPolished.updatedMutableContact.familyName == "Smith")
+    #expect(splitPolished.changes.map(\.id) == ["split-name"])
+
+    let acmePolished = try #require(
+      polishItems.first { $0.id == acmeInvisibleSuffix.identifier }
+    )
+    #expect(acmePolished.updatedMutableContact.givenName == "Acme LLC")
+    #expect(acmePolished.updatedMutableContact.familyName.isEmpty)
+
+    let drJohnPolished = try #require(
+      polishItems.first { $0.id == honorificInvisiblePrefix.identifier }
+    )
+    #expect(drJohnPolished.updatedMutableContact.givenName == "Dr. John")
+    #expect(drJohnPolished.updatedMutableContact.familyName.isEmpty)
+
+    let ibmPolished = try #require(
+      polishItems.first { $0.id == ibmInvisibleSuffix.identifier }
+    )
+    #expect(ibmPolished.updatedMutableContact.givenName == "IBM")
+    #expect(ibmPolished.updatedMutableContact.familyName.isEmpty)
+
+    let zwnjPolished = try #require(
+      polishItems.first { $0.id == zwnjPreservedName.identifier }
+    )
+    #expect(zwnjPolished.updatedMutableContact.givenName == "فاطمه\u{200C}زهرا")
+  }
 }

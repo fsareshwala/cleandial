@@ -215,15 +215,18 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
   (`settingLabel`/`settingValue`; scores survivorship and builds titles, source summaries/URL
-  badges, and merged social/IM/relation/URL/postal/date unions from non-blank entries only, treats
+  badges, and merged social/IM/relation/URL/postal/date unions from non-blank, non-invisible-only
+  entries only, treats
   component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,
   badges, and donor backfill, gates
-  person-name attribute backfilling to compatible non-conflicting donors, preserves notes,
+  person-name attribute backfilling to compatible non-conflicting donors [clearing invisible-only
+  survivor name/scalar slots so they never block donor backfill], preserves notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
   numbers, yearless-birthday/postal enrichment [recognizing official ISO 3166-1 / CLDR postal
   territories outside `PhoneNumberKit`, normalizing `"UK"` → `"GB"`, falling back to `country` on
-  unrecognized placeholder codes like `"ZZ"`, and treating whitespace-only postal subfields as empty
-  during subfield backfill and `isoCountryCode` preview fallback], `.organization` → `.person`
+  unrecognized placeholder codes like `"ZZ"`, and treating whitespace- or invisible-format-only
+  postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],
+  `.organization` → `.person`
   normalization, distinct field unions, and `AGENTS.md §3` lazy full-res photos), atomically
   deletes absorbed cards in one `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while
@@ -247,11 +250,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     upgrades blank/`other`/`"OTHER"` labels on unambiguous `.mobile` / `.pager` ranges
     (including typed `+` parses, or `.fixedLine`/`.tollFree` → `main` on `.organization` cards;
     never NANP `.fixedLineOrMobile`).
-  - **Name/org hygiene:** Trims whitespace (clearing whitespace-only name/company fields cleanly);
+  - **Name/org hygiene:** Trims whitespace and strips non-joiner invisible directional/zero-width
+    format scalars while preserving internal `U+200C`/`U+200D` joiners (clearing whitespace- or
+    invisible-only name/company fields cleanly);
     title-cases `ALL CAPS` (normalizing 2-letter
     words/particles across whole-name or per-field all-caps strings while keeping standalone
     initials + dotted/undotted `preservedUppercaseShortTokens` `*J`/suffix/credential/org/title
-    acronyms) and
+    acronyms including `"IBM"` and org-matching titles) and
     `all lowercase` (keeping `lowercaseNobiliaryParticles` including middle particles, title-cased
     `compoundSurnamePrefixes` such as `Mac` and `St.`/`St`, `Mc` surnames >= 4 letters,
     hyphenated/apostrophe tokens, possessive `'s`, and dotted credentials like `Ph.D.`/`M.D.`);

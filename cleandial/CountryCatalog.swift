@@ -100,7 +100,7 @@ enum CountryCatalog {
   static func normalizedDefaultRegionCode(
     from rawRegion: String = PhoneNumberUtility.defaultRegionCode()
   ) -> String {
-    let candidate = rawRegion.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(rawRegion).uppercased()
     if optionsByRegion[candidate] != nil {
       return candidate
     }

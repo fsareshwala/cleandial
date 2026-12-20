@@ -91,7 +91,7 @@ enum InvalidNumberAnalyzer {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> InvalidNumberItem {
-    let raw = contact.phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+    let raw = CountryCodeResolver.trimInvisibleAndWhitespace(contact.phoneNumber)
 
     // 1. Misplaced email address in a phone number field.
     if let detectedEmail = detectEmailAddress(in: raw) {
@@ -539,7 +539,7 @@ enum InvalidNumberAnalyzer {
       return nil
     }
 
-    let cleaned = trailingResult.stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(trailingResult.stripped)
     if cleaned.isEmpty {
       return nil
     }
@@ -550,7 +550,7 @@ enum InvalidNumberAnalyzer {
   private static func stripLeadingUnparenthesizedLabels(
     from text: String
   ) -> (stripped: String, count: Int) {
-    var working = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    var working = CountryCodeResolver.trimInvisibleAndWhitespace(text)
     var removedCount = 0
 
     while removedCount < 3 && !working.isEmpty {
@@ -661,7 +661,7 @@ enum InvalidNumberAnalyzer {
   private static func stripTrailingUnparenthesizedLabels(
     from text: String
   ) -> (stripped: String, count: Int) {
-    var working = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    var working = CountryCodeResolver.trimInvisibleAndWhitespace(text)
     var removedCount = 0
 
     while removedCount < 3 && !working.isEmpty {
@@ -1230,10 +1230,12 @@ enum InvalidNumberAnalyzer {
       afterTildeIndex = scalars.index(after: afterTildeIndex)
     }
 
-    let beforeTilde = String(scalars[..<firstTildeIndex])
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    let afterTilde = String(scalars[afterTildeIndex...])
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let beforeTilde = CountryCodeResolver.trimInvisibleAndWhitespace(
+      String(scalars[..<firstTildeIndex])
+    )
+    let afterTilde = CountryCodeResolver.trimInvisibleAndWhitespace(
+      String(scalars[afterTildeIndex...])
+    )
 
     let beforeBody = CountryCodeResolver.splitPhoneBodyAndExtension(from: beforeTilde).body
     let afterBody = CountryCodeResolver.splitPhoneBodyAndExtension(from: afterTilde).body
