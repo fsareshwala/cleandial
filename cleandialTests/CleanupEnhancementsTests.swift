@@ -8052,4 +8052,203 @@ struct CleanupEnhancementsTests {
     )
     #expect(zwnjPolished.updatedMutableContact.givenName == "فاطمه\u{200C}زهرا")
   }
+
+  @Test
+  func contactMergerEnrichesNonGregorianLeapMonthDefaultsAndDeduplicatesVCardGregorianDates()
+    throws
+  {
+    // 1. nonGregorianBirthday year/era enrichment treats nil and false isLeapMonth equivalently
+    // (e.g. in-memory DateComponents vs CNContactVCardSerialization / NSDateComponents), while
+    // keeping genuine leap months (isLeapMonth == true) distinct from non-leap months.
+    let survivorNilLeapMutable = CNMutableContact()
+    survivorNilLeapMutable.givenName = "Wei"
+    survivorNilLeapMutable.familyName = "Zhang"
+    survivorNilLeapMutable.jobTitle = "Director"
+    survivorNilLeapMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0191")
+      )
+    ]
+    let yearlessChineseNilLeap = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      month: 8,
+      day: 15
+    )
+    #expect(yearlessChineseNilLeap.isLeapMonth == nil)
+    survivorNilLeapMutable.nonGregorianBirthday = yearlessChineseNilLeap
+    let survivorNilLeap = survivorNilLeapMutable.copy() as! CNContact
+
+    let donorFalseLeapMutable = CNMutableContact()
+    donorFalseLeapMutable.givenName = "Wei"
+    donorFalseLeapMutable.familyName = "Zhang"
+    donorFalseLeapMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0191")
+      )
+    ]
+    var fullChineseFalseLeap = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      era: 78,
+      year: 7,
+      month: 8,
+      day: 15
+    )
+    fullChineseFalseLeap.isLeapMonth = false
+    donorFalseLeapMutable.nonGregorianBirthday = fullChineseFalseLeap
+    let donorFalseLeap = donorFalseLeapMutable.copy() as! CNContact
+
+    let enrichedGroup1 = try #require(
+      DuplicateDetector.detectGroups(
+        from: [survivorNilLeap, donorFalseLeap],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let enrichedAlt1 = try #require(
+      enrichedGroup1.mergeOperation.survivorMutableContact.nonGregorianBirthday
+    )
+    #expect(enrichedAlt1.era == 78)
+    #expect(enrichedAlt1.year == 7)
+    #expect(enrichedAlt1.month == 8)
+    #expect(enrichedAlt1.day == 15)
+
+    // Reverse direction: survivor has isLeapMonth == false (yearless via vCard round-trip) and
+    // donor has isLeapMonth == nil with year & era.
+    let vcardData = try CNContactVCardSerialization.data(with: [survivorNilLeap])
+    let vcardRoundTrippedSurvivor = try #require(
+      try CNContactVCardSerialization.contacts(with: vcardData).first
+    )
+    #expect(vcardRoundTrippedSurvivor.nonGregorianBirthday?.isLeapMonth == false)
+
+    let donorNilLeapMutable = CNMutableContact()
+    donorNilLeapMutable.givenName = "Wei"
+    donorNilLeapMutable.familyName = "Zhang"
+    donorNilLeapMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0191")
+      )
+    ]
+    donorNilLeapMutable.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      era: 78,
+      year: 7,
+      month: 8,
+      day: 15
+    )
+    let donorNilLeap = donorNilLeapMutable.copy() as! CNContact
+
+    let enrichedGroup2 = try #require(
+      DuplicateDetector.detectGroups(
+        from: [vcardRoundTrippedSurvivor, donorNilLeap],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let enrichedAlt2 = try #require(
+      enrichedGroup2.mergeOperation.survivorMutableContact.nonGregorianBirthday
+    )
+    #expect(enrichedAlt2.era == 78)
+    #expect(enrichedAlt2.year == 7)
+
+    // Genuine leap month (isLeapMonth == true) must NOT enrich a non-leap month (nil or false).
+    let donorTrueLeapMutable = CNMutableContact()
+    donorTrueLeapMutable.givenName = "Wei"
+    donorTrueLeapMutable.familyName = "Zhang"
+    donorTrueLeapMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0191")
+      )
+    ]
+    var fullChineseTrueLeap = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      era: 78,
+      year: 12,
+      month: 8,
+      day: 15
+    )
+    fullChineseTrueLeap.isLeapMonth = true
+    donorTrueLeapMutable.nonGregorianBirthday = fullChineseTrueLeap
+    let donorTrueLeap = donorTrueLeapMutable.copy() as! CNContact
+
+    let leapMismatchGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [survivorNilLeap, donorTrueLeap],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(leapMismatchGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday?.year == nil)
+
+    // 2. CNContact.dates deduplicates nil calendar (Contacts / in-memory NSDateComponents) against
+    // explicit Gregorian calendar (CNContactVCardSerialization round-tripped duplicate) without
+    // inflating merged.dates, extraFieldsCount, or newlyAddedFieldCount.
+    let datesOriginalMutable = CNMutableContact()
+    datesOriginalMutable.givenName = "Hannah"
+    datesOriginalMutable.familyName = "Abbott"
+    datesOriginalMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0192")
+      )
+    ]
+    let anniversary = NSDateComponents()
+    anniversary.year = 2019
+    anniversary.month = 6
+    anniversary.day = 21
+    let yearlessMilestone = NSDateComponents()
+    yearlessMilestone.month = 10
+    yearlessMilestone.day = 4
+    datesOriginalMutable.dates = [
+      CNLabeledValue(label: CNLabelDateAnniversary, value: anniversary),
+      CNLabeledValue(label: nil, value: yearlessMilestone),
+    ]
+    let datesOriginal = datesOriginalMutable.copy() as! CNContact
+    #expect(datesOriginal.dates[0].value.calendar == nil)
+
+    let datesVCard = try CNContactVCardSerialization.data(with: [datesOriginal])
+    let datesRoundTripped = try #require(
+      try CNContactVCardSerialization.contacts(with: datesVCard).first
+    )
+    #expect(datesRoundTripped.dates[0].value.calendar?.identifier == .gregorian)
+
+    let vcardDupGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [datesOriginal, datesRoundTripped],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(vcardDupGroup.mergeOperation.survivorMutableContact.dates.count == 2)
+    #expect(vcardDupGroup.mergedPreview.extraFieldsCount == 0)
+    #expect(vcardDupGroup.mergedPreview.conciseSummary == "Removes redundant duplicate card")
+
+    // Distinct non-Gregorian calendar dates with the same numeric Y/M/D still stay separate.
+    let hebrewDateDonorMutable = CNMutableContact()
+    hebrewDateDonorMutable.givenName = "Hannah"
+    hebrewDateDonorMutable.familyName = "Abbott"
+    hebrewDateDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0192")
+      )
+    ]
+    let hebrewDate = NSDateComponents()
+    hebrewDate.calendar = Calendar(identifier: .hebrew)
+    hebrewDate.year = 2019
+    hebrewDate.month = 6
+    hebrewDate.day = 21
+    hebrewDateDonorMutable.dates = [
+      CNLabeledValue(label: CNLabelDateAnniversary, value: hebrewDate)
+    ]
+    let hebrewDateDonor = hebrewDateDonorMutable.copy() as! CNContact
+
+    let distinctCalendarGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [datesOriginal, hebrewDateDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(distinctCalendarGroup.mergeOperation.survivorMutableContact.dates.count == 3)
+    #expect(distinctCalendarGroup.mergedPreview.extraFieldsCount == 1)
+  }
 }

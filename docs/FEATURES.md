@@ -222,7 +222,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   person-name attribute backfilling to compatible non-conflicting donors [clearing invisible-only
   survivor name/scalar slots so they never block donor backfill], preserves notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
-  numbers, yearless-birthday/postal enrichment [recognizing official ISO 3166-1 / CLDR postal
+  numbers, yearless-birthday/postal enrichment [matching `nil` and `false` `isLeapMonth` on
+  `nonGregorianBirthday` year/era enrichment, normalizing `nil` `CNContact.dates` calendars to
+  `.gregorian` across vCard round-trips, recognizing official ISO 3166-1 / CLDR postal
   territories outside `PhoneNumberKit`, normalizing `"UK"` → `"GB"`, falling back to `country` on
   unrecognized placeholder codes like `"ZZ"`, and treating whitespace- or invisible-format-only
   postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],

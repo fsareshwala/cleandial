@@ -1352,6 +1352,19 @@ enum ContactMerger {
     }
   }
 
+  private static func canonicalDateCalendarIdentifier(for calendar: Calendar?) -> String {
+    guard let identifier = calendar?.identifier else {
+      return String(describing: Calendar.Identifier.gregorian)
+    }
+
+    let raw = CountryCodeResolver.trimInvisibleAndWhitespace(String(describing: identifier))
+    if raw.isEmpty {
+      return String(describing: Calendar.Identifier.gregorian)
+    }
+
+    return raw
+  }
+
   private static func isNonEmptyDateComponents(_ dateValue: NSDateComponents) -> Bool {
     if dateValue.year != NSDateComponentUndefined
       || dateValue.month != NSDateComponentUndefined
@@ -2424,10 +2437,22 @@ enum ContactMerger {
           if let donorBday = donor.birthday,
             let donorYear = donorBday.year,
             donorYear != NSDateComponentUndefined,
+            canonicalDateCalendarIdentifier(for: donorBday.calendar)
+              == canonicalDateCalendarIdentifier(for: existingBday.calendar),
+            (donorBday.isLeapMonth ?? false) == (existingBday.isLeapMonth ?? false),
+            (!IncompleteCardsEngine.hasDefinedDateComponent(existingBday.era)
+              || !IncompleteCardsEngine.hasDefinedDateComponent(donorBday.era)
+              || existingBday.era == donorBday.era),
             donorBday.month == existingMonth,
             donorBday.day == existingDay
           {
             existingBday.year = donorYear
+            if !IncompleteCardsEngine.hasDefinedDateComponent(existingBday.era),
+              IncompleteCardsEngine.hasDefinedDateComponent(donorBday.era)
+            {
+              existingBday.era = donorBday.era
+            }
+
             merged.birthday = existingBday
             newlyAddedFieldCount += 1
             break
@@ -2460,7 +2485,7 @@ enum ContactMerger {
             let donorYear = donorAlt.year,
             donorYear != NSDateComponentUndefined,
             donorAlt.calendar?.identifier == existingAlt.calendar?.identifier,
-            donorAlt.isLeapMonth == existingAlt.isLeapMonth,
+            (donorAlt.isLeapMonth ?? false) == (existingAlt.isLeapMonth ?? false),
             (!IncompleteCardsEngine.hasDefinedDateComponent(existingAlt.era)
               || !IncompleteCardsEngine.hasDefinedDateComponent(donorAlt.era)
               || existingAlt.era == donorAlt.era),
@@ -2923,12 +2948,7 @@ enum ContactMerger {
             continue
           }
 
-          let calID: String
-          if let identifier = d.calendar?.identifier {
-            calID = String(describing: identifier)
-          } else {
-            calID = ""
-          }
+          let calID = canonicalDateCalendarIdentifier(for: d.calendar)
 
           let leapFlag: String
           if d.isLeapMonth {
@@ -2937,8 +2957,10 @@ enum ContactMerger {
             leapFlag = "std"
           }
 
+          let normalizedLabel = CountryCodeResolver.trimInvisibleAndWhitespace(entry.label ?? "")
+            .lowercased()
           let key =
-            "\((entry.label ?? "").lowercased())|\(calID)|\(leapFlag)|\(d.era)|\(d.year)|\(d.month)|\(d.day)"
+            "\(normalizedLabel)|\(calID)|\(leapFlag)|\(d.era)|\(d.year)|\(d.month)|\(d.day)"
           if !seenDates.contains(key) {
             seenDates.insert(key)
             dates.append(entry)
