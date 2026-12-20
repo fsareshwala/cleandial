@@ -1064,6 +1064,7 @@ enum InvalidNumberAnalyzer {
     let candidateContact = Contact(
       deviceContact: deviceContact,
       devicePhoneNumber: labeled,
+      defaultRegionCode: defaultRegionCode,
       phoneNumberUtility: phoneNumberUtility
     )
 

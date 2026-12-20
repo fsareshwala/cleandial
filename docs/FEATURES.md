@@ -57,7 +57,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `+0...` / `(+0)...` / `[+0]...`, non-CC `+(areaCode)` / `(+areaCode)` / `+[areaCode]` /
   `[+areaCode]` or cross-mismatched prefixes, unsplit ASCII/Unicode tilde (`~`, `⁓`, `∼`, `～`,
   `˜`, `〜`, `〰`) line or extension ranges, domestic-only `"NA"`
-  international formats, multi-leading-zero truncations, and DTMF/vanity/non-decimal text.
+  international formats, multi-leading-zero truncations (stripping dialed IDD exit prefixes, calling
+  codes, and national trunk prefixes before checking leading national zeros), and
+  DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
   (`§5`), `duplicateGroups` (`§10`), `cardPolishItems` (`§11`), and `incompleteCardItems` (`§12`)
@@ -176,8 +178,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   vs. **Ready to Add** (checked, unique or `>= 25` margin, `ReadyCountryCodeRowView`: reason tags,
   `<flag> +<CC> ▾` override validating explicit `+` / `(+CC)` / `+(CC)` / `[+CC]` / `+[CC]`
   prefixes without raw-digit fallback and restricting group-aligned `00` / `00CC` / `00X` /
-  `00XX` / `011` IDD overrides to territories sharing the dialed calling code without mid-group
-  area-code slicing);
+  `00XX` / `011` IDD overrides—including genuine leading-zero international numbers—to territories
+  sharing the dialed calling code without mid-group area-code slicing);
   `"Add Country Code to N Numbers"` CTA saves `.international` via
   `ContactStoreService.savePhoneNumberUpdates(_:)` (`.addCountryCodes`).
 - **Rationale:** Personal candidate pools avoid 240-territory false collisions while keeping true

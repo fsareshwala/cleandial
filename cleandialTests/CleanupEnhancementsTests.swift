@@ -7254,4 +7254,184 @@ struct CleanupEnhancementsTests {
       distinctCountriesGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2
     )
   }
+
+  @Test
+  func extractSubscriberDigitsStripsDialedIDDPrefixesWhilePreservingLeadingZeroValidation() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    func makeContact(phone: String, defaultRegionCode: String = "GB") -> Contact {
+      let mutable = CNMutableContact()
+      mutable.givenName = "Marco"
+      mutable.familyName = "Rossi"
+      let labeled = CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: phone)
+      )
+      mutable.phoneNumbers = [labeled]
+      let cnContact = mutable.copy() as! CNContact
+      return Contact(
+        deviceContact: cnContact,
+        devicePhoneNumber: labeled,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: utility
+      )
+    }
+
+    // 1. Valid "00"-IDD leading-zero international numbers across IT/VA/SM, CI, BJ, CG, GA, BF,
+    // NO/SJ, and trunk-prefixed RW are accepted by extractSubscriberDigits,
+    // isInternationallyFormattable, Contact.init (under "00"-IDD default regions), and
+    // makeOverrideCandidate / compatibleOverrideRegionCodes.
+    let validZeroZeroLeadingZeroCases:
+      [(raw: String, expectedFormatted: String, expectedRegions: Set<String>)] = [
+        ("00 39 02 1234 5678", "+39 02 1234 5678", ["IT"]),
+        ("00 39 06 698 12345", "+39 06 6981 2345", ["VA"]),
+        ("00 378 0549 886377", "+378 0549 886377", ["SM"]),
+        ("00 225 01 23 45 67 89", "+225 01 23 45 6789", ["CI"]),
+        ("00 229 01 95 12 34 56", "+229 01 95 12 34 56", ["BJ"]),
+        ("00 242 06 123 4567", "+242 06 123 4567", ["CG"]),
+        ("00 241 06 03 12 34", "+241 06 03 12 34", ["GA"]),
+        ("00 226 01 23 45 67", "+226 01 23 45 67", ["BF"]),
+        ("00 47 02000", "+47 02000", ["NO", "SJ"]),
+      ]
+
+    for testCase in validZeroZeroLeadingZeroCases {
+      let gbContact = makeContact(phone: testCase.raw, defaultRegionCode: "GB")
+      #expect(gbContact.hasValidPhoneNumber)
+      #expect(gbContact.formatPhoneNumber() == testCase.expectedFormatted)
+
+      let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: testCase.raw)
+      let subscriberDigits = CountryCodeResolver.extractSubscriberDigits(
+        from: rawBodyDigits,
+        for: gbContact.parsedPhoneNumber,
+        parseRegionCode: "GB",
+        phoneNumberUtility: utility
+      )
+      #expect(subscriberDigits.hasPrefix("0"))
+      #expect(!subscriberDigits.hasPrefix("00"))
+      #expect(
+        CountryCodeResolver.isInternationallyFormattable(
+          gbContact.parsedPhoneNumber,
+          rawSubscriberDigits: subscriberDigits,
+          phoneNumberUtility: utility
+        )
+      )
+
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: gbContact,
+          defaultRegionCode: "GB",
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.selectedCandidate.internationalPreview == testCase.expectedFormatted)
+
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: gbContact,
+        phoneNumberUtility: utility
+      )
+      for expectedRegion in testCase.expectedRegions {
+        #expect(compatible.contains(expectedRegion))
+        let overrideCandidate = try #require(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: gbContact,
+            regionCode: expectedRegion,
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(overrideCandidate.internationalPreview == testCase.expectedFormatted)
+      }
+    }
+
+    // Trunk-zero + genuine leading-zero subscriber number ("00 250 0 06 123 456" for Rwanda +250).
+    let rwandaContact = makeContact(phone: "00 250 0 06 123 456", defaultRegionCode: "GB")
+    #expect(rwandaContact.hasValidPhoneNumber)
+    let rwandaSubscriber = CountryCodeResolver.extractSubscriberDigits(
+      from: "00250006123456",
+      for: rwandaContact.parsedPhoneNumber,
+      parseRegionCode: "GB",
+      phoneNumberUtility: utility
+    )
+    #expect(rwandaSubscriber == "06123456")
+    #expect(
+      CountryCodeResolver.isInternationallyFormattable(
+        rwandaContact.parsedPhoneNumber,
+        rawSubscriberDigits: rwandaSubscriber,
+        phoneNumberUtility: utility
+      )
+    )
+
+    // 2. Malformed double-zero subscriber numbers after "00", non-"00" IDDs ("011", "010", "810",
+    // "0011"), and explicit "+" are all consistently rejected so UInt64-truncated numbers are never
+    // accepted.
+    let malformedDoubleZeroCases: [(raw: String, parseRegion: String)] = [
+      ("00 39 002 123 4567", "GB"),
+      ("00 39 002 123 4567", "IT"),
+      ("011 39 002 123 4567", "US"),
+      ("011 39 002 123 4567", "CA"),
+      ("010 39 002 123 4567", "JP"),
+      ("810 39 002 123 4567", "RU"),
+      ("0011 39 002 123 4567", "AU"),
+    ]
+
+    for malformed in malformedDoubleZeroCases {
+      let rawParsed = try #require(
+        try? utility.parse(
+          malformed.raw,
+          withRegion: malformed.parseRegion,
+          ignoreType: true
+        )
+      )
+      let rawDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: malformed.raw)
+      let extracted = CountryCodeResolver.extractSubscriberDigits(
+        from: rawDigits,
+        for: rawParsed,
+        parseRegionCode: malformed.parseRegion,
+        phoneNumberUtility: utility
+      )
+      #expect(extracted == "0021234567")
+      #expect(
+        !CountryCodeResolver.isInternationallyFormattable(
+          rawParsed,
+          rawSubscriberDigits: extracted,
+          phoneNumberUtility: utility
+        )
+      )
+
+      // Fallback IDD detection without parseRegionCode also extracts the true double-zero digits.
+      let fallbackExtracted = CountryCodeResolver.extractSubscriberDigits(
+        from: rawDigits,
+        for: rawParsed,
+        phoneNumberUtility: utility
+      )
+      #expect(fallbackExtracted == "0021234567")
+
+      let contact = makeContact(phone: malformed.raw, defaultRegionCode: malformed.parseRegion)
+      #expect(!contact.hasValidPhoneNumber)
+      #expect(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: malformed.parseRegion,
+          pinnedRegionCodes: ["IT"],
+          phoneNumberUtility: utility
+        ) == nil
+      )
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: "IT",
+          phoneNumberUtility: utility
+        ) == nil
+      )
+    }
+
+    let explicitPlusMalformed = makeContact(phone: "+39 002 123 4567", defaultRegionCode: "IT")
+    #expect(!explicitPlusMalformed.hasValidPhoneNumber)
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: explicitPlusMalformed,
+        regionCode: "IT",
+        phoneNumberUtility: utility
+      ) == nil
+    )
+  }
 }

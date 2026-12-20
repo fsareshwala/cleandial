@@ -490,6 +490,7 @@ enum CardPolishEngine {
     let tempContact = Contact(
       deviceContact: contact,
       devicePhoneNumber: entry,
+      defaultRegionCode: defaultRegionCode,
       phoneNumberUtility: phoneNumberUtility
     )
     if let resolution = CountryCodeResolver.resolve(

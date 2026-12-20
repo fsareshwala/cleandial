@@ -30,6 +30,7 @@ struct Contact: Identifiable, @unchecked Sendable {
     deviceContact: CNContact,
     devicePhoneNumber: CNLabeledValue<CNPhoneNumber>,
     isChecked: Bool = true,
+    defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) {
     self.id = "\(deviceContact.identifier):\(devicePhoneNumber.identifier)"
@@ -83,9 +84,18 @@ struct Contact: Identifiable, @unchecked Sendable {
     {
       parsed = PhoneNumber.notPhoneNumber()
     } else {
-      let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+      let safeRegion: String
+      if let defaultRegionCode {
+        safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+      } else {
+        safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+      }
+
       let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedPhoneNumber)
-      let parseInput = CountryCodeResolver.normalizeExtensionForParsing(sanitizedPhoneNumber)
+      let parseInput = CountryCodeResolver.normalizeExtensionForParsing(
+        sanitizedPhoneNumber,
+        phoneNumberUtility: phoneNumberUtility
+      )
       do {
         let candidate = try phoneNumberUtility.parse(
           parseInput,
@@ -108,7 +118,9 @@ struct Contact: Identifiable, @unchecked Sendable {
           let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: split.body)
           let subscriberDigits = CountryCodeResolver.extractSubscriberDigits(
             from: rawBodyDigits,
-            for: candidate
+            for: candidate,
+            parseRegionCode: safeRegion,
+            phoneNumberUtility: phoneNumberUtility
           )
           if CountryCodeResolver.isInternationallyFormattable(
             candidate,

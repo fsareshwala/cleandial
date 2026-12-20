@@ -568,6 +568,7 @@ enum DuplicateDetector {
     let tempContact = Contact(
       deviceContact: deviceContact,
       devicePhoneNumber: labeledPhone,
+      defaultRegionCode: defaultRegionCode,
       phoneNumberUtility: phoneNumberUtility
     )
     if let resolution = CountryCodeResolver.resolve(
