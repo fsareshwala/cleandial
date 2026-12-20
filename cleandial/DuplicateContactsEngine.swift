@@ -1289,17 +1289,14 @@ enum ContactMerger {
       score += 7
     }
 
-    if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
-      score += contact.phoneNumbers.count * 6
-    }
-
-    if contact.isKeyAvailable(CNContactEmailAddressesKey) {
-      score += contact.emailAddresses.count * 5
-    }
-
-    if contact.isKeyAvailable(CNContactPostalAddressesKey) {
-      score += contact.postalAddresses.count * 5
-    }
+    score += nonBlankPhoneCount(in: contact) * 6
+    score += nonBlankEmailCount(in: contact) * 5
+    score += nonBlankPostalAddressCount(in: contact) * 5
+    score += nonBlankURLCount(in: contact) * 2
+    score += nonBlankSocialProfileCount(in: contact) * 2
+    score += nonBlankInstantMessageCount(in: contact) * 2
+    score += nonBlankRelationCount(in: contact) * 2
+    score += nonBlankDateCount(in: contact) * 2
 
     if !safeString(contact, key: CNContactOrganizationNameKey, extractor: { $0.organizationName })
       .isEmpty
@@ -1307,15 +1304,183 @@ enum ContactMerger {
       score += 4
     }
 
+    if !safeString(contact, key: CNContactDepartmentNameKey, extractor: { $0.departmentName })
+      .isEmpty
+    {
+      score += 2
+    }
+
     if !safeString(contact, key: CNContactJobTitleKey, extractor: { $0.jobTitle }).isEmpty {
       score += 3
     }
 
-    if contact.isKeyAvailable(CNContactBirthdayKey) && contact.birthday != nil {
+    if hasNonEmptyBirthday(contact) {
       score += 4
     }
 
     return score
+  }
+
+  private static func isNonEmptyPhoneString(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || CountryCodeResolver.sanitizeRawPhoneString(trimmed).isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  private static func isNonEmptyURLString(_ raw: String) -> Bool {
+    let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = cleaned.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    if cleaned.isEmpty || key.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  private static func isNonEmptyDateComponents(_ dateValue: NSDateComponents) -> Bool {
+    if dateValue.year != NSDateComponentUndefined
+      || dateValue.month != NSDateComponentUndefined
+      || dateValue.day != NSDateComponentUndefined
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func hasNonEmptyBirthday(_ contact: CNContact) -> Bool {
+    guard contact.isKeyAvailable(CNContactBirthdayKey), let bday = contact.birthday else {
+      return false
+    }
+
+    if bday.year != nil || bday.month != nil || bday.day != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func nonBlankPhoneCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactPhoneNumbersKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.phoneNumbers {
+      if isNonEmptyPhoneString(entry.value.stringValue) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  private static func nonBlankEmailCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactEmailAddressesKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.emailAddresses {
+      if !String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  private static func nonBlankPostalAddressCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactPostalAddressesKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.postalAddresses {
+      if !isPostalAddressCompletelyEmpty(entry.value) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  private static func nonBlankURLCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactUrlAddressesKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.urlAddresses {
+      if isNonEmptyURLString(String(entry.value)) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  private static func nonBlankSocialProfileCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactSocialProfilesKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.socialProfiles {
+      if IncompleteCardsEngine.isNonEmptySocialProfile(entry.value) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  private static func nonBlankInstantMessageCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactInstantMessageAddressesKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.instantMessageAddresses {
+      if IncompleteCardsEngine.isNonEmptyInstantMessage(entry.value) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  private static func nonBlankRelationCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactRelationsKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.contactRelations {
+      if IncompleteCardsEngine.isNonEmptyContactRelation(entry.value) {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  private static func nonBlankDateCount(in contact: CNContact) -> Int {
+    guard contact.isKeyAvailable(CNContactDatesKey) else {
+      return 0
+    }
+
+    var count = 0
+    for entry in contact.dates {
+      if isNonEmptyDateComponents(entry.value) {
+        count += 1
+      }
+    }
+
+    return count
   }
 
   private static func synthesizeMergedContact(
@@ -2358,7 +2523,7 @@ enum ContactMerger {
 
       for entry in card.phoneNumbers {
         let rawVal = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawVal.isEmpty else {
+        guard isNonEmptyPhoneString(rawVal) else {
           continue
         }
 
@@ -2541,9 +2706,14 @@ enum ContactMerger {
       for (idx, card) in ([survivor] + absorbed).enumerated()
       where card.isKeyAvailable(CNContactUrlAddressesKey) {
         for entry in card.urlAddresses {
-          let cleaned = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+          let rawURL = String(entry.value)
+          guard isNonEmptyURLString(rawURL) else {
+            continue
+          }
+
+          let cleaned = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
           let key = cleaned.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-          if !key.isEmpty && !seenURLs.contains(key) {
+          if !seenURLs.contains(key) {
             seenURLs.insert(key)
             urls.append(entry)
             if idx > 0 {
@@ -2563,8 +2733,23 @@ enum ContactMerger {
       for (idx, card) in ([survivor] + absorbed).enumerated()
       where card.isKeyAvailable(CNContactSocialProfilesKey) {
         for entry in card.socialProfiles {
-          let key =
-            "\(entry.value.service.lowercased())|\(entry.value.username.lowercased())|\(entry.value.urlString.lowercased())|\(entry.value.userIdentifier.lowercased())"
+          guard IncompleteCardsEngine.isNonEmptySocialProfile(entry.value) else {
+            continue
+          }
+
+          let service = entry.value.service
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let username = entry.value.username
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let urlString = entry.value.urlString
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let userIdentifier = entry.value.userIdentifier
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let key = "\(service)|\(username)|\(urlString)|\(userIdentifier)"
           if !seenSocials.contains(key) {
             seenSocials.insert(key)
             socials.append(entry)
@@ -2585,7 +2770,17 @@ enum ContactMerger {
       for (idx, card) in ([survivor] + absorbed).enumerated()
       where card.isKeyAvailable(CNContactInstantMessageAddressesKey) {
         for entry in card.instantMessageAddresses {
-          let key = "\(entry.value.service.lowercased())|\(entry.value.username.lowercased())"
+          guard IncompleteCardsEngine.isNonEmptyInstantMessage(entry.value) else {
+            continue
+          }
+
+          let service = entry.value.service
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let username = entry.value.username
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let key = "\(service)|\(username)"
           if !seenIMs.contains(key) {
             seenIMs.insert(key)
             ims.append(entry)
@@ -2606,7 +2801,25 @@ enum ContactMerger {
       for (idx, card) in ([survivor] + absorbed).enumerated()
       where card.isKeyAvailable(CNContactRelationsKey) {
         for entry in card.contactRelations {
-          let key = "\((entry.label ?? "").lowercased())|\(foldToken(entry.value.name))"
+          guard IncompleteCardsEngine.isNonEmptyContactRelation(entry.value) else {
+            continue
+          }
+
+          let trimmedName = entry.value.name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let foldedName = foldToken(entry.value.name)
+          let nameKey: String
+          if foldedName.isEmpty {
+            nameKey = trimmedName
+          } else {
+            nameKey = foldedName
+          }
+
+          let labelKey = (entry.label ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+          let key = "\(labelKey)|\(nameKey)"
           if !seenRelations.contains(key) {
             seenRelations.insert(key)
             relations.append(entry)
@@ -2628,6 +2841,10 @@ enum ContactMerger {
       where card.isKeyAvailable(CNContactDatesKey) {
         for entry in card.dates {
           let d = entry.value
+          guard isNonEmptyDateComponents(d) else {
+            continue
+          }
+
           let calID: String
           if let identifier = d.calendar?.identifier {
             calID = String(describing: identifier)
@@ -2827,11 +3044,16 @@ enum ContactMerger {
     var phones: [String] = []
     if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
       for entry in contact.phoneNumbers {
+        let trimmedPhone = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isNonEmptyPhoneString(trimmedPhone) else {
+          continue
+        }
+
         let lbl = localizedLabelString(entry.label)
         if lbl.isEmpty {
-          phones.append(entry.value.stringValue)
+          phones.append(trimmedPhone)
         } else {
-          phones.append("\(entry.value.stringValue) (\(lbl))")
+          phones.append("\(trimmedPhone) (\(lbl))")
         }
       }
     }
@@ -2839,13 +3061,20 @@ enum ContactMerger {
     var emails: [String] = []
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for entry in contact.emailAddresses {
-        emails.append(String(entry.value))
+        let trimmedEmail = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedEmail.isEmpty {
+          emails.append(trimmedEmail)
+        }
       }
     }
 
     var addresses: [String] = []
     if contact.isKeyAvailable(CNContactPostalAddressesKey) {
       for entry in contact.postalAddresses {
+        if isPostalAddressCompletelyEmpty(entry.value) {
+          continue
+        }
+
         let formatted = formatPostalAddressOneLine(entry.value)
         if !formatted.isEmpty {
           addresses.append(formatted)
@@ -2858,12 +3087,13 @@ enum ContactMerger {
       badges.append("Photo")
     }
 
-    if contact.isKeyAvailable(CNContactBirthdayKey) && contact.birthday != nil {
+    if hasNonEmptyBirthday(contact) {
       badges.append("Birthday")
     }
 
-    if contact.isKeyAvailable(CNContactUrlAddressesKey) && !contact.urlAddresses.isEmpty {
-      badges.append("\(contact.urlAddresses.count) URL")
+    let urlCount = nonBlankURLCount(in: contact)
+    if urlCount > 0 {
+      badges.append("\(urlCount) URL")
     }
 
     let cardHasPhoto = hasPhotoAvailable(contact)
@@ -3128,21 +3358,21 @@ enum ContactMerger {
       return org
     }
 
-    if contact.isKeyAvailable(CNContactEmailAddressesKey),
-      let firstEmail = contact.emailAddresses.first
-    {
-      let email = String(firstEmail.value).trimmingCharacters(in: .whitespacesAndNewlines)
-      if !email.isEmpty {
-        return email
+    if contact.isKeyAvailable(CNContactEmailAddressesKey) {
+      for entry in contact.emailAddresses {
+        let email = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !email.isEmpty {
+          return email
+        }
       }
     }
 
-    if contact.isKeyAvailable(CNContactPhoneNumbersKey),
-      let firstPhone = contact.phoneNumbers.first
-    {
-      let phone = firstPhone.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !phone.isEmpty {
-        return phone
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
+      for entry in contact.phoneNumbers {
+        let phone = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isNonEmptyPhoneString(phone) {
+          return phone
+        }
       }
     }
 
@@ -3243,11 +3473,17 @@ enum ContactMerger {
       return true
     }
 
-    if contact.isKeyAvailable(CNContactImageDataKey) && contact.imageData != nil {
+    if contact.isKeyAvailable(CNContactImageDataKey),
+      let imageData = contact.imageData,
+      !imageData.isEmpty
+    {
       return true
     }
 
-    if contact.isKeyAvailable(CNContactThumbnailImageDataKey) && contact.thumbnailImageData != nil {
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
+      let thumbnailData = contact.thumbnailImageData,
+      !thumbnailData.isEmpty
+    {
       return true
     }
 

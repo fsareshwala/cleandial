@@ -6301,4 +6301,253 @@ struct CleanupEnhancementsTests {
     #expect(!nameOnlyItem.isChecked)
     #expect(nameOnlyItem.displayTitle == "Jordan Lee")
   }
+
+  @Test
+  func contactMergerIgnoresBlankSlotsAcrossSurvivorshipScoringMergedFieldsTitlesAndSummaries()
+    throws
+  {
+    // 1. Survivorship scoring & merged synthesis: a duplicate card polluted with blank/whitespace
+    // phones, emails, addresses, URLs, social profiles, IMs, and relations never outscores a
+    // cleaner card, and blank slots are dropped from merged survivor fields, extraFieldsCount,
+    // newlyAddedFieldCount (conciseSummary), and source card summaries / badges.
+    let cleanPrimaryMutable = CNMutableContact()
+    cleanPrimaryMutable.givenName = "Nadia"
+    cleanPrimaryMutable.familyName = "Kaur"
+    cleanPrimaryMutable.jobTitle = "Architect"
+    cleanPrimaryMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0181")
+      )
+    ]
+    cleanPrimaryMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "nadia@studio.io" as NSString)
+    ]
+    let cleanPrimary = cleanPrimaryMutable.copy() as! CNContact
+
+    let pollutedDonorMutable = CNMutableContact()
+    pollutedDonorMutable.givenName = "Nadia"
+    pollutedDonorMutable.familyName = "Kaur"
+    pollutedDonorMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "   ")),
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "")),
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0181")
+      ),
+      CNLabeledValue(label: CNLabelOther, value: CNPhoneNumber(stringValue: " \u{200E} ")),
+    ]
+    pollutedDonorMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "   " as NSString),
+      CNLabeledValue(label: CNLabelOther, value: "" as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "nadia@studio.io" as NSString),
+    ]
+    let emptyAddr = CNMutablePostalAddress()
+    emptyAddr.street = "  "
+    emptyAddr.city = "   "
+    pollutedDonorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: emptyAddr.copy() as! CNPostalAddress),
+      CNLabeledValue(label: CNLabelWork, value: emptyAddr.copy() as! CNPostalAddress),
+    ]
+    pollutedDonorMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelURLAddressHomePage, value: "   " as NSString),
+      CNLabeledValue(label: CNLabelWork, value: " / " as NSString),
+    ]
+    pollutedDonorMutable.socialProfiles = [
+      CNLabeledValue(
+        label: nil,
+        value: CNSocialProfile(
+          urlString: "  ",
+          username: " ",
+          userIdentifier: "",
+          service: CNSocialProfileServiceTwitter
+        )
+      )
+    ]
+    pollutedDonorMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: nil,
+        value: CNInstantMessageAddress(username: "   ", service: CNInstantMessageServiceSkype)
+      )
+    ]
+    pollutedDonorMutable.contactRelations = [
+      CNLabeledValue(label: CNLabelContactRelationSpouse, value: CNContactRelation(name: "   "))
+    ]
+    let pollutedDonor = pollutedDonorMutable.copy() as! CNContact
+
+    let group = try #require(
+      DuplicateDetector.detectGroups(
+        from: [pollutedDonor, cleanPrimary],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(group.mergeOperation.survivorIdentifier == cleanPrimary.identifier)
+    #expect(group.mergedPreview.extraFieldsCount == 0)
+    #expect(group.mergedPreview.conciseSummary == "Removes redundant duplicate card")
+
+    let mergedContact = group.mergeOperation.survivorMutableContact
+    #expect(mergedContact.phoneNumbers.count == 1)
+    #expect(mergedContact.emailAddresses.count == 1)
+    #expect(mergedContact.postalAddresses.isEmpty)
+    #expect(mergedContact.urlAddresses.isEmpty)
+    #expect(mergedContact.socialProfiles.isEmpty)
+    #expect(mergedContact.instantMessageAddresses.isEmpty)
+    #expect(mergedContact.contactRelations.isEmpty)
+
+    let donorSummary = try #require(
+      group.sourceSummaries.first(where: { summary in
+        return summary.id == pollutedDonor.identifier
+      })
+    )
+    #expect(donorSummary.phoneSummaries == ["+1 415-555-0181 (mobile)"])
+    #expect(donorSummary.emailSummaries == ["nadia@studio.io"])
+    #expect(donorSummary.addressSummaries.isEmpty)
+    #expect(donorSummary.metadataBadges.isEmpty)
+
+    // 2. Nameless duplicate cards with leading blank email/phone slots resolve displayTitle from
+    // the first non-blank email/phone rather than falling back to "Unknown name", and count only
+    // non-blank URLs in metadataBadges.
+    let namelessEmailCardMutable = CNMutableContact()
+    namelessEmailCardMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "   " as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "support@cleandial.app" as NSString),
+    ]
+    namelessEmailCardMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelURLAddressHomePage, value: "  " as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "https://cleandial.app" as NSString),
+    ]
+    let namelessEmailCardA = namelessEmailCardMutable.copy() as! CNContact
+
+    let namelessEmailCardBMutable = CNMutableContact()
+    namelessEmailCardBMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "support@cleandial.app" as NSString)
+    ]
+    let namelessEmailCardB = namelessEmailCardBMutable.copy() as! CNContact
+
+    let emailGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessEmailCardA, namelessEmailCardB],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(emailGroup.mergedPreview.displayName == "support@cleandial.app")
+    let cardASummary = try #require(
+      emailGroup.sourceSummaries.first(where: { summary in
+        return summary.id == namelessEmailCardA.identifier
+      })
+    )
+    #expect(cardASummary.displayName == "support@cleandial.app")
+    #expect(cardASummary.emailSummaries == ["support@cleandial.app"])
+    #expect(cardASummary.metadataBadges == ["1 URL"])
+
+    let namelessPhoneCardAMutable = CNMutableContact()
+    namelessPhoneCardAMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "   ")),
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0182")
+      ),
+    ]
+    let namelessPhoneCardA = namelessPhoneCardAMutable.copy() as! CNContact
+
+    let namelessPhoneCardBMutable = CNMutableContact()
+    namelessPhoneCardBMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0182")
+      )
+    ]
+    let namelessPhoneCardB = namelessPhoneCardBMutable.copy() as! CNContact
+
+    let phoneGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessPhoneCardA, namelessPhoneCardB],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(phoneGroup.mergedPreview.displayName == "+1 415-555-0182")
+    let phoneCardASummary = try #require(
+      phoneGroup.sourceSummaries.first(where: { summary in
+        return summary.id == namelessPhoneCardA.identifier
+      })
+    )
+    #expect(phoneCardASummary.displayName == "+1 415-555-0182")
+    #expect(phoneCardASummary.phoneSummaries == ["+1 415-555-0182 (mobile)"])
+
+    // 3. Genuinely populated social, IM, and relation entries still contribute to survivorship
+    // richness and merge cleanly alongside skipped blank slots.
+    let populatedSocialCardMutable = CNMutableContact()
+    populatedSocialCardMutable.givenName = "Devon"
+    populatedSocialCardMutable.familyName = "Brooks"
+    populatedSocialCardMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0183")
+      )
+    ]
+    populatedSocialCardMutable.socialProfiles = [
+      CNLabeledValue(
+        label: nil,
+        value: CNSocialProfile(
+          urlString: "",
+          username: "devonb",
+          userIdentifier: "",
+          service: CNSocialProfileServiceTwitter
+        )
+      )
+    ]
+    let populatedSocialCard = populatedSocialCardMutable.copy() as! CNContact
+
+    let donorIMRelationMutable = CNMutableContact()
+    donorIMRelationMutable.givenName = "Devon"
+    donorIMRelationMutable.familyName = "Brooks"
+    donorIMRelationMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0183")
+      )
+    ]
+    donorIMRelationMutable.socialProfiles = [
+      CNLabeledValue(
+        label: nil,
+        value: CNSocialProfile(
+          urlString: " ",
+          username: " ",
+          userIdentifier: " ",
+          service: CNSocialProfileServiceTwitter
+        )
+      )
+    ]
+    donorIMRelationMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: nil,
+        value: CNInstantMessageAddress(username: "devon.im", service: CNInstantMessageServiceJabber)
+      ),
+      CNLabeledValue(
+        label: nil,
+        value: CNInstantMessageAddress(username: "  ", service: CNInstantMessageServiceSkype)
+      ),
+    ]
+    donorIMRelationMutable.contactRelations = [
+      CNLabeledValue(label: CNLabelContactRelationBrother, value: CNContactRelation(name: "Alex")),
+      CNLabeledValue(label: CNLabelContactRelationSister, value: CNContactRelation(name: "  ")),
+    ]
+    let donorIMRelationCard = donorIMRelationMutable.copy() as! CNContact
+
+    let richGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [populatedSocialCard, donorIMRelationCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(richGroup.mergeOperation.survivorIdentifier == donorIMRelationCard.identifier)
+    #expect(richGroup.mergedPreview.extraFieldsCount == 1)
+    let richMerged = richGroup.mergeOperation.survivorMutableContact
+    #expect(richMerged.socialProfiles.count == 1)
+    #expect(richMerged.socialProfiles[0].value.username == "devonb")
+    #expect(richMerged.instantMessageAddresses.count == 1)
+    #expect(richMerged.instantMessageAddresses[0].value.username == "devon.im")
+    #expect(richMerged.contactRelations.count == 1)
+    #expect(richMerged.contactRelations[0].value.name == "Alex")
+  }
 }
