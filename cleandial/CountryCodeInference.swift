@@ -936,14 +936,26 @@ enum CountryCodeResolver {
 
   static func extractSubscriberDigits(
     from rawBodyDigits: String,
-    for parsed: PhoneNumber
+    for parsed: PhoneNumber,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> String {
     let ccDigits = String(parsed.countryCode)
     if !rawBodyDigits.hasPrefix("0") && rawBodyDigits.hasPrefix(ccDigits) {
       let afterCC = String(rawBodyDigits.dropFirst(ccDigits.count))
       let nationalDigits = parsed.adjustedNationalNumber()
+      let resolvedRegion =
+        AddressBookCountryProfile.resolveRegion(
+          for: parsed,
+          phoneNumberUtility: phoneNumberUtility
+        ) ?? ""
       if afterCC.count == nationalDigits.count
-        || afterCC == "0" + nationalDigits
+        || matchesNationalDigitsAfterOptionalTrunkPrefix(
+          afterCC,
+          nationalDigits: nationalDigits,
+          callingCode: parsed.countryCode,
+          regionCode: resolvedRegion,
+          phoneNumberUtility: phoneNumberUtility
+        )
         || (parsed.leadingZero && afterCC.hasPrefix("00")
           && afterCC.hasSuffix(String(parsed.nationalNumber)))
       {
@@ -1303,7 +1315,11 @@ enum CountryCodeResolver {
         return nil
       }
 
-      let subscriberDigits = extractSubscriberDigits(from: rawDigits, for: strictParsed)
+      let subscriberDigits = extractSubscriberDigits(
+        from: rawDigits,
+        for: strictParsed,
+        phoneNumberUtility: phoneNumberUtility
+      )
       guard
         isInternationallyFormattable(
           strictParsed,
@@ -1629,7 +1645,11 @@ enum CountryCodeResolver {
         continue
       }
 
-      let subscriberDigits = extractSubscriberDigits(from: rawDigits, for: parsed)
+      let subscriberDigits = extractSubscriberDigits(
+        from: rawDigits,
+        for: parsed,
+        phoneNumberUtility: phoneNumberUtility
+      )
       guard
         isInternationallyFormattable(
           parsed,
@@ -1657,13 +1677,17 @@ enum CountryCodeResolver {
       let strippedEmbeddedCC = hasStrippedEmbeddedCallingCode(
         rawDigits: rawDigits,
         ccDigits: ccDigits,
-        nationalDigits: nationalDigits
+        nationalDigits: nationalDigits,
+        callingCode: option.callingCode,
+        regionCode: region,
+        phoneNumberUtility: phoneNumberUtility
       )
       let strippedIDD =
         strippedIDDPrefix(
           from: rawDigits,
           ccDigits: ccDigits,
           nationalDigits: nationalDigits,
+          callingCode: option.callingCode,
           regionCode: region,
           phoneNumberUtility: phoneNumberUtility
         ) != nil
@@ -1733,7 +1757,10 @@ enum CountryCodeResolver {
       let isEmbeddedCC = hasStrippedEmbeddedCallingCode(
         rawDigits: rawDigits,
         ccDigits: ccDigits,
-        nationalDigits: nationalDigits
+        nationalDigits: nationalDigits,
+        callingCode: option.callingCode,
+        regionCode: region,
+        phoneNumberUtility: phoneNumberUtility
       )
       let allowsEmbeddedCCSignal: Bool
       if hasFormattingSeparators {
@@ -2183,7 +2210,10 @@ enum CountryCodeResolver {
       hasStrippedEmbeddedCallingCode(
         rawDigits: rawDigits,
         ccDigits: ccDigits,
-        nationalDigits: embeddedParsed.adjustedNationalNumber()
+        nationalDigits: embeddedParsed.adjustedNationalNumber(),
+        callingCode: option.callingCode,
+        regionCode: option.regionCode,
+        phoneNumberUtility: phoneNumberUtility
       )
     else {
       return nil
@@ -2192,52 +2222,224 @@ enum CountryCodeResolver {
     return embeddedParsed
   }
 
+  private static func matchesNationalDigitsAfterOptionalTrunkPrefix(
+    _ postCallingCodeDigits: String,
+    nationalDigits: String,
+    callingCode: UInt64,
+    regionCode: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> Bool {
+    if postCallingCodeDigits == nationalDigits {
+      return true
+    }
+
+    guard postCallingCodeDigits.count > nationalDigits.count else {
+      return false
+    }
+
+    var candidateRegions: [String] = []
+    let upperRegion = regionCode.uppercased()
+    if !upperRegion.isEmpty {
+      candidateRegions.append(upperRegion)
+    }
+
+    if let mainRegion = phoneNumberUtility.mainCountry(forCode: callingCode)?.uppercased(),
+      !mainRegion.isEmpty,
+      !candidateRegions.contains(mainRegion)
+    {
+      candidateRegions.append(mainRegion)
+    }
+
+    for candidateRegion in candidateRegions {
+      guard let territory = phoneNumberUtility.metadata(for: candidateRegion) else {
+        continue
+      }
+
+      if let nationalPrefix = territory.nationalPrefix,
+        !nationalPrefix.isEmpty,
+        postCallingCodeDigits == nationalPrefix + nationalDigits
+      {
+        return true
+      }
+
+      if let stripped = stripNationalPrefixForParsing(
+        from: postCallingCodeDigits,
+        territory: territory
+      ),
+        stripped == nationalDigits
+      {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private static func stripNationalPrefixForParsing(
+    from number: String,
+    territory: MetadataTerritory
+  ) -> String? {
+    guard let possibleNationalPrefix = territory.nationalPrefixForParsing,
+      !possibleNationalPrefix.isEmpty
+    else {
+      return nil
+    }
+
+    let prefixPattern = "^(?:\(possibleNationalPrefix))"
+    guard
+      let regex = try? NSRegularExpression(
+        pattern: prefixPattern,
+        options: [.caseInsensitive]
+      )
+    else {
+      return nil
+    }
+
+    let nsRange = NSRange(number.startIndex..<number.endIndex, in: number)
+    guard
+      let firstMatch = regex.firstMatch(in: number, options: [], range: nsRange),
+      firstMatch.range.location == 0,
+      firstMatch.range.length > 0,
+      let matchRange = Range(firstMatch.range, in: number)
+    else {
+      return nil
+    }
+
+    let numOfGroups = firstMatch.numberOfRanges - 1
+    var firstMatchGroupHasValue = false
+    if numOfGroups > 0 {
+      let lastGroupNSRange = firstMatch.range(at: numOfGroups)
+      if lastGroupNSRange.location != NSNotFound,
+        let lastGroupRange = Range(lastGroupNSRange, in: number)
+      {
+        let captured = number[lastGroupRange].trimmingCharacters(in: .whitespacesAndNewlines)
+        if !captured.isEmpty {
+          firstMatchGroupHasValue = true
+        }
+      }
+    }
+
+    let transformedNumber: String
+    if let transformRule = territory.nationalPrefixTransformRule,
+      !transformRule.isEmpty,
+      firstMatchGroupHasValue
+    {
+      transformedNumber = regex.stringByReplacingMatches(
+        in: number,
+        options: [],
+        range: firstMatch.range,
+        withTemplate: transformRule
+      )
+    } else {
+      transformedNumber = String(number[matchRange.upperBound...])
+    }
+
+    if let nationalNumberRule = territory.generalDesc?.nationalNumberPattern,
+      !nationalNumberRule.isEmpty,
+      matchesEntirePattern(nationalNumberRule, in: number),
+      !matchesEntirePattern(nationalNumberRule, in: transformedNumber)
+    {
+      return nil
+    }
+
+    if transformedNumber == number {
+      return nil
+    }
+
+    return transformedNumber
+  }
+
   private static func hasStrippedEmbeddedCallingCode(
     rawDigits: String,
     ccDigits: String,
-    nationalDigits: String
+    nationalDigits: String,
+    callingCode: UInt64,
+    regionCode: String,
+    phoneNumberUtility: PhoneNumberUtility
   ) -> Bool {
     guard !rawDigits.hasPrefix("0") && rawDigits.hasPrefix(ccDigits) else {
       return false
     }
 
-    if rawDigits.count == ccDigits.count + nationalDigits.count {
-      return true
+    let postCCDigits = String(rawDigits.dropFirst(ccDigits.count))
+    guard !postCCDigits.isEmpty else {
+      return false
     }
 
-    if rawDigits == ccDigits + "0" + nationalDigits {
-      return true
-    }
-
-    return false
+    return matchesNationalDigitsAfterOptionalTrunkPrefix(
+      postCCDigits,
+      nationalDigits: nationalDigits,
+      callingCode: callingCode,
+      regionCode: regionCode,
+      phoneNumberUtility: phoneNumberUtility
+    )
   }
 
   private static func strippedIDDPrefix(
     from rawDigits: String,
     ccDigits: String,
     nationalDigits: String,
+    callingCode: UInt64,
     regionCode: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> String? {
-    let candidateSuffixes = [
-      ccDigits + "0" + nationalDigits,
-      ccDigits + nationalDigits,
-    ]
-    for suffix in candidateSuffixes {
-      if rawDigits.hasSuffix(suffix) && rawDigits.count > suffix.count {
-        let prefix = String(rawDigits.dropLast(suffix.count))
-        guard prefix.count >= 2 else {
+    let minPostIDDLength = ccDigits.count + 1
+    guard rawDigits.count > minPostIDDLength else {
+      return nil
+    }
+
+    let maxIDDLength = rawDigits.count - minPostIDDLength
+    if let pattern = phoneNumberUtility.metadata(for: regionCode)?.internationalPrefix,
+      !pattern.isEmpty
+    {
+      for iddLen in 1...maxIDDLength {
+        let prefix = String(rawDigits.prefix(iddLen))
+        guard matchesEntirePattern(pattern, in: prefix) else {
           continue
         }
 
-        if prefix.hasPrefix("00") || prefix == "011" {
-          return prefix
+        let afterIDD = String(rawDigits.dropFirst(iddLen))
+        guard !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) else {
+          continue
         }
 
-        if let pattern = phoneNumberUtility.metadata(for: regionCode)?.internationalPrefix,
-          !pattern.isEmpty,
-          matchesEntirePattern(pattern, in: prefix)
-        {
+        let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
+        if matchesNationalDigitsAfterOptionalTrunkPrefix(
+          postCCDigits,
+          nationalDigits: nationalDigits,
+          callingCode: callingCode,
+          regionCode: regionCode,
+          phoneNumberUtility: phoneNumberUtility
+        ) {
+          return prefix
+        }
+      }
+    }
+
+    if maxIDDLength >= 2 {
+      for iddLen in 2...maxIDDLength {
+        let prefix = String(rawDigits.prefix(iddLen))
+        guard
+          prefix == "00"
+            || prefix == "011"
+            || knownZeroZeroCarrierIDDPrefixes.contains(prefix)
+        else {
+          continue
+        }
+
+        let afterIDD = String(rawDigits.dropFirst(iddLen))
+        guard !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) else {
+          continue
+        }
+
+        let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
+        if matchesNationalDigitsAfterOptionalTrunkPrefix(
+          postCCDigits,
+          nationalDigits: nationalDigits,
+          callingCode: callingCode,
+          regionCode: regionCode,
+          phoneNumberUtility: phoneNumberUtility
+        ) {
           return prefix
         }
       }
@@ -2264,6 +2466,7 @@ enum CountryCodeResolver {
       from: rawDigits,
       ccDigits: ccDigits,
       nationalDigits: nationalDigits,
+      callingCode: option.callingCode,
       regionCode: option.regionCode,
       phoneNumberUtility: phoneNumberUtility
     ) {
@@ -2286,7 +2489,10 @@ enum CountryCodeResolver {
     if hasStrippedEmbeddedCallingCode(
       rawDigits: rawDigits,
       ccDigits: ccDigits,
-      nationalDigits: nationalDigits
+      nationalDigits: nationalDigits,
+      callingCode: option.callingCode,
+      regionCode: option.regionCode,
+      phoneNumberUtility: phoneNumberUtility
     ) {
       if rawGroups.first == ccDigits.count {
         return true
@@ -2465,16 +2671,18 @@ enum CountryCodeResolver {
     }
 
     let nationalString = parsed.adjustedNationalNumber()
-    let matchesEmbeddedDigits =
-      rawDigits == ccString + nationalString
-      || rawDigits == ccString + "0" + nationalString
-    guard matchesEmbeddedDigits && nationalString.count >= 7 else {
-      return nil
-    }
-
     guard
+      nationalString.count >= 7,
       let region = AddressBookCountryProfile.resolveRegion(
         for: parsed,
+        phoneNumberUtility: phoneNumberUtility
+      ),
+      hasStrippedEmbeddedCallingCode(
+        rawDigits: rawDigits,
+        ccDigits: ccString,
+        nationalDigits: nationalString,
+        callingCode: parsed.countryCode,
+        regionCode: region,
         phoneNumberUtility: phoneNumberUtility
       )
     else {
@@ -2583,7 +2791,11 @@ enum CountryCodeResolver {
         continue
       }
 
-      let subscriberDigits = extractSubscriberDigits(from: rawDigits, for: parsed)
+      let subscriberDigits = extractSubscriberDigits(
+        from: rawDigits,
+        for: parsed,
+        phoneNumberUtility: phoneNumberUtility
+      )
       guard
         isInternationallyFormattable(
           parsed,

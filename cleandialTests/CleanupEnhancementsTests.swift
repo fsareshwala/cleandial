@@ -6550,4 +6550,143 @@ struct CleanupEnhancementsTests {
     #expect(richMerged.contactRelations.count == 1)
     #expect(richMerged.contactRelations[0].value.name == "Alex")
   }
+
+  @Test
+  func resolverAndOverridesEnforceNonZeroAndMultiDigitTrunkPrefixGroupBoundaries() throws {
+    // 1. Mid-group post-IDD calling-code + non-'0' / multi-digit trunk-prefix slices are rejected
+    // across automatic inference (in-pool and out-of-pool mobile fallback) and manual overrides.
+    let rejectedPostIDDSlices:
+      [(raw: String, defaults: [String], pinned: [String], overrideRegion: String)] = [
+        ("011 (114) 155-550100", ["US", "CA"], ["US", "CA"], "US"),
+        ("00 (360) 620-123-4567", ["US", "HU"], ["HU"], "HU"),
+        ("00 37 086 1234567", ["US", "LT"], ["LT"], "LT"),
+        ("011 69 212 351234", ["US", "MH"], ["MH"], "MH"),
+        ("00 37 580 29 123 4567", ["US", "BY"], ["BY"], "BY"),
+        ("810 37 58 29 123 4567", ["US", "BY"], ["BY"], "BY"),
+        ("810 37 580 29 123 4567", ["US", "BY"], ["BY"], "BY"),
+        ("810 (789) 161-23-4567", ["US", "RU"], ["RU"], "RU"),
+      ]
+
+    for sliceCase in rejectedPostIDDSlices {
+      let card = makeTestCNContact(
+        givenName: "MidGroup",
+        familyName: "TrunkIDDSlice",
+        phones: [(label: CNLabelWork, value: sliceCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      for defaultRegion in sliceCase.defaults {
+        #expect(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: defaultRegion
+          ) == nil
+        )
+        #expect(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: defaultRegion,
+            pinnedRegionCodes: sliceCase.pinned
+          ) == nil
+        )
+      }
+
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: sliceCase.overrideRegion
+        ) == nil
+      )
+    }
+
+    // 2. Mid-group embedded calling-code + non-'0' / multi-digit trunk-prefix slices without IDD
+    // are also rejected for the sliced territory in both automatic inference and manual overrides.
+    let rejectedEmbeddedSlices: [(raw: String, region: String)] = [
+      ("(114) 155-550100", "US"),
+      ("(360) 620-123-4567", "HU"),
+      ("(3708) 612-34567", "LT"),
+      ("(3758) 029-123-4567", "BY"),
+      ("(6921) 235-1234", "MH"),
+      ("(789) 161-23-4567", "RU"),
+    ]
+
+    for sliceCase in rejectedEmbeddedSlices {
+      let card = makeTestCNContact(
+        givenName: "MidGroup",
+        familyName: "EmbeddedTrunkSlice",
+        phones: [(label: CNLabelWork, value: sliceCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+
+      for defaultRegion in ["US", sliceCase.region] {
+        if let resolution = CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: [sliceCase.region]
+        ) {
+          #expect(resolution.selectedCandidate.regionCode != sliceCase.region)
+          #expect(
+            !resolution.candidates.contains(where: { candidate in
+              return candidate.regionCode == sliceCase.region
+            })
+          )
+        }
+      }
+
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: sliceCase.region
+        ) == nil
+      )
+    }
+
+    // 3. Valid group-aligned embedded calling-code + trunk-prefix inputs resolve cleanly across
+    // active-pool inference, out-of-pool detection (mobile and landline), and manual overrides.
+    let alignedEmbeddedTrunkCases: [(raw: String, region: String, expectedE164: String)] = [
+      ("36 (06) 20 123 4567", "HU", "+36201234567"),
+      ("36 (06) 1 234 5678", "HU", "+3612345678"),
+      ("370 (8) 612 34567", "LT", "+37061234567"),
+      ("375 (80) 29 123 4567", "BY", "+375291234567"),
+      ("7 (8) 916 123-45-67", "RU", "+79161234567"),
+      ("44 (0) 20 7946 0958", "GB", "+442079460958"),
+    ]
+
+    for alignedCase in alignedEmbeddedTrunkCases {
+      let card = makeTestCNContact(
+        givenName: "Aligned",
+        familyName: "TrunkPrefix",
+        phones: [(label: CNLabelWork, value: alignedCase.raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+
+      let inPool = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: "US",
+          pinnedRegionCodes: [alignedCase.region]
+        )
+      )
+      #expect(inPool.confidence == .high)
+      #expect(inPool.selectedCandidate.regionCode == alignedCase.region)
+      #expect(inPool.selectedCandidate.e164 == alignedCase.expectedE164)
+
+      let outOfPool = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: "US"
+        )
+      )
+      #expect(outOfPool.selectedCandidate.regionCode == alignedCase.region)
+      #expect(outOfPool.selectedCandidate.e164 == alignedCase.expectedE164)
+
+      let overrideCandidate = try #require(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: alignedCase.region
+        )
+      )
+      #expect(overrideCandidate.regionCode == alignedCase.region)
+      #expect(overrideCandidate.e164 == alignedCase.expectedE164)
+    }
+  }
 }
