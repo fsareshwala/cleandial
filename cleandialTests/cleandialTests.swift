@@ -2041,23 +2041,29 @@ struct CountryCodeInferenceTests {
     )
 
     // UK Sheffield "0114 312 3456" is not misread as NANP "011" -> Austria +43; and manual override
-    // on "00 91 77009 00123" to GB produces valid GB +44 (never a chimeric GB +91 candidate),
-    // while invalid/wrong-territory overrides ("415-555-0100" -> JM, "9810123456" -> US) return nil.
+    // on "00 91 74001 23456" restricts IDD overrides to matching +91 (IN) rather than rewriting
+    // +91 into GB +44, while invalid/wrong-territory overrides return nil.
     let sheffield = CountryCodeResolver.resolve(
       for: makeContact(phoneNumber: "0114 312 3456"),
       defaultRegionCode: "US"
     )
     #expect(sheffield?.selectedCandidate.regionCode != "AT")
 
-    let overrideGB = try! #require(
+    #expect(
       CountryCodeResolver.makeOverrideCandidate(
         for: makeContact(phoneNumber: "00 91 74001 23456"),
         regionCode: "GB"
+      ) == nil
+    )
+    let overrideIN = try! #require(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: makeContact(phoneNumber: "00 91 74001 23456"),
+        regionCode: "IN"
       )
     )
-    #expect(overrideGB.regionCode == "GB")
-    #expect(overrideGB.callingCode == 44)
-    #expect(overrideGB.e164 == "+447400123456")
+    #expect(overrideIN.regionCode == "IN")
+    #expect(overrideIN.callingCode == 91)
+    #expect(overrideIN.e164 == "+917400123456")
 
     #expect(
       CountryCodeResolver.makeOverrideCandidate(

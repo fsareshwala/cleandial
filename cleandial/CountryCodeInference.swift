@@ -806,6 +806,7 @@ enum CountryCodeResolver {
 
       guard
         !callingDigits.isEmpty,
+        callingDigits.first != "0",
         callingDigits.count <= 3,
         let callingCode = UInt64(callingDigits),
         phoneNumberUtility.mainCountry(forCode: callingCode) != nil
@@ -841,9 +842,15 @@ enum CountryCodeResolver {
   /// Normalizes punctuation or spaces immediately following a leading `+` (e.g., `"+ 44 ..."`,
   /// `"+(91) ..."`) and rewrites compact or RFC 3966 extensions (`";ext=123"`, `"x123"`) into
   /// `" ext. <digits>"` so `PhoneNumberKit` extracts calling codes and extensions reliably.
-  static func normalizeExtensionForParsing(_ sanitized: String) -> String {
+  static func normalizeExtensionForParsing(
+    _ sanitized: String,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> String {
     let split = splitPhoneBodyAndExtension(from: sanitized)
-    let normalizedBody = normalizeExplicitPlusPrefixForParsing(split.body)
+    let normalizedBody = normalizeExplicitPlusPrefixForParsing(
+      split.body,
+      phoneNumberUtility: phoneNumberUtility
+    )
     if let ext = split.extensionDigits, !ext.isEmpty {
       return "\(normalizedBody) ext. \(ext)"
     }
@@ -1217,6 +1224,44 @@ enum CountryCodeResolver {
       return nil
     }
 
+    if hasExplicitPlusPrefix(sanitized) {
+      let normalizedPlus = normalizeExtensionForParsing(
+        sanitized,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      guard
+        normalizedPlus.hasPrefix("+"),
+        let plusParsed = try? phoneNumberUtility.parse(
+          normalizedPlus,
+          withRegion: upper,
+          ignoreType: false
+        ),
+        plusParsed.countryCode == option.callingCode,
+        isValidExplicitPlusParse(
+          plusParsed,
+          forSanitized: sanitized,
+          phoneNumberUtility: phoneNumberUtility
+        ),
+        numberBelongsToTerritory(
+          plusParsed,
+          regionCode: upper,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      else {
+        return nil
+      }
+
+      return CountryCodeCandidate(
+        regionCode: upper,
+        callingCode: option.callingCode,
+        parsedPhoneNumber: plusParsed,
+        e164: phoneNumberUtility.format(plusParsed, toType: .e164),
+        internationalPreview: phoneNumberUtility.format(plusParsed, toType: .international),
+        score: 100,
+        reason: "Selected \(option.localizedName)"
+      )
+    }
+
     let split = splitPhoneBodyAndExtension(from: sanitized)
     let extensionSuffix: String
     if let ext = split.extensionDigits, !ext.isEmpty {
@@ -1233,6 +1278,7 @@ enum CountryCodeResolver {
       withRegion: upper,
       ignoreType: false
     ),
+      strictParsed.countryCode == option.callingCode,
       numberBelongsToTerritory(
         strictParsed,
         regionCode: upper,
@@ -1242,7 +1288,8 @@ enum CountryCodeResolver {
         strictParsed,
         option: option,
         rawDigits: rawDigits,
-        rawGroups: rawGroups
+        rawGroups: rawGroups,
+        phoneNumberUtility: phoneNumberUtility
       )
     {
       if (strictParsed.numberExtension ?? "") != (split.extensionDigits ?? "") {
@@ -1272,6 +1319,7 @@ enum CountryCodeResolver {
     }
 
     var candidateDigitVariants: [String] = []
+    var isRecognizedIDDInternational = false
     if rawDigits.hasPrefix("00") && !rawDigits.hasPrefix("000") && rawDigits.count > 4 {
       for prefixLen in [3, 4, 5] {
         guard rawDigits.count - prefixLen >= 7 else {
@@ -1306,9 +1354,12 @@ enum CountryCodeResolver {
           let ccLength = String(existingIntl.countryCode).count
           let isCCGroupAligned = (rawGroups.count <= 2 || rawGroups[1] == ccLength)
           if isCCGroupAligned {
-            let subscriber = existingIntl.adjustedNationalNumber()
-            if !subscriber.isEmpty {
-              candidateDigitVariants.append(subscriber)
+            isRecognizedIDDInternational = true
+            if existingIntl.countryCode == option.callingCode {
+              let subscriber = existingIntl.adjustedNationalNumber()
+              if !subscriber.isEmpty {
+                candidateDigitVariants.append(subscriber)
+              }
             }
           }
         }
@@ -1329,9 +1380,12 @@ enum CountryCodeResolver {
       {
         let ccLength = String(existingIntl.countryCode).count
         if isPlainZeroZeroOverrideGroupAligned(ccLength: ccLength, rawGroups: rawGroups) {
-          let subscriber = existingIntl.adjustedNationalNumber()
-          if !subscriber.isEmpty {
-            candidateDigitVariants.append(subscriber)
+          isRecognizedIDDInternational = true
+          if existingIntl.countryCode == option.callingCode {
+            let subscriber = existingIntl.adjustedNationalNumber()
+            if !subscriber.isEmpty {
+              candidateDigitVariants.append(subscriber)
+            }
           }
         }
       }
@@ -1356,24 +1410,29 @@ enum CountryCodeResolver {
         let ccLength = String(existingIntl.countryCode).count
         let isCCGroupAligned = (rawGroups.count <= 2 || rawGroups[1] == ccLength)
         if isCCGroupAligned {
-          let subscriber = existingIntl.adjustedNationalNumber()
-          if !subscriber.isEmpty {
-            candidateDigitVariants.append(subscriber)
+          isRecognizedIDDInternational = true
+          if existingIntl.countryCode == option.callingCode {
+            let subscriber = existingIntl.adjustedNationalNumber()
+            if !subscriber.isEmpty {
+              candidateDigitVariants.append(subscriber)
+            }
           }
         }
       }
     }
 
-    if rawDigits.hasPrefix("0") && !rawDigits.hasPrefix("00") && rawDigits.count > 1 {
-      if option.callingCode == 39 {
-        // Italian landline E.164 numbers retain their leading '0'.
-        candidateDigitVariants.append(rawDigits)
+    if !isRecognizedIDDInternational && !rawDigits.hasPrefix("00") {
+      if rawDigits.hasPrefix("0") && rawDigits.count > 1 {
+        if option.callingCode == 39 {
+          // Italian landline E.164 numbers retain their leading '0'.
+          candidateDigitVariants.append(rawDigits)
+        }
+
+        candidateDigitVariants.append(String(rawDigits.dropFirst()))
       }
 
-      candidateDigitVariants.append(String(rawDigits.dropFirst()))
+      candidateDigitVariants.append(rawDigits)
     }
-
-    candidateDigitVariants.append(rawDigits)
 
     for variant in candidateDigitVariants {
       guard !variant.isEmpty else {
@@ -2060,7 +2119,8 @@ enum CountryCodeResolver {
     _ parsed: PhoneNumber,
     option: CountryOption,
     rawDigits: String,
-    rawGroups: [Int]
+    rawGroups: [Int],
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Bool {
     if rawGroups.count <= 1 {
       return true
@@ -2070,16 +2130,28 @@ enum CountryCodeResolver {
     let nationalDigits = parsed.adjustedNationalNumber()
     let ccAndNational = ccDigits + nationalDigits
 
-    if rawDigits.hasPrefix("00") && rawDigits.hasSuffix(ccAndNational) {
-      let iddLen = rawDigits.count - ccAndNational.count
-      if iddLen == 2 {
-        return isPlainZeroZeroOverrideGroupAligned(
-          ccLength: ccDigits.count,
-          rawGroups: rawGroups
-        )
+    if rawDigits.hasSuffix(ccAndNational) && rawDigits.count > ccAndNational.count {
+      let iddPrefix = String(rawDigits.dropLast(ccAndNational.count))
+      let iddLen = iddPrefix.count
+      var strippedIDD = false
+      if iddPrefix.hasPrefix("00") || iddPrefix == "011" {
+        strippedIDD = true
+      } else if let pattern = phoneNumberUtility.metadata(for: option.regionCode)?
+        .internationalPrefix,
+        !pattern.isEmpty,
+        matchesEntirePattern(pattern, in: iddPrefix)
+      {
+        strippedIDD = true
       }
 
-      if iddLen >= 3 {
+      if strippedIDD {
+        if iddPrefix == "00" {
+          return isPlainZeroZeroOverrideGroupAligned(
+            ccLength: ccDigits.count,
+            rawGroups: rawGroups
+          )
+        }
+
         if rawGroups.first == iddLen
           && (rawGroups.count <= 2 || rawGroups[1] == ccDigits.count)
         {
@@ -2087,16 +2159,6 @@ enum CountryCodeResolver {
         } else {
           return false
         }
-      }
-    }
-
-    if rawDigits.hasPrefix("011") && rawDigits == "011" + ccAndNational {
-      if rawGroups.first == 3
-        && (rawGroups.count <= 2 || rawGroups[1] == ccDigits.count)
-      {
-        return true
-      } else {
-        return false
       }
     }
 

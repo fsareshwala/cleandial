@@ -5620,4 +5620,199 @@ struct CleanupEnhancementsTests {
     #expect(twoPointsItem.detailSummary == "No name • +1 more field")
     #expect(threePointsItem.detailSummary == "No name • +2 more fields")
   }
+
+  @Test
+  func makeOverrideCandidatePreservesExplicitPlusAndDialedIDDCallingCodes() throws {
+    // 1. Explicit '+' / '(+CC)' / '+(CC)' / '[+CC]' / '+[CC]' inputs validate territory and
+    // calling code without falling through to rawDigits prepending.
+    let usPlusVariants = [
+      "+1 805-555-0199",
+      "[+1] 805-555-0199",
+      "(+1) 805-555-0199",
+      "+(1) 805-555-0199",
+      "+[1] 805-555-0199",
+    ]
+    for raw in usPlusVariants {
+      let card = makeTestCNContact(
+        givenName: "Santa",
+        familyName: "Barbara",
+        phones: [(label: CNLabelPhoneNumberMobile, value: raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let usCandidate = try #require(
+        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "US")
+      )
+      #expect(usCandidate.regionCode == "US")
+      #expect(usCandidate.e164 == "+18055550199")
+      #expect(CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "CN") == nil)
+      #expect(CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "CA") == nil)
+      #expect(CountryCodeResolver.compatibleOverrideRegionCodes(for: contact) == ["US"])
+    }
+
+    let sharedNanpPlusVariants = [
+      "+1 800-555-0199",
+      "(+1) 800-555-0199",
+      "+(1) 800-555-0199",
+      "[+1] 800-555-0199",
+      "+[1] 800-555-0199",
+    ]
+    for raw in sharedNanpPlusVariants {
+      let card = makeTestCNContact(
+        givenName: "Shared",
+        familyName: "TollFree",
+        phones: [(label: CNLabelWork, value: raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let caCandidate = try #require(
+        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "CA")
+      )
+      #expect(caCandidate.regionCode == "CA")
+      #expect(caCandidate.e164 == "+18005550199")
+      #expect(CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "RU") == nil)
+      #expect(CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "CN") == nil)
+    }
+
+    let sgPlusCard = makeTestCNContact(
+      givenName: "Singapore",
+      familyName: "Direct",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "+65 9234 3456"),
+        (label: CNLabelWork, value: "[+1] 800-555-0199 ext. 42"),
+      ]
+    )
+    let sgPlusContact = Contact(
+      deviceContact: sgPlusCard,
+      devicePhoneNumber: sgPlusCard.phoneNumbers[0]
+    )
+    let sgCandidate = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: sgPlusContact, regionCode: "SG")
+    )
+    #expect(sgCandidate.e164 == "+6592343456")
+    #expect(CountryCodeResolver.makeOverrideCandidate(for: sgPlusContact, regionCode: "US") == nil)
+    #expect(CountryCodeResolver.compatibleOverrideRegionCodes(for: sgPlusContact) == ["SG"])
+
+    let bracketedExtContact = Contact(
+      deviceContact: sgPlusCard,
+      devicePhoneNumber: sgPlusCard.phoneNumbers[1]
+    )
+    let caExtCandidate = try #require(
+      CountryCodeResolver.makeOverrideCandidate(for: bracketedExtContact, regionCode: "CA")
+    )
+    #expect(caExtCandidate.e164 == "+18005550199")
+    #expect(caExtCandidate.parsedPhoneNumber.numberExtension == "42")
+
+    // 2. Malformed explicit '+' / '(+...)' / '[+...]' inputs are strictly rejected across all
+    // regions without falling back to rawDigits.
+    let malformedPlusInputs = [
+      "+07400 123456",
+      "(+0) 7400 123456",
+      "[+0] 7400 123456",
+      "+(0) 7400 123456",
+      "(+415) 555-0100",
+      "[+415] 555-0100",
+      "+(415) 555-0100",
+      "+[415] 555-0100",
+      "(+1 800) 555-0199",
+      "+(1 800) 555-0199",
+      "[+1 800] 555-0199",
+    ]
+    for malformed in malformedPlusInputs {
+      let card = makeTestCNContact(
+        givenName: "Malformed",
+        familyName: "Plus",
+        phones: [(label: CNLabelWork, value: malformed)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      #expect(CountryCodeResolver.compatibleOverrideRegionCodes(for: contact).isEmpty)
+    }
+
+    // 3. Explicit IDD international dial strings ("00", "00CC", "011", "0011") never replace their
+    // dialed calling code with unrelated calling codes (+44 -> +1/+91 or +1 -> +7/+86).
+    let ukLondonIDDInputs = [
+      "00 44 20 7946 0958",
+      "0044 20 7946 0958",
+      "011 44 20 7946 0958",
+      "0011 44 20 7946 0958",
+      "00 44 7400 123456",
+    ]
+    for raw in ukLondonIDDInputs {
+      let card = makeTestCNContact(
+        givenName: "London",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: raw)]
+      )
+      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let gb = try #require(
+        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "GB")
+      )
+      #expect(gb.callingCode == 44)
+      #expect(CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "US") == nil)
+      #expect(CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "IN") == nil)
+
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(for: contact)
+      #expect(compatible == ["GB"])
+    }
+
+    let nanp011Card = makeTestCNContact(
+      givenName: "TollFree",
+      familyName: "IDD",
+      phones: [(label: CNLabelWork, value: "011 1 800 555 0199")]
+    )
+    let nanp011Contact = Contact(
+      deviceContact: nanp011Card,
+      devicePhoneNumber: nanp011Card.phoneNumbers[0]
+    )
+    let compatibleNanp = CountryCodeResolver.compatibleOverrideRegionCodes(for: nanp011Contact)
+    #expect(compatibleNanp.isSuperset(of: ["US", "CA"]))
+    #expect(!compatibleNanp.contains("RU"))
+    #expect(!compatibleNanp.contains("KZ"))
+    #expect(!compatibleNanp.contains("CN"))
+    for matchedRegion in compatibleNanp {
+      let option = try #require(CountryCatalog.option(for: matchedRegion))
+      #expect(option.callingCode == 1)
+    }
+
+    // 4. Genuine national numbers (with or without leading trunk '0') still allow valid overrides.
+    let nationalCard = makeTestCNContact(
+      givenName: "National",
+      familyName: "Numbers",
+      phones: [
+        (label: CNLabelWork, value: "0114 312 3456"),
+        (label: CNLabelPhoneNumberMobile, value: "7400 123456"),
+        (label: CNLabelWork, value: "800 555 0199"),
+      ]
+    )
+    let sheffieldNational = Contact(
+      deviceContact: nationalCard,
+      devicePhoneNumber: nationalCard.phoneNumbers[0]
+    )
+    let bare7400 = Contact(
+      deviceContact: nationalCard,
+      devicePhoneNumber: nationalCard.phoneNumbers[1]
+    )
+    let bare800 = Contact(
+      deviceContact: nationalCard,
+      devicePhoneNumber: nationalCard.phoneNumbers[2]
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(for: sheffieldNational, regionCode: "GB")?.e164
+        == "+441143123456"
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(for: bare7400, regionCode: "GB")?.e164
+        == "+447400123456"
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(for: bare7400, regionCode: "IN")?.e164
+        == "+917400123456"
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(for: bare800, regionCode: "CA")?.e164
+        == "+18005550199"
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(for: bare800, regionCode: "RU")?.e164
+        == "+78005550199"
+    )
+  }
 }
