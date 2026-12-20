@@ -38,15 +38,25 @@ struct Contact: Identifiable, @unchecked Sendable {
     self.isChecked = isChecked
     self.phoneNumberUtility = phoneNumberUtility
 
-    let formattedFullName = CNContactFormatter.string(from: deviceContact, style: .fullName)?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let formattedFullName: String?
+    if let rawFullName = CNContactFormatter.string(from: deviceContact, style: .fullName) {
+      formattedFullName = CountryCodeResolver.trimInvisibleAndWhitespace(rawFullName)
+    } else {
+      formattedFullName = nil
+    }
+
     let resolvedName: String
     if let formattedFullName, !formattedFullName.isEmpty {
       resolvedName = formattedFullName
-    } else if deviceContact.isKeyAvailable(CNContactOrganizationNameKey),
-      !deviceContact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    {
-      resolvedName = deviceContact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+    } else if deviceContact.isKeyAvailable(CNContactOrganizationNameKey) {
+      let trimmedOrg = CountryCodeResolver.trimInvisibleAndWhitespace(
+        deviceContact.organizationName
+      )
+      if !trimmedOrg.isEmpty {
+        resolvedName = trimmedOrg
+      } else {
+        resolvedName = "Unknown name"
+      }
     } else {
       resolvedName = "Unknown name"
     }
@@ -166,7 +176,7 @@ struct Contact: Identifiable, @unchecked Sendable {
   }
 
   static func makeInitials(from fullName: String) -> String {
-    let trimmed = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(fullName)
     guard !trimmed.isEmpty && trimmed != "Unknown name" else {
       return "#"
     }

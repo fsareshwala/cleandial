@@ -458,10 +458,51 @@ enum CountryCodeResolver {
 
   /// Invisible Unicode bidi/directional and zero-width scalars often inserted by iOS Contacts/WhatsApp.
   private static let directionalFormatScalars: Set<UInt32> = [
+    0x061C,
     0x200B, 0x200C, 0x200D, 0x200E, 0x200F,
     0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+    0x2060,
     0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF,
   ]
+
+  /// Trims leading and trailing whitespace/newlines as well as invisible Unicode directional and
+  /// zero-width format scalars, returning `""` when `raw` contains no visible characters while
+  /// preserving internal joiners (`U+200C` ZWNJ / `U+200D` ZWJ) inside real names or emoji.
+  static func trimInvisibleAndWhitespace(_ raw: String) -> String {
+    let scalars = raw.unicodeScalars
+    var start = scalars.startIndex
+    while start < scalars.endIndex && isWhitespaceOrInvisibleFormatScalar(scalars[start]) {
+      start = scalars.index(after: start)
+    }
+
+    if start == scalars.endIndex {
+      return ""
+    }
+
+    var end = scalars.endIndex
+    while end > start {
+      let prev = scalars.index(before: end)
+      if isWhitespaceOrInvisibleFormatScalar(scalars[prev]) {
+        end = prev
+      } else {
+        break
+      }
+    }
+
+    return String(scalars[start..<end])
+  }
+
+  private static func isWhitespaceOrInvisibleFormatScalar(_ scalar: UnicodeScalar) -> Bool {
+    if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+      return true
+    }
+
+    if directionalFormatScalars.contains(scalar.value) {
+      return true
+    }
+
+    return false
+  }
 
   static func sanitizeRawPhoneString(_ raw: String) -> String {
     var output = ""

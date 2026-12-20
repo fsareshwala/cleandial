@@ -734,7 +734,7 @@ enum CardPolishEngine {
 
     for entry in emails {
       let raw = String(entry.value)
-      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
       guard !trimmed.isEmpty else {
         blankRemovedCount += 1
         continue
@@ -1456,14 +1456,14 @@ enum CardPolishEngine {
 
   fileprivate static func displayTitle(for contact: CNContact) -> String {
     if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
-      let trimmed = formatted.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(formatted)
       if !trimmed.isEmpty {
         return trimmed
       }
     }
 
     if contact.isKeyAvailable(CNContactOrganizationNameKey) {
-      let org = contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+      let org = CountryCodeResolver.trimInvisibleAndWhitespace(contact.organizationName)
       if !org.isEmpty {
         return org
       }
@@ -1471,7 +1471,7 @@ enum CardPolishEngine {
 
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for email in contact.emailAddresses {
-        let val = String(email.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        let val = CountryCodeResolver.trimInvisibleAndWhitespace(String(email.value))
         if !val.isEmpty {
           return val
         }
@@ -1480,7 +1480,7 @@ enum CardPolishEngine {
 
     if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
       for phone in contact.phoneNumbers {
-        let val = phone.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let val = CountryCodeResolver.sanitizeRawPhoneString(phone.value.stringValue)
         if !val.isEmpty {
           return val
         }
@@ -1627,7 +1627,7 @@ enum IncompleteCardsEngine {
 
     for (key, extractor) in keysAndExtractors {
       if contact.isKeyAvailable(key) {
-        if !extractor(contact).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !CountryCodeResolver.trimInvisibleAndWhitespace(extractor(contact)).isEmpty {
           return true
         }
       }
@@ -1646,7 +1646,7 @@ enum IncompleteCardsEngine {
 
     for (key, extractor) in keysAndExtractors {
       if contact.isKeyAvailable(key) {
-        if !extractor(contact).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !CountryCodeResolver.trimInvisibleAndWhitespace(extractor(contact)).isEmpty {
           return true
         }
       }
@@ -1656,15 +1656,15 @@ enum IncompleteCardsEngine {
   }
 
   static func isNonEmptySocialProfile(_ profile: CNSocialProfile) -> Bool {
-    if !profile.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if !CountryCodeResolver.trimInvisibleAndWhitespace(profile.username).isEmpty {
       return true
     }
 
-    if !profile.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if !CountryCodeResolver.trimInvisibleAndWhitespace(profile.urlString).isEmpty {
       return true
     }
 
-    if !profile.userIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if !CountryCodeResolver.trimInvisibleAndWhitespace(profile.userIdentifier).isEmpty {
       return true
     }
 
@@ -1672,7 +1672,7 @@ enum IncompleteCardsEngine {
   }
 
   static func isNonEmptyInstantMessage(_ address: CNInstantMessageAddress) -> Bool {
-    if address.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if CountryCodeResolver.trimInvisibleAndWhitespace(address.username).isEmpty {
       return false
     } else {
       return true
@@ -1680,7 +1680,7 @@ enum IncompleteCardsEngine {
   }
 
   static func isNonEmptyContactRelation(_ relation: CNContactRelation) -> Bool {
-    if relation.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if CountryCodeResolver.trimInvisibleAndWhitespace(relation.name).isEmpty {
       return false
     } else {
       return true
@@ -1720,12 +1720,12 @@ enum IncompleteCardsEngine {
     }
 
     return contact.phoneNumbers.compactMap { entry in
-      let trimmed = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      if CountryCodeResolver.sanitizeRawPhoneString(trimmed).isEmpty {
+      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(entry.value.stringValue)
+      if sanitized.isEmpty {
         return nil
       }
 
-      return trimmed
+      return sanitized
     }
   }
 
@@ -1735,7 +1735,7 @@ enum IncompleteCardsEngine {
     }
 
     return contact.emailAddresses.compactMap { entry in
-      let trimmed = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
       if trimmed.isEmpty {
         return nil
       }
@@ -1756,7 +1756,7 @@ enum IncompleteCardsEngine {
         addr.state, addr.postalCode, addr.country, addr.isoCountryCode,
       ]
       for field in fields {
-        if !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !CountryCodeResolver.trimInvisibleAndWhitespace(field).isEmpty {
           return true
         }
       }
@@ -1768,7 +1768,7 @@ enum IncompleteCardsEngine {
   private static func hasAnyURLSocialOrIM(_ contact: CNContact) -> Bool {
     if contact.isKeyAvailable(CNContactUrlAddressesKey) {
       for entry in contact.urlAddresses {
-        if !String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value)).isEmpty {
           return true
         }
       }

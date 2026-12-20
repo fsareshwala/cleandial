@@ -6871,4 +6871,178 @@ struct CleanupEnhancementsTests {
     #expect(mergedThree.nonGregorianBirthday?.month == 2)
     #expect(mergedThree.nonGregorianBirthday?.day == 14)
   }
+
+  @Test
+  func fallbackDisplayTitlesSkipDirectionalAndZeroWidthOnlySlotsAcrossAllEngines() throws {
+    // 1. CardPolishEngine: nameless card with leading directional-mark-only phone/email/name/org
+    // slots ("  \u{200E} ", "\u{200B}", "\u{FEFF}") skips invisible slots and renders the clean
+    // visible phone ("+44 7400 123456") as both displayName and proposedDisplayName.
+    let polishNamelessMutable = CNMutableContact()
+    polishNamelessMutable.givenName = "  \u{200B} "
+    polishNamelessMutable.organizationName = "\u{FEFF}"
+    polishNamelessMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "  \u{200E} " as NSString)
+    ]
+    polishNamelessMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "  \u{200E} ")),
+      CNLabeledValue(
+        label: nil,
+        value: CNPhoneNumber(stringValue: "\u{202A}+44 7400 123456\u{202C}")
+      ),
+    ]
+    let polishNamelessCard = polishNamelessMutable.copy() as! CNContact
+
+    let polishItem = try #require(
+      CardPolishEngine.detectItems(from: [polishNamelessCard], defaultRegionCode: "GB").first
+    )
+    #expect(polishItem.displayName == "+44 7400 123456")
+    #expect(polishItem.proposedDisplayName == "+44 7400 123456")
+    #expect(polishItem.initials == "41")
+    #expect(polishItem.updatedMutableContact.emailAddresses.isEmpty)
+
+    // 2. IncompleteCardsEngine: nameless card with leading invisible phone/email slots falls back
+    // to sanitized visible phone; card with only directional/zero-width marks across all fields
+    // classifies as .blankGhost rather than an invisible-titled card.
+    let incompleteNamelessMutable = CNMutableContact()
+    incompleteNamelessMutable.givenName = "\u{200E}"
+    incompleteNamelessMutable.organizationName = " \u{2060} "
+    incompleteNamelessMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "  \u{200E} ")),
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "\u{200E}+44 7400 123456\u{200F}")
+      ),
+    ]
+    incompleteNamelessMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: " \u{200B} " as NSString)
+    ]
+    let incompleteNamelessCard = incompleteNamelessMutable.copy() as! CNContact
+
+    let invisibleGhostMutable = CNMutableContact()
+    invisibleGhostMutable.givenName = " \u{200E} "
+    invisibleGhostMutable.familyName = "\u{200B}"
+    invisibleGhostMutable.organizationName = "\u{FEFF}"
+    invisibleGhostMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: " \u{061C} " as NSString)
+    ]
+    invisibleGhostMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: " \u{200E} "))
+    ]
+    let invisibleGhostCard = invisibleGhostMutable.copy() as! CNContact
+
+    let incompleteItems = IncompleteCardsEngine.detectItems(
+      from: [incompleteNamelessCard, invisibleGhostCard]
+    )
+    #expect(incompleteItems.count == 2)
+
+    let namelessIncompleteItem = try #require(
+      incompleteItems.first(where: { item in
+        return item.id == incompleteNamelessCard.identifier
+      })
+    )
+    #expect(namelessIncompleteItem.kind == .namelessContact)
+    #expect(namelessIncompleteItem.displayTitle == "+44 7400 123456")
+
+    let ghostIncompleteItem = try #require(
+      incompleteItems.first(where: { item in
+        return item.id == invisibleGhostCard.identifier
+      })
+    )
+    #expect(ghostIncompleteItem.kind == .blankGhost)
+    #expect(ghostIncompleteItem.displayTitle == "Empty Contact Card")
+
+    // 3. ContactMerger: duplicate nameless cards with directional/zero-width-only name/org/email
+    // and leading phone slot render sanitized visible phone titles in mergedPreview and summaries.
+    let dupCardAMutable = CNMutableContact()
+    dupCardAMutable.givenName = "\u{200E}"
+    dupCardAMutable.organizationName = "\u{200B}"
+    dupCardAMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: " \u{200E} " as NSString)
+    ]
+    dupCardAMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "  \u{200E} ")),
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "\u{202A}+44 7400 123456\u{202C}")
+      ),
+    ]
+    let dupCardA = dupCardAMutable.copy() as! CNContact
+
+    let dupCardBMutable = CNMutableContact()
+    dupCardBMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+44 7400 123456")
+      )
+    ]
+    let dupCardB = dupCardBMutable.copy() as! CNContact
+
+    let dupGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [dupCardA, dupCardB],
+        defaultRegionCode: "GB"
+      ).first
+    )
+    #expect(dupGroup.mergedPreview.displayName == "+44 7400 123456")
+    #expect(dupGroup.mergedPreview.emails.isEmpty)
+    for summary in dupGroup.sourceSummaries {
+      #expect(summary.displayName == "+44 7400 123456")
+      #expect(summary.selectableName == nil)
+      #expect(summary.emailSummaries.isEmpty)
+    }
+
+    // 4. Contact.init & InvalidNumberAnalyzer: directional/zero-width-only person name falls back
+    // to visible organizationName or "Unknown name" while preserving internal ZWJ in emoji names,
+    // and misplaced email repair strips bidi wrappers cleanly.
+    let bidiNameWithOrgMutable = CNMutableContact()
+    bidiNameWithOrgMutable.givenName = " \u{200E} "
+    bidiNameWithOrgMutable.organizationName = "\u{202A}Clean Dial Ops\u{202C}"
+    bidiNameWithOrgMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNPhoneNumber(stringValue: "\u{200E}ops@cleandial.app\u{202C}")
+      )
+    ]
+    let bidiNameWithOrgCard = bidiNameWithOrgMutable.copy() as! CNContact
+    let bidiOrgContact = Contact(
+      deviceContact: bidiNameWithOrgCard,
+      devicePhoneNumber: bidiNameWithOrgCard.phoneNumbers[0]
+    )
+    #expect(bidiOrgContact.name == "Clean Dial Ops")
+    #expect(bidiOrgContact.initials == "CO")
+
+    let invalidItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: bidiOrgContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(invalidItem.repairAction == .moveToEmail(email: "ops@cleandial.app"))
+
+    let bidiUnknownMutable = CNMutableContact()
+    bidiUnknownMutable.givenName = "\u{200B}"
+    bidiUnknownMutable.organizationName = "\u{FEFF}"
+    bidiUnknownMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "12"))
+    ]
+    let bidiUnknownCard = bidiUnknownMutable.copy() as! CNContact
+    let bidiUnknownContact = Contact(
+      deviceContact: bidiUnknownCard,
+      devicePhoneNumber: bidiUnknownCard.phoneNumbers[0]
+    )
+    #expect(bidiUnknownContact.name == "Unknown name")
+    #expect(bidiUnknownContact.initials == "#")
+
+    let zwjEmojiMutable = CNMutableContact()
+    zwjEmojiMutable.givenName = "👩🏽‍💻 Maya"
+    zwjEmojiMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "+14155550195"))
+    ]
+    let zwjEmojiCard = zwjEmojiMutable.copy() as! CNContact
+    let zwjEmojiContact = Contact(
+      deviceContact: zwjEmojiCard,
+      devicePhoneNumber: zwjEmojiCard.phoneNumbers[0]
+    )
+    #expect(zwjEmojiContact.name == "👩🏽‍💻 Maya")
+  }
 }

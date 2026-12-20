@@ -286,9 +286,9 @@ enum InvalidNumberAnalyzer {
   // MARK: - Detection Helpers
 
   private static func detectEmailAddress(in raw: String) -> String? {
-    var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    var candidate = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
     if candidate.lowercased().hasPrefix("mailto:") {
-      candidate = String(candidate.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+      candidate = CountryCodeResolver.trimInvisibleAndWhitespace(String(candidate.dropFirst(7)))
     }
 
     guard !candidate.isEmpty && !candidate.contains(where: { $0.isWhitespace }) else {

@@ -1398,7 +1398,7 @@ enum ContactMerger {
 
     var count = 0
     for entry in contact.emailAddresses {
-      if !String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value)).isEmpty {
         count += 1
       }
     }
@@ -2646,7 +2646,7 @@ enum ContactMerger {
       }
 
       for entry in card.emailAddresses {
-        let trimmed = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
         guard !trimmed.isEmpty else {
           continue
         }
@@ -3099,7 +3099,7 @@ enum ContactMerger {
     var emails: [String] = []
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for entry in contact.emailAddresses {
-        let trimmedEmail = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEmail = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
         if !trimmedEmail.isEmpty {
           emails.append(trimmedEmail)
         }
@@ -3369,7 +3369,7 @@ enum ContactMerger {
 
   private static func selectableIdentityName(for contact: CNContact) -> String? {
     if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
-      let trimmed = formatted.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(formatted)
       if !trimmed.isEmpty {
         return trimmed
       }
@@ -3385,7 +3385,7 @@ enum ContactMerger {
 
   private static func displayTitle(for contact: CNContact) -> String {
     if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
-      let trimmed = formatted.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(formatted)
       if !trimmed.isEmpty {
         return trimmed
       }
@@ -3398,7 +3398,7 @@ enum ContactMerger {
 
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for entry in contact.emailAddresses {
-        let email = String(entry.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        let email = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
         if !email.isEmpty {
           return email
         }
@@ -3407,8 +3407,8 @@ enum ContactMerger {
 
     if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
       for entry in contact.phoneNumbers {
-        let phone = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isNonEmptyPhoneString(phone) {
+        let phone = CountryCodeResolver.sanitizeRawPhoneString(entry.value.stringValue)
+        if !phone.isEmpty {
           return phone
         }
       }
@@ -3603,7 +3603,7 @@ private func safeString(
     return ""
   }
 
-  return extractor(contact).trimmingCharacters(in: .whitespacesAndNewlines)
+  return CountryCodeResolver.trimInvisibleAndWhitespace(extractor(contact))
 }
 
 private func foldToken(_ raw: String) -> String {

@@ -228,8 +228,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 - `Card Polish` runs `CardPolishEngine` (`CardPolishRowView`), saving via `"Polish N Contacts"` CTA
   → `ContactStoreService.saveModifiedContacts(_:)` (`.polishCards`):
   - **Same-card duplicates & blank slots:** Collapses identical unambiguous E.164+ext phones
-    (preferring `+` international strings + richer labels, skipping blank phone slots during label
-    upgrades and count summaries) and case-insensitive duplicate, blank/whitespace-only,
+    (preferring `+` international strings + richer labels, skipping blank or directional-mark-only
+    phone/email/name slots during label upgrades, count summaries, and fallback row titles across
+    `CardPolishEngine`, `IncompleteCardsEngine`, `ContactMerger`, `InvalidNumberAnalyzer`, and
+    `Contact`) and case-insensitive duplicate, blank/whitespace/invisible-format-only,
     whitespace-padded, or `ALL CAPS` emails (tracking blank email removal separately from duplicate
     collapsing with singular/plural count summaries).
   - **Phone labels:** Normalizes raw vCard/CardDAV tokens (including non-canonical `"IPHONE"` /
