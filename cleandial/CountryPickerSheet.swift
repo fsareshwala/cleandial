@@ -53,7 +53,7 @@ struct CountryPickerSheet: View {
   }
 
   private var trimmedQuery: String {
-    searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    CountryCodeResolver.trimInvisibleAndWhitespace(searchText)
   }
 
   private var allCountriesSectionTitle: String {
@@ -242,7 +242,7 @@ struct ActiveCountriesSheet: View {
   }
 
   private var trimmedQuery: String {
-    searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    CountryCodeResolver.trimInvisibleAndWhitespace(searchText)
   }
 
   private var pinnedSet: Set<String> {

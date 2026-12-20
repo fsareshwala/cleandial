@@ -29,7 +29,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`; 1-tile full-width span,
   0-count hidden).
 - At 0 items, `selectedCategory` auto-advances (or hides grid for `"All Clean"`) and clears search.
-  `.searchable` filters by name, raw/stripped digits (including phone extensions and `ext`/`x`
+  `.searchable` filters by name, email (ignoring invisible directional/zero-width marks),
+  raw/stripped digits (including phone extensions and `ext`/`x`
   queries across single and extension-preserving multi-number fields/previews, including `, ext.`,
   `, (ext. ...)`, ASCII/fullwidth `, [ext. ...]`, and `;ext=`), label, country/calling code,
   diagnosis, or badge (`"No Matching Results"`), scoping **Select All** / **Deselect All**, counts,
@@ -103,7 +104,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     square-bracketed numeric country/area prefixes; rejects plain words, phone label annotations,
     parenthetical or square-bracketed letter notes, unbalanced/cross-mismatched brackets, and
     time-range notes): **Use `<International>`**.
-  - **Misplaced email** (strips `mailto:`, rejects `sip:` and ASCII/fullwidth bracket delimiters):
+  - **Misplaced email** (strips `mailto:`, rejects `sip:` and ASCII/fullwidth bracket delimiters,
+    and deduplicates against existing invisible-trimmed `emailAddresses`):
     **Move to Email** → `emailAddresses`.
   - **Short / service codes** (non-`+` `*`/`#` with 1–8 digits, or 3–6 digits): **Keep Code**
     (`§13`).
@@ -171,8 +173,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   mid-group area-code splits across post-IDD and embedded-CC digit groups and area-code-less local
   numbers), enforces territory ownership,
   deduplicates by E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts
-  (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (`.uk` → `GB`, displaying
-  the matched `.uk` TLD in reason tags),
+  (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (trims invisible format
+  scalars, `.uk` → `GB`, displaying the matched `.uk` TLD in reason tags),
   `libphonenumber` grouping, label alignment, and prefix/org/surname affinity: **Needs Review**
   (unchecked, `< 25`-pt margin, `NeedsReviewCountryCodeRowView`: `<flag> +<CC>` / `Other…` pills)
   vs. **Ready to Add** (checked, unique or `>= 25` margin, `ReadyCountryCodeRowView`: reason tags,
@@ -203,8 +205,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   compatible-donor backfill, and reconciling phonetic/Furigana fields per matching name component so
   stale attributes never carry across different names), **Winning Photo** (source-card-indexed
   labels +
-  checkmarks), phone/email/address toggles (canonical address keys across primary switches, keeping
-  `>= 1` contact point), and **Reset**. Both `"Merge N Duplicate Groups"` and single-group
+  checkmarks), phone/email/address toggles (canonical invisible-trimmed email and address keys
+  across primary switches, saving clean trimmed survivor emails and keeping `>= 1` contact point),
+  and **Reset**. Both `"Merge N Duplicate Groups"` and single-group
   `"Merge These N Cards"` CTAs (disabled during active scans) snapshot confirmed target
   IDs/signatures at confirmation-dialog presentation time (reconciling or auto-dismissing across
   background refreshes if `ignoreSignature` changes or groups disappear, without merging mutated or
@@ -236,8 +239,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     phone/email/name slots during label upgrades, count summaries, and fallback row titles across
     `CardPolishEngine`, `IncompleteCardsEngine`, `ContactMerger`, `InvalidNumberAnalyzer`, and
     `Contact`) and case-insensitive duplicate, blank/whitespace/invisible-format-only,
-    whitespace-padded, or `ALL CAPS` emails (tracking blank email removal separately from duplicate
-    collapsing with singular/plural count summaries).
+    whitespace- or invisible-bidi-padded, or `ALL CAPS` emails (tracking blank email removal
+    separately from duplicate collapsing with singular/plural count summaries).
   - **Phone labels:** Normalizes raw vCard/CardDAV tokens (including non-canonical `"IPHONE"` /
     `"iphone"`, `"APPLE WATCH"`, and `"OTHER"` / `"other"` → `CNLabel` constants while preserving
     canonical `CNLabelPhoneNumberiPhone` / `CNLabelPhoneNumberAppleWatch` as rich native labels) and

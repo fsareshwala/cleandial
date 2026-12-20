@@ -257,9 +257,14 @@ enum InvalidNumberAnalyzer {
       }
 
       mutable.phoneNumbers.remove(at: targetIndex)
-      let lowerTarget = email.lowercased()
+      let trimmedEmail = CountryCodeResolver.trimInvisibleAndWhitespace(email)
+      guard !trimmedEmail.isEmpty else {
+        return mutable
+      }
+
+      let lowerTarget = trimmedEmail.lowercased()
       let alreadyHasEmail = mutable.emailAddresses.contains { existing in
-        let cleaned = String(existing.value).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(String(existing.value))
           .lowercased()
         return cleaned == lowerTarget
       }
@@ -275,7 +280,7 @@ enum InvalidNumberAnalyzer {
         }
 
         mutable.emailAddresses.append(
-          CNLabeledValue(label: emailLabel, value: email as NSString)
+          CNLabeledValue(label: emailLabel, value: trimmedEmail as NSString)
         )
       }
 

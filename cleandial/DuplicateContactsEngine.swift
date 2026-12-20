@@ -487,8 +487,7 @@ enum DuplicateDetector {
     var canonicalEmails: Set<String> = []
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for entry in contact.emailAddresses {
-        let cleaned = String(entry.value)
-          .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
           .lowercased()
         if !cleaned.isEmpty {
           canonicalEmails.insert(cleaned)
@@ -2647,7 +2646,8 @@ enum ContactMerger {
       }
 
       for entry in card.emailAddresses {
-        let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
+        let rawEmail = String(entry.value)
+        let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(rawEmail)
         guard !trimmed.isEmpty else {
           continue
         }
@@ -2661,7 +2661,14 @@ enum ContactMerger {
         } else {
           let newIdx = mergedEmails.count
           emailIndexByKey[key] = newIdx
-          mergedEmails.append(entry)
+          let normalizedEntry: CNLabeledValue<NSString>
+          if trimmed != rawEmail {
+            normalizedEntry = entry.settingValue(trimmed as NSString)
+          } else {
+            normalizedEntry = entry
+          }
+
+          mergedEmails.append(normalizedEntry)
           if !isSurvivor {
             newlyAddedEmailIndices.insert(newIdx)
             newlyAddedFieldCount += 1
@@ -2918,7 +2925,7 @@ enum ContactMerger {
     // and build UI-ready MergedContactPreview off the main thread!
     let phoneSelectionKeys = mergedPhoneRecords.map(\.dedupKey)
     let emailSelectionKeys = mergedEmails.map {
-      String($0.value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      CountryCodeResolver.trimInvisibleAndWhitespace(String($0.value)).lowercased()
     }
     let addressSelectionKeys = mergedAddresses.map {
       canonicalPostalAddressSelectionKey($0.value)

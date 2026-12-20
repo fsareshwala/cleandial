@@ -25,7 +25,7 @@ struct CountryOption: Identifiable, Equatable, Hashable, Sendable {
   }
 
   func matchesSearchQuery(_ rawQuery: String) -> Bool {
-    let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let query = CountryCodeResolver.trimInvisibleAndWhitespace(rawQuery).lowercased()
     if query.isEmpty {
       return true
     }

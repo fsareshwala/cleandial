@@ -7631,4 +7631,202 @@ struct CleanupEnhancementsTests {
         .hasSuffix("|GB")
     )
   }
+
+  @Test
+  @MainActor
+  func unifiedInvisibleEmailTrimmingFixesDuplicatesMergeExclusionsRepairCcTLDPolishAndSearch()
+    async throws
+  {
+    // 1. Shared-email duplicate detection matches "\u{200E}alice@example.com" against
+    // "alice@example.com" as a high-confidence Ready-to-Merge group, while ignoring invisible-only
+    // "\u{200E}" email slots so unrelated cards never falsely link.
+    let cardAMutable = CNMutableContact()
+    cardAMutable.givenName = "Alice"
+    cardAMutable.familyName = "Carter"
+    cardAMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415 555 0101")
+      )
+    ]
+    cardAMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "alice@example.com" as NSString),
+      CNLabeledValue(label: CNLabelHome, value: "secondary@example.com" as NSString),
+    ]
+    let cardA = cardAMutable.copy() as! CNContact
+
+    let cardBMutable = CNMutableContact()
+    cardBMutable.givenName = "Alice"
+    cardBMutable.familyName = "Carter"
+    cardBMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "\u{200E}alice@example.com\u{200F}" as NSString),
+      CNLabeledValue(label: CNLabelHome, value: "\u{200E}secondary@example.com" as NSString),
+    ]
+    let cardB = cardBMutable.copy() as! CNContact
+
+    let groups = DuplicateDetector.detectGroups(from: [cardA, cardB], defaultRegionCode: "US")
+    let sharedEmailGroup = try #require(groups.first)
+    #expect(groups.count == 1)
+    #expect(sharedEmailGroup.confidence == .high)
+    #expect(
+      sharedEmailGroup.mergeOperation.survivorMutableContact.emailAddresses.map {
+        String($0.value)
+      } == ["alice@example.com", "secondary@example.com"]
+    )
+
+    let unrelatedGhostAMutable = CNMutableContact()
+    unrelatedGhostAMutable.givenName = "Noah"
+    unrelatedGhostAMutable.familyName = "Brooks"
+    unrelatedGhostAMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "\u{200E}" as NSString)
+    ]
+    let unrelatedGhostA = unrelatedGhostAMutable.copy() as! CNContact
+
+    let unrelatedGhostBMutable = CNMutableContact()
+    unrelatedGhostBMutable.givenName = "Liam"
+    unrelatedGhostBMutable.familyName = "Hayes"
+    unrelatedGhostBMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "\u{200E}\u{200B}" as NSString)
+    ]
+    let unrelatedGhostB = unrelatedGhostBMutable.copy() as! CNContact
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [unrelatedGhostA, unrelatedGhostB],
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+
+    // 2. Merge Editor email exclusion persists across primary-card switches even when the new
+    // primary card carries leading/trailing invisible bidi marks, and merged survivors store clean
+    // trimmed email strings.
+    let secondaryPreview = try #require(
+      sharedEmailGroup.mergedPreview.emails.first { $0.value == "secondary@example.com" }
+    )
+    #expect(secondaryPreview.selectionKey == "secondary@example.com")
+
+    var customization = DuplicateMergeCustomization()
+    customization.excludedEmailKeys.insert(secondaryPreview.selectionKey)
+    customization.preferredSurvivorID = cardB.identifier
+
+    let switchedGroup = ContactMerger.rebuildDuplicateGroup(
+      sharedEmailGroup,
+      with: customization,
+      defaultRegionCode: "US"
+    )
+    #expect(switchedGroup.mergeOperation.survivorIdentifier == cardB.identifier)
+    let switchedEmails = switchedGroup.mergeOperation.survivorMutableContact.emailAddresses.map {
+      String($0.value)
+    }
+    #expect(switchedEmails == ["alice@example.com"])
+    let switchedSecondaryPreview = try #require(
+      switchedGroup.mergedPreview.emails.first { $0.selectionKey == "secondary@example.com" }
+    )
+    #expect(!switchedSecondaryPreview.isIncluded)
+    #expect(switchedSecondaryPreview.value == "secondary@example.com")
+
+    // 3. InvalidNumberAnalyzer.makeRepairedContact(.moveToEmail) deduplicates against an existing
+    // "\u{200E}alice@example.com" on emailAddresses instead of appending a duplicate email.
+    let misplacedPhoneLabeled = CNLabeledValue(
+      label: CNLabelWork,
+      value: CNPhoneNumber(stringValue: "alice@example.com")
+    )
+    let misplacedMutable = CNMutableContact()
+    misplacedMutable.givenName = "Alice"
+    misplacedMutable.familyName = "Carter"
+    misplacedMutable.phoneNumbers = [misplacedPhoneLabeled]
+    misplacedMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "\u{200E}alice@example.com" as NSString)
+    ]
+    let misplacedCNContact = misplacedMutable.copy() as! CNContact
+    let misplacedContact = Contact(
+      deviceContact: misplacedCNContact,
+      devicePhoneNumber: misplacedPhoneLabeled,
+      defaultRegionCode: "US"
+    )
+    let invalidItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: misplacedContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(invalidItem.repairAction == InvalidRepairAction.moveToEmail(email: "alice@example.com"))
+    let repairedMutable = try #require(InvalidNumberAnalyzer.makeRepairedContact(for: invalidItem))
+    #expect(repairedMutable.phoneNumbers.isEmpty)
+    #expect(repairedMutable.emailAddresses.count == 1)
+
+    // 4. AddressBookCountryProfile.extractEmailTLDByRegion / extractEmailRegions infer .uk -> "GB"
+    // even when trailing invisible directional marks follow the TLD ("oliver@agency.co.uk\u{200E}").
+    let ukPhoneLabeled = CNLabeledValue(
+      label: CNLabelPhoneNumberMobile,
+      value: CNPhoneNumber(stringValue: "07400 123456")
+    )
+    let ukEmailMutable = CNMutableContact()
+    ukEmailMutable.givenName = "Oliver"
+    ukEmailMutable.familyName = "Smith"
+    ukEmailMutable.phoneNumbers = [ukPhoneLabeled]
+    ukEmailMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "oliver@agency.co.uk\u{200E}" as NSString)
+    ]
+    let ukEmailCNContact = ukEmailMutable.copy() as! CNContact
+    #expect(
+      AddressBookCountryProfile.extractEmailTLDByRegion(from: ukEmailCNContact) == ["GB": "uk"]
+    )
+    #expect(AddressBookCountryProfile.extractEmailRegions(from: ukEmailCNContact) == ["GB"])
+
+    let ukContact = Contact(
+      deviceContact: ukEmailCNContact,
+      devicePhoneNumber: ukPhoneLabeled,
+      defaultRegionCode: "US"
+    )
+    let ukResolution = try #require(
+      CountryCodeResolver.resolve(for: ukContact, defaultRegionCode: "US")
+    )
+    #expect(ukResolution.selectedCandidate.regionCode == "GB")
+    #expect(ukResolution.selectedCandidate.reason == ".uk email domain")
+
+    // 5. CardPolishEngine.polishEmails strips leading/trailing invisible bidi marks
+    // ("\u{200E}alice@example.com" -> "alice@example.com").
+    let polishItems = CardPolishEngine.detectItems(
+      from: [misplacedCNContact],
+      defaultRegionCode: "US"
+    )
+    let polishItem = try #require(polishItems.first)
+    #expect(
+      polishItem.updatedMutableContact.emailAddresses.map { String($0.value) }
+        == ["alice@example.com"]
+    )
+
+    // 6. Live search ignores leading/trailing/internal invisible directional marks in queries and
+    // fields and treats invisible-only queries as inactive.
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      .phoneEntry(
+        Contact(
+          deviceContact: cardA,
+          devicePhoneNumber: cardA.phoneNumbers[0],
+          defaultRegionCode: "US"
+        )
+      ),
+      .phonelessContact(cardB),
+    ]
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    viewModel.searchText = "\u{200E}"
+    #expect(!viewModel.isSearchActive)
+    #expect(viewModel.filteredReadyDuplicateGroups.count == 1)
+
+    viewModel.searchText = "\u{200E}alice@example.com\u{200F}"
+    #expect(viewModel.isSearchActive)
+    #expect(viewModel.filteredReadyDuplicateGroups.count == 1)
+  }
 }

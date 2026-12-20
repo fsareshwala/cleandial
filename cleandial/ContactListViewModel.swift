@@ -199,7 +199,7 @@ final class ContactListViewModel {
   // MARK: - Search & Container State
 
   var isSearchActive: Bool {
-    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if CountryCodeResolver.trimInvisibleAndWhitespace(searchText).isEmpty {
       return false
     } else {
       return true
@@ -3116,13 +3116,22 @@ final class ContactListViewModel {
   }
 
   nonisolated private static func matchesSearch(query rawQuery: String, fields: [String]) -> Bool {
-    let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(rawQuery).lowercased()
     guard !trimmed.isEmpty else {
       return true
     }
 
+    let strippedQuery = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(trimmed)
     for field in fields {
-      if field.lowercased().contains(trimmed) {
+      let trimmedField = CountryCodeResolver.trimInvisibleAndWhitespace(field).lowercased()
+      if trimmedField.contains(trimmed) {
+        return true
+      }
+
+      if !strippedQuery.isEmpty
+        && CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(trimmedField)
+          .contains(strippedQuery)
+      {
         return true
       }
     }
@@ -3205,6 +3214,13 @@ final class ContactListViewModel {
 
     for source in group.sourceSummaries {
       fields.append(source.displayName)
+      for phoneSummary in source.phoneSummaries {
+        fields.append(phoneSummary)
+      }
+
+      for emailSummary in source.emailSummaries {
+        fields.append(emailSummary)
+      }
     }
 
     return matchesSearch(query: query, fields: fields)
@@ -3224,6 +3240,18 @@ final class ContactListViewModel {
       fields.append(change.afterSummary)
     }
 
+    if item.sourceContact.isKeyAvailable(CNContactEmailAddressesKey) {
+      for email in item.sourceContact.emailAddresses {
+        fields.append(String(email.value))
+      }
+    }
+
+    if item.sourceContact.isKeyAvailable(CNContactPhoneNumbersKey) {
+      for phone in item.sourceContact.phoneNumbers {
+        fields.append(phone.value.stringValue)
+      }
+    }
+
     return matchesSearch(query: query, fields: fields)
   }
 
@@ -3231,14 +3259,24 @@ final class ContactListViewModel {
     _ item: IncompleteCardItem,
     query: String
   ) -> Bool {
-    return matchesSearch(
-      query: query,
-      fields: [
-        item.displayTitle,
-        item.detailSummary,
-        item.kind.badgeTitle,
-      ]
-    )
+    var fields: [String] = [
+      item.displayTitle,
+      item.detailSummary,
+      item.kind.badgeTitle,
+    ]
+    if item.contact.isKeyAvailable(CNContactEmailAddressesKey) {
+      for email in item.contact.emailAddresses {
+        fields.append(String(email.value))
+      }
+    }
+
+    if item.contact.isKeyAvailable(CNContactPhoneNumbersKey) {
+      for phone in item.contact.phoneNumbers {
+        fields.append(phone.value.stringValue)
+      }
+    }
+
+    return matchesSearch(query: query, fields: fields)
   }
 
   nonisolated private static func localeNameOrder(_ lhs: Contact, _ rhs: Contact) -> Bool {
