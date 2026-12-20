@@ -3031,42 +3031,57 @@ enum ContactMerger {
     return false
   }
 
+  private static func mergedPostalSubfield(primary: String, secondary: String) -> String {
+    let trimmedPrimary = primary.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedPrimary.isEmpty {
+      return trimmedPrimary
+    }
+
+    let trimmedSecondary = secondary.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedSecondary.isEmpty {
+      return trimmedSecondary
+    }
+
+    return ""
+  }
+
   private static func mergeAddressFields(
     primary: CNPostalAddress,
     secondary: CNPostalAddress
   ) -> CNPostalAddress {
     let mutable = (primary.mutableCopy() as? CNMutablePostalAddress) ?? CNMutablePostalAddress()
-    if mutable.street.isEmpty && !secondary.street.isEmpty {
-      mutable.street = secondary.street
-    }
-
-    if mutable.subLocality.isEmpty && !secondary.subLocality.isEmpty {
-      mutable.subLocality = secondary.subLocality
-    }
-
-    if mutable.city.isEmpty && !secondary.city.isEmpty {
-      mutable.city = secondary.city
-    }
-
-    if mutable.subAdministrativeArea.isEmpty && !secondary.subAdministrativeArea.isEmpty {
-      mutable.subAdministrativeArea = secondary.subAdministrativeArea
-    }
-
-    if mutable.state.isEmpty && !secondary.state.isEmpty {
-      mutable.state = secondary.state
-    }
-
-    if mutable.postalCode.isEmpty && !secondary.postalCode.isEmpty {
-      mutable.postalCode = secondary.postalCode
-    }
-
-    if mutable.country.isEmpty && !secondary.country.isEmpty {
-      mutable.country = secondary.country
-    }
-
-    if mutable.isoCountryCode.isEmpty && !secondary.isoCountryCode.isEmpty {
-      mutable.isoCountryCode = secondary.isoCountryCode
-    }
+    mutable.street = mergedPostalSubfield(
+      primary: mutable.street,
+      secondary: secondary.street
+    )
+    mutable.subLocality = mergedPostalSubfield(
+      primary: mutable.subLocality,
+      secondary: secondary.subLocality
+    )
+    mutable.city = mergedPostalSubfield(
+      primary: mutable.city,
+      secondary: secondary.city
+    )
+    mutable.subAdministrativeArea = mergedPostalSubfield(
+      primary: mutable.subAdministrativeArea,
+      secondary: secondary.subAdministrativeArea
+    )
+    mutable.state = mergedPostalSubfield(
+      primary: mutable.state,
+      secondary: secondary.state
+    )
+    mutable.postalCode = mergedPostalSubfield(
+      primary: mutable.postalCode,
+      secondary: secondary.postalCode
+    )
+    mutable.country = mergedPostalSubfield(
+      primary: mutable.country,
+      secondary: secondary.country
+    )
+    mutable.isoCountryCode = mergedPostalSubfield(
+      primary: mutable.isoCountryCode,
+      secondary: secondary.isoCountryCode
+    )
 
     return (mutable.copy() as? CNPostalAddress) ?? primary
   }
@@ -3177,15 +3192,26 @@ enum ContactMerger {
   }
 
   private static func formatPostalAddressOneLine(_ address: CNPostalAddress) -> String {
+    let trimmedCountry = address.country.trimmingCharacters(in: .whitespacesAndNewlines)
     let countryDisplay: String
-    if address.country.isEmpty {
-      countryDisplay = address.isoCountryCode
+    if trimmedCountry.isEmpty {
+      countryDisplay = address.isoCountryCode.trimmingCharacters(in: .whitespacesAndNewlines)
     } else {
-      countryDisplay = address.country
+      countryDisplay = trimmedCountry
     }
 
-    let parts = [
-      address.street.replacingOccurrences(of: "\n", with: ", "),
+    var streetLines: [String] = []
+    for rawLine in address.street.components(separatedBy: .newlines) {
+      let trimmedLine = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmedLine.isEmpty {
+        streetLines.append(trimmedLine)
+      }
+    }
+
+    let formattedStreet = streetLines.joined(separator: ", ")
+
+    let rawParts = [
+      formattedStreet,
       address.subLocality,
       address.city,
       address.subAdministrativeArea,
@@ -3193,8 +3219,14 @@ enum ContactMerger {
       address.postalCode,
       countryDisplay,
     ]
-    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-    .filter { !$0.isEmpty }
+    var parts: [String] = []
+    for rawPart in rawParts {
+      let trimmedPart = rawPart.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmedPart.isEmpty {
+        parts.append(trimmedPart)
+      }
+    }
+
     return parts.joined(separator: ", ")
   }
 

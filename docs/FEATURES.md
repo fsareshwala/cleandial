@@ -211,9 +211,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   (`settingLabel`/`settingValue`; gates person-name attribute backfilling to compatible non-conflicting
   donors, preserves notes, extensions, vanity/SIP strings,
   unresolved/area-code-less local landlines alongside foreign `+CC` numbers,
-  yearless-birthday/postal enrichment, `.organization` → `.person` normalization, distinct field
-  unions, and `AGENTS.md §3` lazy full-res photos), atomically deletes absorbed cards in one
-  `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
+  yearless-birthday/postal enrichment [treating whitespace-only postal subfields as empty during
+  subfield backfill and `isoCountryCode` preview fallback], `.organization` → `.person`
+  normalization, distinct field unions, and `AGENTS.md §3` lazy full-res photos), atomically
+  deletes absorbed cards in one `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while
   giving field-level merge control without restricted notes entitlements.
 - **Files:** `DuplicateContactsEngine.swift`, `DuplicatesSectionView.swift`.

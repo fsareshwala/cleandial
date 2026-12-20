@@ -5955,4 +5955,192 @@ struct CleanupEnhancementsTests {
       #expect(overrideGB.e164 == "+442079460958")
     }
   }
+
+  @Test
+  func contactMergerBackfillsWhitespaceOnlyPostalSubfieldsAndRendersISOCountryFallback() throws {
+    // 1. Primary survivor with whitespace-only postal subfields backfills real donor values across
+    // all 8 CNPostalAddress subfields, normalizes remaining whitespace-only subfields to "", and
+    // never overwrites empty survivor subfields with whitespace-only donor subfields.
+    let survivorMutable = CNMutableContact()
+    survivorMutable.givenName = "Maya"
+    survivorMutable.familyName = "Patel"
+    survivorMutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+    survivorMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "+1 415-555-0144"))
+    ]
+    let survivorAddr = CNMutablePostalAddress()
+    survivorAddr.street = "  123 Market St  "
+    survivorAddr.subLocality = "  "
+    survivorAddr.city = "San Francisco"
+    survivorAddr.subAdministrativeArea = "   "
+    survivorAddr.state = "  "
+    survivorAddr.postalCode = " \t "
+    survivorAddr.country = "   "
+    survivorAddr.isoCountryCode = " "
+    let survivorLabeledAddr = CNLabeledValue(
+      label: CNLabelHome,
+      value: survivorAddr.copy() as! CNPostalAddress
+    )
+    survivorMutable.postalAddresses = [survivorLabeledAddr]
+    let survivorCard = survivorMutable.copy() as! CNContact
+
+    let donorMutable = CNMutableContact()
+    donorMutable.givenName = "Maya"
+    donorMutable.familyName = "Patel"
+    donorMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "+1 415-555-0144"))
+    ]
+    let donorAddr = CNMutablePostalAddress()
+    donorAddr.street = "123 Market St"
+    donorAddr.subLocality = "SoMa"
+    donorAddr.city = "San Francisco"
+    donorAddr.subAdministrativeArea = "   "
+    donorAddr.state = "CA"
+    donorAddr.postalCode = "94105"
+    donorAddr.country = "USA"
+    donorAddr.isoCountryCode = "US"
+    donorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: donorAddr.copy() as! CNPostalAddress)
+    ]
+    let donorCard = donorMutable.copy() as! CNContact
+
+    let group = try #require(
+      DuplicateDetector.detectGroups(from: [survivorCard, donorCard], defaultRegionCode: "US").first
+    )
+    #expect(group.mergeOperation.survivorIdentifier == survivorCard.identifier)
+    let mergedAddresses = group.mergeOperation.survivorMutableContact.postalAddresses
+    #expect(mergedAddresses.count == 1)
+    #expect(mergedAddresses[0].identifier == survivorLabeledAddr.identifier)
+
+    let mergedPostal = mergedAddresses[0].value
+    #expect(mergedPostal.street == "123 Market St")
+    #expect(mergedPostal.subLocality == "SoMa")
+    #expect(mergedPostal.city == "San Francisco")
+    #expect(mergedPostal.subAdministrativeArea == "")
+    #expect(mergedPostal.state == "CA")
+    #expect(mergedPostal.postalCode == "94105")
+    #expect(mergedPostal.country == "USA")
+    #expect(mergedPostal.isoCountryCode == "US")
+
+    // 2. Also verify city/subAdministrativeArea backfill when survivor has street + postalCode +
+    // whitespace-only city/subAdministrativeArea/country, and isoCountryCode fallback rendering
+    // in one-line address previews and source summaries when country is whitespace-only.
+    let partialSurvivor = CNMutableContact()
+    partialSurvivor.givenName = "Liam"
+    partialSurvivor.familyName = "Chen"
+    partialSurvivor.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+    partialSurvivor.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0145"))
+    ]
+    let partialSurvivorAddr = CNMutablePostalAddress()
+    partialSurvivorAddr.street = "  500 Howard St\n   "
+    partialSurvivorAddr.city = "  "
+    partialSurvivorAddr.subAdministrativeArea = "  "
+    partialSurvivorAddr.postalCode = "94105"
+    partialSurvivorAddr.country = "   "
+    partialSurvivorAddr.isoCountryCode = "US"
+    partialSurvivor.postalAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: partialSurvivorAddr.copy() as! CNPostalAddress)
+    ]
+    let partialSurvivorCard = partialSurvivor.copy() as! CNContact
+
+    let streetDonor = CNMutableContact()
+    streetDonor.givenName = "Liam"
+    streetDonor.familyName = "Chen"
+    streetDonor.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0145"))
+    ]
+    let streetDonorAddr = CNMutablePostalAddress()
+    streetDonorAddr.street = "500 Howard St"
+    streetDonorAddr.city = "San Francisco"
+    streetDonorAddr.subAdministrativeArea = "San Francisco County"
+    streetDonorAddr.state = "   "
+    streetDonorAddr.postalCode = "94105"
+    streetDonorAddr.country = "  "
+    streetDonorAddr.isoCountryCode = "   "
+    streetDonor.postalAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: streetDonorAddr.copy() as! CNPostalAddress)
+    ]
+    let streetDonorCard = streetDonor.copy() as! CNContact
+
+    let group2 = try #require(
+      DuplicateDetector.detectGroups(
+        from: [partialSurvivorCard, streetDonorCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let survivorSummary = try #require(
+      group2.sourceSummaries.first(where: { summary in
+        return summary.id == partialSurvivorCard.identifier
+      })
+    )
+    #expect(survivorSummary.addressSummaries == ["500 Howard St, 94105, US"])
+
+    let mergedPostal2 = group2.mergeOperation.survivorMutableContact.postalAddresses[0].value
+    #expect(mergedPostal2.street == "500 Howard St")
+    #expect(mergedPostal2.city == "San Francisco")
+    #expect(mergedPostal2.subAdministrativeArea == "San Francisco County")
+    #expect(mergedPostal2.state == "")
+    #expect(mergedPostal2.postalCode == "94105")
+    #expect(mergedPostal2.country == "")
+    #expect(mergedPostal2.isoCountryCode == "US")
+    #expect(
+      group2.mergedPreview.addresses.map(\.value) == [
+        "500 Howard St, San Francisco, San Francisco County, 94105, US"
+      ]
+    )
+
+    // 3. Streetless matching pair normalizes whitespace-only street to "" while backfilling state,
+    // postalCode, and country.
+    let streetlessSurvivor = CNMutableContact()
+    streetlessSurvivor.givenName = "Elena"
+    streetlessSurvivor.familyName = "Rossi"
+    streetlessSurvivor.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+    streetlessSurvivor.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0146"))
+    ]
+    let streetlessSurvivorAddr = CNMutablePostalAddress()
+    streetlessSurvivorAddr.street = "   \n  "
+    streetlessSurvivorAddr.city = "San Francisco"
+    streetlessSurvivorAddr.state = "  "
+    streetlessSurvivorAddr.postalCode = "   "
+    streetlessSurvivorAddr.country = "   "
+    streetlessSurvivorAddr.isoCountryCode = "US"
+    streetlessSurvivor.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: streetlessSurvivorAddr.copy() as! CNPostalAddress)
+    ]
+    let streetlessSurvivorCard = streetlessSurvivor.copy() as! CNContact
+
+    let streetlessDonor = CNMutableContact()
+    streetlessDonor.givenName = "Elena"
+    streetlessDonor.familyName = "Rossi"
+    streetlessDonor.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+1 415-555-0146"))
+    ]
+    let streetlessDonorAddr = CNMutablePostalAddress()
+    streetlessDonorAddr.street = "  "
+    streetlessDonorAddr.city = "San Francisco"
+    streetlessDonorAddr.state = "CA"
+    streetlessDonorAddr.postalCode = "94105"
+    streetlessDonorAddr.country = "United States"
+    streetlessDonorAddr.isoCountryCode = "US"
+    streetlessDonor.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: streetlessDonorAddr.copy() as! CNPostalAddress)
+    ]
+    let streetlessDonorCard = streetlessDonor.copy() as! CNContact
+
+    let group3 = try #require(
+      DuplicateDetector.detectGroups(
+        from: [streetlessSurvivorCard, streetlessDonorCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let mergedPostal3 = group3.mergeOperation.survivorMutableContact.postalAddresses[0].value
+    #expect(mergedPostal3.street == "")
+    #expect(mergedPostal3.city == "San Francisco")
+    #expect(mergedPostal3.state == "CA")
+    #expect(mergedPostal3.postalCode == "94105")
+    #expect(mergedPostal3.country == "United States")
+    #expect(mergedPostal3.isoCountryCode == "US")
+  }
 }
