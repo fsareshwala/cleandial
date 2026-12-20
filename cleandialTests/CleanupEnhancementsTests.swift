@@ -6143,4 +6143,162 @@ struct CleanupEnhancementsTests {
     #expect(mergedPostal3.country == "United States")
     #expect(mergedPostal3.isoCountryCode == "US")
   }
+
+  @Test
+  func incompleteCardsEngineIgnoresBlankOrWhitespaceOnlySocialIMAndRelationSlots() throws {
+    // 1. Empty vCard/CardDAV ghost carrying blank/whitespace-only social, IM, relation, URL,
+    // postal, and identity slots classifies as an auto-checked .blankGhost.
+    let ghostMutable = CNMutableContact()
+    ghostMutable.givenName = "  "
+    ghostMutable.familyName = " \t "
+    ghostMutable.nickname = "  "
+    ghostMutable.organizationName = "   "
+    ghostMutable.departmentName = "  "
+    ghostMutable.jobTitle = "   "
+    ghostMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "  \u{200E} "))
+    ]
+    ghostMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "   " as NSString)
+    ]
+    ghostMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelURLAddressHomePage, value: "  \n " as NSString)
+    ]
+    let blankAddr = CNMutablePostalAddress()
+    blankAddr.street = "  "
+    blankAddr.city = "   "
+    blankAddr.country = " "
+    ghostMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: blankAddr.copy() as! CNPostalAddress)
+    ]
+    ghostMutable.socialProfiles = [
+      CNLabeledValue(
+        label: nil,
+        value: CNSocialProfile(
+          urlString: "  ",
+          username: " \t ",
+          userIdentifier: "",
+          service: CNSocialProfileServiceTwitter
+        )
+      )
+    ]
+    ghostMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: nil,
+        value: CNInstantMessageAddress(username: "   ", service: CNInstantMessageServiceSkype)
+      )
+    ]
+    ghostMutable.contactRelations = [
+      CNLabeledValue(label: CNLabelContactRelationSpouse, value: CNContactRelation(name: "   "))
+    ]
+    let pollutedGhost = ghostMutable.copy() as! CNContact
+
+    // 2. Name-only unreachable card carrying blank/whitespace-only social, IM, and relation slots
+    // surfaces as .unreachableNameOnly (unchecked).
+    let nameOnlyMutable = CNMutableContact()
+    nameOnlyMutable.givenName = "Jordan"
+    nameOnlyMutable.familyName = "Lee"
+    nameOnlyMutable.socialProfiles = [
+      CNLabeledValue(
+        label: nil,
+        value: CNSocialProfile(
+          urlString: "",
+          username: "  ",
+          userIdentifier: "   ",
+          service: CNSocialProfileServiceLinkedIn
+        )
+      )
+    ]
+    nameOnlyMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: nil,
+        value: CNInstantMessageAddress(username: "", service: CNInstantMessageServiceJabber)
+      )
+    ]
+    nameOnlyMutable.contactRelations = [
+      CNLabeledValue(label: CNLabelContactRelationManager, value: CNContactRelation(name: "\t\n"))
+    ]
+    let pollutedNameOnly = nameOnlyMutable.copy() as! CNContact
+
+    // 3. Genuinely populated social (by username, urlString, or userIdentifier), IM, or relation
+    // cards remain protected and are excluded from Incomplete.
+    let socialURLCardMutable = CNMutableContact()
+    socialURLCardMutable.givenName = " Casey "
+    socialURLCardMutable.socialProfiles = [
+      CNLabeledValue(
+        label: nil,
+        value: CNSocialProfile(
+          urlString: "https://linkedin.com/in/casey",
+          username: "",
+          userIdentifier: "",
+          service: CNSocialProfileServiceLinkedIn
+        )
+      )
+    ]
+    let socialURLCard = socialURLCardMutable.copy() as! CNContact
+
+    let socialIDCardMutable = CNMutableContact()
+    socialIDCardMutable.givenName = "Morgan"
+    socialIDCardMutable.socialProfiles = [
+      CNLabeledValue(
+        label: nil,
+        value: CNSocialProfile(
+          urlString: " ",
+          username: " ",
+          userIdentifier: "id-9942",
+          service: CNSocialProfileServiceGameCenter
+        )
+      )
+    ]
+    let socialIDCard = socialIDCardMutable.copy() as! CNContact
+
+    let imCardMutable = CNMutableContact()
+    imCardMutable.givenName = "Riley"
+    imCardMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: nil,
+        value: CNInstantMessageAddress(username: "riley.dev", service: CNInstantMessageServiceJabber)
+      )
+    ]
+    let imCard = imCardMutable.copy() as! CNContact
+
+    let relationCardMutable = CNMutableContact()
+    relationCardMutable.givenName = "Taylor"
+    relationCardMutable.contactRelations = [
+      CNLabeledValue(
+        label: CNLabelContactRelationSister,
+        value: CNContactRelation(name: "Sam")
+      )
+    ]
+    let relationCard = relationCardMutable.copy() as! CNContact
+
+    let detected = IncompleteCardsEngine.detectItems(
+      from: [
+        pollutedGhost,
+        pollutedNameOnly,
+        socialURLCard,
+        socialIDCard,
+        imCard,
+        relationCard,
+      ]
+    )
+    #expect(detected.count == 2)
+
+    let ghostItem = try #require(
+      detected.first(where: { item in
+        return item.id == pollutedGhost.identifier
+      })
+    )
+    #expect(ghostItem.kind == .blankGhost)
+    #expect(ghostItem.isChecked)
+
+    let nameOnlyItem = try #require(
+      detected.first(where: { item in
+        return item.id == pollutedNameOnly.identifier
+      })
+    )
+    #expect(nameOnlyItem.kind == .unreachableNameOnly)
+    #expect(!nameOnlyItem.isChecked)
+    #expect(nameOnlyItem.displayTitle == "Jordan Lee")
+  }
 }

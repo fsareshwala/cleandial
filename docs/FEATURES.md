@@ -261,11 +261,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   auto-checked cards) →
   `ContactStoreService.deleteContacts(_:)` (`DeletedContactUndoSnapshot` undo `§13`,
   `.removeIncompleteCards`):
-  - **Empty Ghost Cards (`Ready`, checked):** Zero name/org (including phonetic/Furigana,
-    prefix/suffix), contact points, or rich metadata (birthday/date/relation/photo).
+  - **Empty Ghost Cards (`Ready`, checked):** Zero non-blank name/org (including phonetic/Furigana,
+    prefix/suffix, nickname, department/job title), contact points (phones/emails/postal/URLs or
+    social/IM handles/URLs/IDs), or rich metadata (birthday/date/non-blank relation/photo).
   - **Needs Review (unchecked, inline Edit Contact):** **Missing Name** (contact points without
-    name/org) and **No Phone or Email** (name/org without phones/emails/addresses/URLs/social/IM or
-    those rich metadata fields).
+    name/org) and **No Phone or Email** (name/org without non-blank
+    phones/emails/addresses/URLs/social/IM or those rich metadata fields).
 - **Rationale:** Removes blank sync ghosts while protecting birthday cards and requiring opt-in on
   partial cards.
 - **Files:** `CardHygieneEngine.swift`, `CardHygieneSectionViews.swift`.

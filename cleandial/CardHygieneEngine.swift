@@ -1655,6 +1655,38 @@ enum IncompleteCardsEngine {
     return false
   }
 
+  static func isNonEmptySocialProfile(_ profile: CNSocialProfile) -> Bool {
+    if !profile.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return true
+    }
+
+    if !profile.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return true
+    }
+
+    if !profile.userIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return true
+    }
+
+    return false
+  }
+
+  static func isNonEmptyInstantMessage(_ address: CNInstantMessageAddress) -> Bool {
+    if address.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  static func isNonEmptyContactRelation(_ relation: CNContactRelation) -> Bool {
+    if relation.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
   private static func extractNonEmptyPhones(_ contact: CNContact) -> [String] {
     guard contact.isKeyAvailable(CNContactPhoneNumbersKey) else {
       return []
@@ -1662,7 +1694,7 @@ enum IncompleteCardsEngine {
 
     return contact.phoneNumbers.compactMap { entry in
       let trimmed = entry.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      if trimmed.isEmpty {
+      if CountryCodeResolver.sanitizeRawPhoneString(trimmed).isEmpty {
         return nil
       }
 
@@ -1715,48 +1747,74 @@ enum IncompleteCardsEngine {
       }
     }
 
-    if contact.isKeyAvailable(CNContactSocialProfilesKey) && !contact.socialProfiles.isEmpty {
-      return true
+    if contact.isKeyAvailable(CNContactSocialProfilesKey) {
+      for entry in contact.socialProfiles {
+        if isNonEmptySocialProfile(entry.value) {
+          return true
+        }
+      }
     }
 
-    if contact.isKeyAvailable(CNContactInstantMessageAddressesKey)
-      && !contact.instantMessageAddresses.isEmpty
-    {
-      return true
+    if contact.isKeyAvailable(CNContactInstantMessageAddressesKey) {
+      for entry in contact.instantMessageAddresses {
+        if isNonEmptyInstantMessage(entry.value) {
+          return true
+        }
+      }
     }
 
     return false
   }
 
   private static func hasAnyBirthdayDateRelationOrPhoto(_ contact: CNContact) -> Bool {
-    if contact.isKeyAvailable(CNContactBirthdayKey) && contact.birthday != nil {
-      return true
-    }
-
-    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey)
-      && contact.nonGregorianBirthday != nil
+    if contact.isKeyAvailable(CNContactBirthdayKey),
+      let birthday = contact.birthday,
+      birthday.year != nil || birthday.month != nil || birthday.day != nil
     {
       return true
     }
 
-    if contact.isKeyAvailable(CNContactDatesKey) && !contact.dates.isEmpty {
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey),
+      let altBirthday = contact.nonGregorianBirthday,
+      altBirthday.year != nil || altBirthday.month != nil || altBirthday.day != nil
+    {
       return true
     }
 
-    if contact.isKeyAvailable(CNContactRelationsKey) && !contact.contactRelations.isEmpty {
-      return true
+    if contact.isKeyAvailable(CNContactDatesKey) {
+      for entry in contact.dates {
+        let dateValue = entry.value
+        if dateValue.year != NSDateComponentUndefined
+          || dateValue.month != NSDateComponentUndefined
+          || dateValue.day != NSDateComponentUndefined
+        {
+          return true
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactRelationsKey) {
+      for entry in contact.contactRelations {
+        if isNonEmptyContactRelation(entry.value) {
+          return true
+        }
+      }
     }
 
     if contact.isKeyAvailable(CNContactImageDataAvailableKey) && contact.imageDataAvailable {
       return true
     }
 
-    if contact.isKeyAvailable(CNContactImageDataKey) && contact.imageData != nil {
+    if contact.isKeyAvailable(CNContactImageDataKey),
+      let imageData = contact.imageData,
+      !imageData.isEmpty
+    {
       return true
     }
 
-    if contact.isKeyAvailable(CNContactThumbnailImageDataKey)
-      && contact.thumbnailImageData != nil
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
+      let thumbnailData = contact.thumbnailImageData,
+      !thumbnailData.isEmpty
     {
       return true
     }
