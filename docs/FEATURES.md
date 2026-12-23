@@ -126,8 +126,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   scope and `.vcf`/deletion-undo note exclusions, user-chosen `.vcf` destinations, IDFV +
   aggregate-count-only events, bundled `OtherApps` metadata, and user controls; **Share Clean Dial**
   `ShareLink`; **Bugs or Feature Requests**; **Source Code** via `AppLinks`); and
-  `Other Apps from the Developer` (`OtherAppsView`: `Forecash`, logging
-  `.tapOtherApp(name: app.appName)`).
+  `Other Apps from the Developer` (`OtherAppsView`: `Forecash`, `Montage` since `ios-shared`
+  `1.1.1`, logging `.tapOtherApp(name: app.appName)`).
 - **Rationale:** Scales with Dynamic Type while keeping in-app and web privacy disclosures aligned
   with storage.
 - **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `PRIVACY.md`, `Util.swift`,

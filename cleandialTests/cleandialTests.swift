@@ -1474,11 +1474,12 @@ struct SupportingTypesTests {
     #expect(URL(string: AppLinks.firebasePrivacyURLString) != nil)
   }
 
-  @Test func otherAppsExcludesCleanDialAndIncludesForecash() {
+  @Test func otherAppsExcludesCleanDialAndIncludesForecashAndMontage() {
     let otherApps = DeveloperAppsCatalog.otherApps(
       excluding: DeveloperAppInfo.cleanDial.bundleIdentifier
     )
     #expect(otherApps.contains(.forecash))
+    #expect(otherApps.contains(.montage))
     #expect(!otherApps.contains(.cleanDial))
     #expect(DeveloperAppInfo.forecash.iconUIImage != nil)
     #expect(
