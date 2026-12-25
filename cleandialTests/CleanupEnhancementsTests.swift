@@ -10397,4 +10397,450 @@ struct CleanupEnhancementsTests {
     )
     #expect(brResolution.selectedCandidate.e164 == "+5531987654321")
   }
+
+  @Test
+  func localOnlyMissingAreaCodeGuardIgnoresSameCountryAndNonMatchingHintsWhileHonoringValidForeignHints()
+    throws
+  {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    func attachPostalAddress(
+      to card: CNContact,
+      label: String?,
+      address: CNMutablePostalAddress
+    ) -> CNContact {
+      let mutable = card.mutableCopy() as! CNMutableContact
+      mutable.postalAddresses = [
+        CNLabeledValue(label: label, value: address.copy() as! CNPostalAddress)
+      ]
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Direct unit checks on isLocalOnlyLengthMissingAreaCode: same-country hints ("US" on "US",
+    // "AU" on "AU") and non-matching foreign hints ("FR", "JP" on 7-digit US; "GB" on 8-digit AU)
+    // never disable the missing-area-code guard.
+    #expect(
+      CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: 7,
+        hasLeadingZero: false,
+        defaultRegionCode: "US",
+        contactHints: ["US"],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(
+      CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: 7,
+        hasLeadingZero: false,
+        defaultRegionCode: "US",
+        contactHints: ["US", "FR", "JP"],
+        matchingCandidateRegions: ["DE"],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(
+      CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: 8,
+        hasLeadingZero: false,
+        defaultRegionCode: "AU",
+        contactHints: ["AU", "GB"],
+        matchingCandidateRegions: ["SG"],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(
+      !CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: 7,
+        hasLeadingZero: false,
+        defaultRegionCode: "US",
+        contactHints: ["US", "IS"],
+        matchingCandidateRegions: ["IS", "DE"],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(
+      !CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: 8,
+        hasLeadingZero: false,
+        defaultRegionCode: "AU",
+        contactHints: ["AU", "SG"],
+        matchingCandidateRegions: ["SG"],
+        phoneNumberUtility: utility
+      )
+    )
+
+    // 2. US card with "USA" postal address, "+1" sibling phone, or non-matching ".fr" email and a
+    // 7-digit local landline ("522-8243") returns nil from resolve (and is not hijacked by active
+    // Germany DE +49 across Country Codes, Card Polish, Duplicates, or Invalid Repair).
+    let usAddress = CNMutablePostalAddress()
+    usAddress.street = "123 Market St"
+    usAddress.city = "San Francisco"
+    usAddress.state = "CA"
+    usAddress.country = "USA"
+    usAddress.isoCountryCode = "US"
+
+    let usLocalCard = attachPostalAddress(
+      to: makeTestCNContact(
+        givenName: "Robert",
+        familyName: "Miller",
+        phones: [
+          (label: CNLabelHome, value: "522-8243"),
+          (label: CNLabelPhoneNumberMobile, value: "+1 415-555-0100"),
+        ],
+        emails: [(label: CNLabelWork, value: "robert@atelier.fr")]
+      ),
+      label: CNLabelHome,
+      address: usAddress
+    )
+    let deReferenceCard = makeTestCNContact(
+      givenName: "Hans",
+      familyName: "Weber",
+      phones: [(label: CNLabelWork, value: "+49 5228 243")]
+    )
+    let usLocalContact = Contact(
+      deviceContact: usLocalCard,
+      devicePhoneNumber: usLocalCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let usSiblingContact = Contact(
+      deviceContact: usLocalCard,
+      devicePhoneNumber: usLocalCard.phoneNumbers[1],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let deRefContact = Contact(
+      deviceContact: deReferenceCard,
+      devicePhoneNumber: deReferenceCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let usProfile = AddressBookCountryProfile.build(
+      from: [usLocalContact, usSiblingContact, deRefContact],
+      phoneNumberUtility: utility
+    )
+
+    #expect(
+      CountryCodeResolver.resolve(
+        for: usLocalContact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["DE"],
+        profile: usProfile,
+        phoneNumberUtility: utility
+      ) == nil
+    )
+
+    // DuplicateDetector must not match the US-addressed "522-8243" card to a German "+49 5228 243" card.
+    let falseGermanGroups = DuplicateDetector.detectGroups(
+      from: [usLocalCard, deReferenceCard],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["DE"],
+      countryProfile: usProfile,
+      phoneNumberUtility: utility
+    )
+    #expect(falseGermanGroups.isEmpty)
+
+    // InvalidNumberAnalyzer must not repair "Home: 522-8243" on a USA-addressed card into "+49 5228 243".
+    let usAnnotatedCard = attachPostalAddress(
+      to: makeTestCNContact(
+        givenName: "Robert",
+        familyName: "Miller",
+        phones: [(label: CNLabelHome, value: "Home: 522-8243")]
+      ),
+      label: CNLabelHome,
+      address: usAddress
+    )
+    let usAnnotatedContact = Contact(
+      deviceContact: usAnnotatedCard,
+      devicePhoneNumber: usAnnotatedCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let usAnalyzed = InvalidNumberAnalyzer.analyzeSingle(
+      contact: usAnnotatedContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["DE"],
+      countryProfile: usProfile,
+      phoneNumberUtility: utility
+    )
+    #expect(usAnalyzed.proposedPreview == nil)
+
+    // 3. AU-addressed Sydney card with 8-digit "9123 4567" (and ".uk" non-matching email) never
+    // auto-selects unhinted Singapore SG +65 at .high confidence, never upgrades or collapses in
+    // Card Polish, and preserves both numbers when merged by email in Duplicates!
+    let auAddress = CNMutablePostalAddress()
+    auAddress.street = "200 George St"
+    auAddress.city = "Sydney"
+    auAddress.state = "NSW"
+    auAddress.country = "Australia"
+    auAddress.isoCountryCode = "AU"
+
+    let sydneyCard = attachPostalAddress(
+      to: makeTestCNContact(
+        givenName: "Claire",
+        familyName: "Bennett",
+        phones: [(label: CNLabelOther, value: "9123 4567")],
+        emails: [(label: CNLabelWork, value: "claire@firm.co.uk")]
+      ),
+      label: CNLabelWork,
+      address: auAddress
+    )
+    let sgCounterpart = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Bennett",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+65 9123 4567")],
+      emails: [(label: CNLabelWork, value: "claire@firm.co.uk")]
+    )
+    let sydneyContact = Contact(
+      deviceContact: sydneyCard,
+      devicePhoneNumber: sydneyCard.phoneNumbers[0],
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    let sgCounterpartContact = Contact(
+      deviceContact: sgCounterpart,
+      devicePhoneNumber: sgCounterpart.phoneNumbers[0],
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    let auProfile = AddressBookCountryProfile.build(
+      from: [sydneyContact, sgCounterpartContact],
+      phoneNumberUtility: utility
+    )
+
+    let sydneyResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: sydneyContact,
+        defaultRegionCode: "AU",
+        pinnedRegionCodes: ["SG"],
+        profile: auProfile,
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(sydneyResolution.confidence == .needsReview)
+
+    // Card Polish must not upgrade "other" -> "mobile" on the AU-addressed 8-digit landline.
+    let sydneyPolishItems = CardPolishEngine.detectItems(
+      from: [sydneyCard],
+      defaultRegionCode: "AU",
+      pinnedRegionCodes: ["SG"],
+      countryProfile: auProfile,
+      phoneNumberUtility: utility
+    )
+    #expect(sydneyPolishItems.isEmpty)
+
+    // Duplicate merge by shared email must preserve both "9123 4567" and "+65 9123 4567".
+    let sydneyMergeGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sydneyCard, sgCounterpart],
+        defaultRegionCode: "AU",
+        pinnedRegionCodes: ["SG"],
+        countryProfile: auProfile,
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(sydneyMergeGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
+
+    // 4. Legitimate foreign card-hinted local-length numbers (Iceland "IS" and Panama "PA" 7-digit
+    // under "US" default; Singapore "SG" 8-digit under "AU" default) resolve at .high confidence,
+    // while unhinted third countries (e.g. heavily represented Germany "DE" or Singapore "SG")
+    // cannot piggyback onto foreign-hinted cards at .high confidence.
+    let isAddress = CNMutablePostalAddress()
+    isAddress.city = "Reykjavík"
+    isAddress.country = "Iceland"
+    isAddress.isoCountryCode = "IS"
+
+    let icelandCard = attachPostalAddress(
+      to: makeTestCNContact(
+        givenName: "Jón",
+        familyName: "Sigurdsson",
+        organizationName: "Nordic Corp",
+        phones: [
+          (label: CNLabelHome, value: "551 2345"),
+          (label: CNLabelPhoneNumberMobile, value: "+1 415-555-0199"),
+        ]
+      ),
+      label: CNLabelHome,
+      address: isAddress
+    )
+    let deAffinityA = makeTestCNContact(
+      givenName: "Karl",
+      familyName: "Sigurdsson",
+      organizationName: "Nordic Corp",
+      phones: [(label: CNLabelHome, value: "+49 551 2340")]
+    )
+    let deAffinityB = makeTestCNContact(
+      givenName: "anna",
+      familyName: "Sigurdsson",
+      organizationName: "Nordic Corp",
+      phones: [(label: CNLabelHome, value: "+49 551 2341")]
+    )
+    let icelandPhoneContact = Contact(
+      deviceContact: icelandCard,
+      devicePhoneNumber: icelandCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let icelandUSSibling = Contact(
+      deviceContact: icelandCard,
+      devicePhoneNumber: icelandCard.phoneNumbers[1],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let deContactA = Contact(
+      deviceContact: deAffinityA,
+      devicePhoneNumber: deAffinityA.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let deContactB = Contact(
+      deviceContact: deAffinityB,
+      devicePhoneNumber: deAffinityB.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let heavyDEProfile = AddressBookCountryProfile.build(
+      from: [icelandPhoneContact, icelandUSSibling, deContactA, deContactB],
+      phoneNumberUtility: utility
+    )
+
+    let icelandResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: icelandPhoneContact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["DE"],
+        profile: heavyDEProfile,
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(icelandResolution.selectedCandidate.regionCode == "IS")
+    #expect(icelandResolution.selectedCandidate.e164 == "+3545512345")
+    #expect(icelandResolution.confidence == .high)
+    #expect(
+      !icelandResolution.candidates.contains { candidate in
+        return candidate.regionCode == "DE"
+      }
+    )
+
+    // Panama ".pa" email hint on a 7-digit number under "US" default also resolves cleanly to PA,
+    // never letting unhinted high-affinity DE piggyback.
+    let panamaCard = makeTestCNContact(
+      givenName: "Carlos",
+      familyName: "Sigurdsson",
+      organizationName: "Nordic Corp",
+      phones: [(label: CNLabelWork, value: "264 1234")],
+      emails: [(label: CNLabelWork, value: "carlos@banco.pa")]
+    )
+    let panamaContact = Contact(
+      deviceContact: panamaCard,
+      devicePhoneNumber: panamaCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let panamaResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: panamaContact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["DE"],
+        profile: heavyDEProfile,
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(panamaResolution.selectedCandidate.regionCode == "PA")
+    #expect(panamaResolution.selectedCandidate.e164 == "+5072641234")
+    #expect(panamaResolution.confidence == .high)
+
+    // Singapore "SG" postal hint on an 8-digit number under "AU" default resolves to SG at .high.
+    let sgAddress = CNMutablePostalAddress()
+    sgAddress.city = "Singapore"
+    sgAddress.country = "Singapore"
+    sgAddress.isoCountryCode = "SG"
+
+    let sgHintedCard = attachPostalAddress(
+      to: makeTestCNContact(
+        givenName: "Mei",
+        familyName: "Tan",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "9123 4567")]
+      ),
+      label: CNLabelWork,
+      address: sgAddress
+    )
+    let sgHintedContact = Contact(
+      deviceContact: sgHintedCard,
+      devicePhoneNumber: sgHintedCard.phoneNumbers[0],
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    let sgHintedProfile = AddressBookCountryProfile.build(
+      from: [sgHintedContact],
+      phoneNumberUtility: utility
+    )
+    let sgHintedResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: sgHintedContact,
+        defaultRegionCode: "AU",
+        profile: sgHintedProfile,
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(sgHintedResolution.selectedCandidate.regionCode == "SG")
+    #expect(sgHintedResolution.selectedCandidate.e164 == "+6591234567")
+    #expect(sgHintedResolution.confidence == .high)
+
+    // Unhinted high-affinity SG mobile cannot piggyback at .high confidence onto a ".no"-hinted
+    // 8-digit number under "AU" default.
+    let noHintedCard = makeTestCNContact(
+      givenName: "Lars",
+      familyName: "Olsen",
+      organizationName: "Marina Tech",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "9123 4567")],
+      emails: [(label: CNLabelWork, value: "lars@firma.no")]
+    )
+    let sgAffinity1 = makeTestCNContact(
+      givenName: "Wei",
+      familyName: "Olsen",
+      organizationName: "Marina Tech",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+65 9123 0001")]
+    )
+    let sgAffinity2 = makeTestCNContact(
+      givenName: "Jun",
+      familyName: "Olsen",
+      organizationName: "Marina Tech",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+65 9123 0002")]
+    )
+    let noHintedContact = Contact(
+      deviceContact: noHintedCard,
+      devicePhoneNumber: noHintedCard.phoneNumbers[0],
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    let sgAffContact1 = Contact(
+      deviceContact: sgAffinity1,
+      devicePhoneNumber: sgAffinity1.phoneNumbers[0],
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    let sgAffContact2 = Contact(
+      deviceContact: sgAffinity2,
+      devicePhoneNumber: sgAffinity2.phoneNumbers[0],
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    let heavySGProfile = AddressBookCountryProfile.build(
+      from: [noHintedContact, sgAffContact1, sgAffContact2],
+      phoneNumberUtility: utility
+    )
+    let noVsSGResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: noHintedContact,
+        defaultRegionCode: "AU",
+        pinnedRegionCodes: ["SG"],
+        profile: heavySGProfile,
+        phoneNumberUtility: utility
+      )
+    )
+    if noVsSGResolution.selectedCandidate.regionCode != "NO" {
+      #expect(noVsSGResolution.confidence == .needsReview)
+    }
+  }
 }

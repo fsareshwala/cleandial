@@ -661,10 +661,18 @@ enum DuplicateDetector {
       }
 
       let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: splitExt.body)
+      let contactHints = CountryCodeResolver.extractContactHintRegions(
+        for: deviceContact,
+        contactName: tempContact.name,
+        profile: countryProfile
+      )
+      let matchingRegions = Set(resolution.candidates.map(\.regionCode))
       let isLocalOnly = CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
         digitCount: rawBodyDigits.count,
         hasLeadingZero: rawBodyDigits.hasPrefix("0"),
         defaultRegionCode: safeRegion,
+        contactHints: contactHints,
+        matchingCandidateRegions: matchingRegions,
         phoneNumberUtility: phoneNumberUtility
       )
       let record = NormalizedPhoneRecord(

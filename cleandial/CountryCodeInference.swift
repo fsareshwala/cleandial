@@ -1498,6 +1498,31 @@ enum CountryCodeResolver {
     )
   }
 
+  static func extractContactHintRegions(
+    for deviceContact: CNContact,
+    contactName: String,
+    profile: AddressBookCountryProfile = .empty
+  ) -> Set<String> {
+    let contactID = deviceContact.identifier
+    let siblingRegions = profile.siblingRegionsByContactID[contactID] ?? []
+    let postalRegions =
+      profile.postalRegionsByContactID[contactID]
+      ?? AddressBookCountryProfile.extractPostalRegions(from: deviceContact)
+    let emailRegions = Set(
+      AddressBookCountryProfile.extractEmailTLDByRegion(from: deviceContact).keys
+    )
+    let scriptRegions = AddressBookCountryProfile.extractScriptRegions(
+      from: contactName,
+      deviceContact: deviceContact
+    )
+    var contactHints: Set<String> = []
+    contactHints.formUnion(siblingRegions)
+    contactHints.formUnion(postalRegions)
+    contactHints.formUnion(emailRegions)
+    contactHints.formUnion(scriptRegions)
+    return contactHints
+  }
+
   static func resolve(
     for contact: Contact,
     defaultRegionCode: String,
@@ -1580,15 +1605,16 @@ enum CountryCodeResolver {
     }
 
     // Guard against <= 7-digit local numbers missing an area code (e.g., US "522-8243") BEFORE
-    // testing active-pool foreign countries that allow 7-digit national landlines (e.g., DE +49).
-    let isLocalMissingAreaCode = isLocalOnlyLengthMissingAreaCode(
+    // testing active-pool foreign countries that allow 7-digit national landlines (e.g., DE +49),
+    // unless the card itself carries a foreign country hint that validly parses the number.
+    let isDefaultLocalOnlyLength = isLocalOnlyLengthMissingAreaCode(
       digitCount: rawDigits.count,
       hasLeadingZero: rawDigits.hasPrefix("0"),
       defaultRegionCode: normalizedDefault,
-      contactHints: contactHints,
       phoneNumberUtility: phoneNumberUtility
     )
-    if isLocalMissingAreaCode && rawDigits.count <= 7 {
+    let foreignHints = Set(contactHints.map { $0.uppercased() }).subtracting([normalizedDefault])
+    if isDefaultLocalOnlyLength && rawDigits.count <= 7 && foreignHints.isEmpty {
       return nil
     }
 
@@ -1608,14 +1634,60 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility
     )
 
+    let matchingRegionSet = Set(poolCandidates.map(\.regionCode))
+    let isLocalMissingAreaCode = isLocalOnlyLengthMissingAreaCode(
+      digitCount: rawDigits.count,
+      hasLeadingZero: rawDigits.hasPrefix("0"),
+      defaultRegionCode: normalizedDefault,
+      contactHints: contactHints,
+      matchingCandidateRegions: matchingRegionSet,
+      phoneNumberUtility: phoneNumberUtility
+    )
     if isLocalMissingAreaCode {
+      if rawDigits.count <= 7 {
+        return nil
+      }
+
       // For 8-digit local-only countries (AU/BR), only allow strict mobile pool matches under Needs Review.
-      poolCandidates = poolCandidates.filter { $0.parsedPhoneNumber.type == .mobile }
+      poolCandidates = poolCandidates.filter { candidate in
+        return candidate.parsedPhoneNumber.type == .mobile
+      }
       if poolCandidates.isEmpty {
         return nil
       }
 
       return buildResolution(from: poolCandidates, forceNeedsReview: true)
+    }
+
+    if isDefaultLocalOnlyLength {
+      // A foreign card hint validly matched this local-only length: keep foreign-hinted candidates
+      // (plus strict mobile alternatives for > 7-digit countries) so unhinted third countries never
+      // piggyback onto <= 7-digit numbers or auto-win at .high confidence.
+      poolCandidates = poolCandidates.filter { candidate in
+        if foreignHints.contains(candidate.regionCode) {
+          return true
+        }
+
+        if rawDigits.count > 7 && candidate.parsedPhoneNumber.type == .mobile {
+          return true
+        }
+
+        return false
+      }
+      if poolCandidates.isEmpty {
+        return nil
+      }
+
+      let forceNeedsReview: Bool
+      if let topCandidate = poolCandidates.first,
+        !foreignHints.contains(topCandidate.regionCode)
+      {
+        forceNeedsReview = true
+      } else {
+        forceNeedsReview = false
+      }
+
+      return buildResolution(from: poolCandidates, forceNeedsReview: forceNeedsReview)
     }
 
     if !poolCandidates.isEmpty {
@@ -3225,28 +3297,69 @@ enum CountryCodeResolver {
     hasLeadingZero: Bool,
     defaultRegionCode: String,
     contactHints: Set<String> = [],
+    matchingCandidateRegions: Set<String>? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Bool {
-    if hasLeadingZero || !contactHints.isEmpty {
+    if hasLeadingZero {
       return false
     }
 
+    let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let localLengths = phoneNumberUtility.possiblePhoneNumberLengths(
-      forCountry: defaultRegionCode,
+      forCountry: normalizedDefault,
       phoneNumberType: .fixedLine,
       lengthType: .localOnly
     )
     let nationalLengths = phoneNumberUtility.possiblePhoneNumberLengths(
-      forCountry: defaultRegionCode,
+      forCountry: normalizedDefault,
       phoneNumberType: .fixedLine,
       lengthType: .national
     )
 
-    if localLengths.contains(digitCount) && !nationalLengths.contains(digitCount) {
-      return true
-    } else {
+    guard localLengths.contains(digitCount) && !nationalLengths.contains(digitCount) else {
       return false
     }
+
+    let foreignHints = Set(contactHints.map { $0.uppercased() }).subtracting([normalizedDefault])
+    if foreignHints.isEmpty {
+      return true
+    }
+
+    if let matchingCandidateRegions {
+      let upperMatching = Set(matchingCandidateRegions.map { $0.uppercased() })
+      if foreignHints.isDisjoint(with: upperMatching) {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    let allNationalNumberTypes: [PhoneNumberType] = [
+      .fixedLine,
+      .mobile,
+      .voip,
+      .tollFree,
+      .sharedCost,
+      .personalNumber,
+      .pager,
+      .uan,
+      .premiumRate,
+      .voicemail,
+    ]
+    for hint in foreignHints {
+      for numberType in allNationalNumberTypes {
+        let hintNationalLengths = phoneNumberUtility.possiblePhoneNumberLengths(
+          forCountry: hint,
+          phoneNumberType: numberType,
+          lengthType: .national
+        )
+        if hintNationalLengths.contains(digitCount) {
+          return false
+        }
+      }
+    }
+
+    return true
   }
 
   private static func evaluateOutOfPoolMobileRegions(
