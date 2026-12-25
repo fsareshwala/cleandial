@@ -1472,6 +1472,24 @@ enum ContactMerger {
     return raw
   }
 
+  private static func canonicalDateEraToken(
+    for dateComponents: NSDateComponents,
+    calendar: Calendar?
+  ) -> String {
+    let resolvedIdentifier = calendar?.identifier ?? .gregorian
+    let isGregorianOrISO8601 =
+      (resolvedIdentifier == .gregorian || resolvedIdentifier == .iso8601)
+    if dateComponents.era == NSDateComponentUndefined {
+      if isGregorianOrISO8601 {
+        return "1"
+      } else {
+        return "undef"
+      }
+    }
+
+    return String(dateComponents.era)
+  }
+
   private static func isNonEmptyDateComponents(_ dateValue: NSDateComponents) -> Bool {
     if dateValue.year != NSDateComponentUndefined
       || dateValue.month != NSDateComponentUndefined
@@ -3076,7 +3094,7 @@ enum ContactMerger {
 
     if survivor.isKeyAvailable(CNContactDatesKey) {
       var dates: [CNLabeledValue<NSDateComponents>] = []
-      var seenDates: Set<String> = []
+      var dateIndexByKey: [String: Int] = [:]
       for (idx, card) in ([survivor] + absorbed).enumerated()
       where card.isKeyAvailable(CNContactDatesKey) {
         for entry in card.dates {
@@ -3086,6 +3104,7 @@ enum ContactMerger {
           }
 
           let calID = canonicalDateCalendarIdentifier(for: d.calendar)
+          let eraToken = canonicalDateEraToken(for: d, calendar: d.calendar)
 
           let leapFlag: String
           if d.isLeapMonth {
@@ -3097,9 +3116,22 @@ enum ContactMerger {
           let normalizedLabel = CountryCodeResolver.trimInvisibleAndWhitespace(entry.label ?? "")
             .lowercased()
           let key =
-            "\(normalizedLabel)|\(calID)|\(leapFlag)|\(d.era)|\(d.year)|\(d.month)|\(d.day)"
-          if !seenDates.contains(key) {
-            seenDates.insert(key)
+            "\(normalizedLabel)|\(calID)|\(leapFlag)|\(eraToken)|\(d.year)|\(d.month)|\(d.day)"
+          if let existingIdx = dateIndexByKey[key] {
+            let existing = dates[existingIdx]
+            if existing.value.era == NSDateComponentUndefined
+              && d.era != NSDateComponentUndefined,
+              let updatedDate = existing.value.copy() as? NSDateComponents
+            {
+              updatedDate.era = d.era
+              if updatedDate.calendar == nil, let donorCalendar = d.calendar {
+                updatedDate.calendar = donorCalendar
+              }
+
+              dates[existingIdx] = existing.settingValue(updatedDate)
+            }
+          } else {
+            dateIndexByKey[key] = dates.count
             dates.append(entry)
             if idx > 0 {
               extraFieldsCount += 1

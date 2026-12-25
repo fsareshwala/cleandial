@@ -8803,4 +8803,182 @@ struct CleanupEnhancementsTests {
     let tldMap = AddressBookCountryProfile.extractEmailTLDByRegion(from: dupA)
     #expect(tldMap == ["GB": "uk"])
   }
+
+  @Test
+  func contactMergerDeduplicatesGregorianEraOneAgainstVCardUndefinedEraWhilePreservingDistinctEras()
+    throws
+  {
+    // 1. Explicit Gregorian era = 1 (CE/AD) deduplicates cleanly against its vCard-round-tripped
+    // duplicate (era = NSDateComponentUndefined) in both survivor/donor directions without
+    // duplicating merged.dates or inflating extraFieldsCount / newlyAddedFieldCount.
+    let explicitEraMutable = CNMutableContact()
+    explicitEraMutable.givenName = "Evelyn"
+    explicitEraMutable.familyName = "Harper"
+    explicitEraMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0161")
+      )
+    ]
+    let explicitCEAnniversary = NSDateComponents()
+    explicitCEAnniversary.calendar = Calendar(identifier: .gregorian)
+    explicitCEAnniversary.era = 1
+    explicitCEAnniversary.year = 2018
+    explicitCEAnniversary.month = 9
+    explicitCEAnniversary.day = 14
+    let explicitCEYearless = NSDateComponents()
+    explicitCEYearless.era = 1
+    explicitCEYearless.month = 4
+    explicitCEYearless.day = 2
+    explicitEraMutable.dates = [
+      CNLabeledValue(label: CNLabelDateAnniversary, value: explicitCEAnniversary),
+      CNLabeledValue(label: CNLabelOther, value: explicitCEYearless),
+    ]
+    let explicitEraCard = explicitEraMutable.copy() as! CNContact
+
+    let vcardData = try CNContactVCardSerialization.data(with: [explicitEraCard])
+    let vcardRoundTripped = try #require(
+      try CNContactVCardSerialization.contacts(with: vcardData).first
+    )
+    #expect(vcardRoundTripped.dates[0].value.era == NSDateComponentUndefined)
+    #expect(vcardRoundTripped.dates[1].value.era == NSDateComponentUndefined)
+
+    let rawPairGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [explicitEraCard, vcardRoundTripped],
+        defaultRegionCode: "US"
+      ).first
+    )
+    var forwardCustomization = DuplicateMergeCustomization()
+    forwardCustomization.preferredSurvivorID = explicitEraCard.identifier
+    let groupForward = ContactMerger.rebuildDuplicateGroup(
+      rawPairGroup,
+      with: forwardCustomization,
+      defaultRegionCode: "US"
+    )
+    #expect(groupForward.mergeOperation.survivorIdentifier == explicitEraCard.identifier)
+    #expect(groupForward.mergeOperation.survivorMutableContact.dates.count == 2)
+    #expect(groupForward.mergeOperation.survivorMutableContact.dates[0].value.era == 1)
+    #expect(groupForward.mergeOperation.survivorMutableContact.dates[1].value.era == 1)
+    #expect(groupForward.mergedPreview.extraFieldsCount == 0)
+    #expect(groupForward.mergedPreview.conciseSummary == "Removes redundant duplicate card")
+
+    // Reverse survivorship (vCard card wins survivorship via jobTitle; donor carries era = 1).
+    let richerVCardMutable = vcardRoundTripped.mutableCopy() as! CNMutableContact
+    richerVCardMutable.organizationName = "Harper LLP"
+    richerVCardMutable.departmentName = "Legal"
+    richerVCardMutable.jobTitle = "Partner"
+    let richerVCard = richerVCardMutable.copy() as! CNContact
+
+    let groupReverse = try #require(
+      DuplicateDetector.detectGroups(
+        from: [richerVCard, explicitEraCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(groupReverse.mergeOperation.survivorIdentifier == richerVCard.identifier)
+    #expect(groupReverse.mergeOperation.survivorMutableContact.dates.count == 2)
+    #expect(groupReverse.mergeOperation.survivorMutableContact.dates[0].value.era == 1)
+    #expect(groupReverse.mergeOperation.survivorMutableContact.dates[1].value.era == 1)
+    #expect(groupReverse.mergedPreview.extraFieldsCount == 0)
+    #expect(groupReverse.mergedPreview.conciseSummary == "Removes redundant duplicate card")
+
+    // ISO8601 era = 1 vs undefined era also deduplicates cleanly.
+    let isoExplicit = NSDateComponents()
+    isoExplicit.calendar = Calendar(identifier: .iso8601)
+    isoExplicit.era = 1
+    isoExplicit.year = 2021
+    isoExplicit.month = 5
+    isoExplicit.day = 1
+    let isoUndefined = NSDateComponents()
+    isoUndefined.calendar = Calendar(identifier: .iso8601)
+    isoUndefined.year = 2021
+    isoUndefined.month = 5
+    isoUndefined.day = 1
+
+    let isoCardAMutable = CNMutableContact()
+    isoCardAMutable.givenName = "Iso"
+    isoCardAMutable.familyName = "Tester"
+    isoCardAMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0162"))
+    ]
+    isoCardAMutable.dates = [CNLabeledValue(label: CNLabelOther, value: isoExplicit)]
+
+    let isoCardBMutable = CNMutableContact()
+    isoCardBMutable.givenName = "Iso"
+    isoCardBMutable.familyName = "Tester"
+    isoCardBMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0162"))
+    ]
+    isoCardBMutable.dates = [CNLabeledValue(label: CNLabelOther, value: isoUndefined)]
+
+    let isoGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [isoCardAMutable.copy() as! CNContact, isoCardBMutable.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(isoGroup.mergeOperation.survivorMutableContact.dates.count == 1)
+    #expect(isoGroup.mergedPreview.extraFieldsCount == 0)
+
+    // 2. BCE (era = 0) vs CE (era = 1 / undefined) and distinct Japanese imperial eras (Heisei 235
+    // vs Reiwa 236, and Japanese era = 1 vs undefined) remain separate entries.
+    let bceDonorMutable = CNMutableContact()
+    bceDonorMutable.givenName = "Evelyn"
+    bceDonorMutable.familyName = "Harper"
+    bceDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0161")
+      )
+    ]
+    let bceDate = NSDateComponents()
+    bceDate.calendar = Calendar(identifier: .gregorian)
+    bceDate.era = 0
+    bceDate.year = 2018
+    bceDate.month = 9
+    bceDate.day = 14
+    let heiseiDate = NSDateComponents()
+    heiseiDate.calendar = Calendar(identifier: .japanese)
+    heiseiDate.era = 235
+    heiseiDate.year = 1
+    heiseiDate.month = 5
+    heiseiDate.day = 1
+    let reiwaDate = NSDateComponents()
+    reiwaDate.calendar = Calendar(identifier: .japanese)
+    reiwaDate.era = 236
+    reiwaDate.year = 1
+    reiwaDate.month = 5
+    reiwaDate.day = 1
+    let japaneseEraOne = NSDateComponents()
+    japaneseEraOne.calendar = Calendar(identifier: .japanese)
+    japaneseEraOne.era = 1
+    japaneseEraOne.year = 3
+    japaneseEraOne.month = 2
+    japaneseEraOne.day = 10
+    let japaneseUndefinedEra = NSDateComponents()
+    japaneseUndefinedEra.calendar = Calendar(identifier: .japanese)
+    japaneseUndefinedEra.year = 3
+    japaneseUndefinedEra.month = 2
+    japaneseUndefinedEra.day = 10
+
+    bceDonorMutable.dates = [
+      CNLabeledValue(label: CNLabelDateAnniversary, value: bceDate),
+      CNLabeledValue(label: CNLabelOther, value: heiseiDate),
+      CNLabeledValue(label: CNLabelOther, value: reiwaDate),
+      CNLabeledValue(label: CNLabelOther, value: japaneseEraOne),
+      CNLabeledValue(label: CNLabelOther, value: japaneseUndefinedEra),
+    ]
+    let bceAndJapaneseDonor = bceDonorMutable.copy() as! CNContact
+
+    let distinctErasGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [richerVCard, bceAndJapaneseDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(distinctErasGroup.mergeOperation.survivorIdentifier == richerVCard.identifier)
+    #expect(distinctErasGroup.mergeOperation.survivorMutableContact.dates.count == 7)
+    #expect(distinctErasGroup.mergedPreview.extraFieldsCount == 5)
+  }
 }

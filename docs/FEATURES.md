@@ -237,8 +237,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
   numbers, yearless-birthday/postal enrichment [matching `nil` and `false` `isLeapMonth` and
   missing lunar/imperial eras on `nonGregorianBirthday` enrichment, normalizing `nil`
-  `CNContact.dates` calendars to
-  `.gregorian` across vCard round-trips, recognizing official ISO 3166-1 / CLDR postal
+  `CNContact.dates` calendars to `.gregorian` and undefined Gregorian/ISO8601 eras to CE era `1`
+  across vCard round-trips while preserving BCE era `0` and non-Gregorian eras, recognizing official
+  ISO 3166-1 / CLDR postal
   territories outside `PhoneNumberKit`, normalizing `"UK"` → `"GB"`, falling back to `country` on
   unrecognized placeholder codes like `"ZZ"`, and treating whitespace- or invisible-format-only
   postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],
