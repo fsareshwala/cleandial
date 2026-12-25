@@ -9164,4 +9164,307 @@ struct CleanupEnhancementsTests {
     #expect(polished.updatedMutableContact.emailAddresses[0].label == nil)
     #expect(polished.updatedMutableContact.emailAddresses[1].label == "Billing")
   }
+
+  @Test
+  func zeroOneOneAndIDDResolverRejectsBracketedAreaCodesAndHonorsCompetingOutOfPoolMobiles()
+    throws
+  {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    // 1. Parenthesized and square-bracketed "(011)" / "[011]" domestic area codes never strip
+    // "011" as a NANP international exit prefix in resolve, makeOverrideCandidate, Contact.init,
+    // or extractSubscriberDigits.
+    for bracketed352 in [
+      "(011) 352-2333",
+      "[011] 352-2333",
+      "\u{FF08}011\u{FF09} 352-2333",
+      "\u{202A}[011] 352-2333\u{202C}",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Kenji",
+        familyName: "Sato",
+        phones: [(label: CNLabelWork, value: bracketed352)]
+      )
+      let usContact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      #expect(!usContact.hasValidPhoneNumber)
+
+      if let usResolution = CountryCodeResolver.resolve(
+        for: usContact,
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      ) {
+        #expect(usResolution.confidence == .needsReview)
+        #expect(usResolution.selectedCandidate.regionCode != "LU")
+        #expect(
+          !usResolution.candidates.contains(where: { candidate in
+            return candidate.regionCode == "LU"
+          })
+        )
+      }
+
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: usContact,
+          regionCode: "LU",
+          phoneNumberUtility: utility
+        ) == nil
+      )
+      #expect(
+        !CountryCodeResolver.compatibleOverrideRegionCodes(
+          for: usContact,
+          phoneNumberUtility: utility
+        ).contains("LU")
+      )
+
+      for (domesticRegion, expectedE164) in [
+        ("ZA", "+27113522333"),
+        ("JP", "+81113522333"),
+        ("IT", "+390113522333"),
+      ] {
+        let domesticResolution = try #require(
+          CountryCodeResolver.resolve(
+            for: usContact,
+            defaultRegionCode: "US",
+            pinnedRegionCodes: [domesticRegion],
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(domesticResolution.confidence == .high)
+        #expect(domesticResolution.selectedCandidate.regionCode == domesticRegion)
+        #expect(domesticResolution.selectedCandidate.e164 == expectedE164)
+
+        let overrideCandidate = try #require(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: usContact,
+            regionCode: domesticRegion,
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(overrideCandidate.e164 == expectedE164)
+      }
+
+      let jpContact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "JP",
+        phoneNumberUtility: utility
+      )
+      #expect(jpContact.hasValidPhoneNumber)
+      #expect(jpContact.formatPhoneNumber() == "+81 11-352-2333")
+    }
+
+    for bracketed358 in ["(011) 358-23333", "[011] 358-23333"] {
+      let card = makeTestCNContact(
+        givenName: "Tarek",
+        familyName: "Mansour",
+        phones: [(label: CNLabelPhoneNumberMobile, value: bracketed358)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      #expect(!contact.hasValidPhoneNumber)
+
+      let usResolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: "US",
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(usResolution.confidence == .needsReview)
+      #expect(
+        !usResolution.candidates.contains(where: { candidate in
+          return candidate.regionCode == "FI"
+        })
+      )
+      #expect(
+        usResolution.candidates.contains(where: { candidate in
+          return candidate.regionCode == "EG" && candidate.e164 == "+201135823333"
+        })
+      )
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: "FI",
+          phoneNumberUtility: utility
+        ) == nil
+      )
+
+      for (domesticRegion, expectedE164) in [
+        ("EG", "+201135823333"),
+        ("IN", "+911135823333"),
+        ("AR", "+541135823333"),
+        ("BR", "+551135823333"),
+      ] {
+        let domesticResolution = try #require(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: domesticRegion,
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(domesticResolution.confidence == .high)
+        #expect(domesticResolution.selectedCandidate.regionCode == domesticRegion)
+        #expect(domesticResolution.selectedCandidate.e164 == expectedE164)
+
+        let overrideCandidate = try #require(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: contact,
+            regionCode: domesticRegion,
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(overrideCandidate.e164 == expectedE164)
+      }
+    }
+
+    // 2. Parenthesized and square-bracketed "(00)", "(001)", "(0011)", "(011)", "(010)", and
+    // "(810)" groups without '+' are never treated as dialed IDD exit prefixes across resolve,
+    // evaluateRegions, makeOverrideCandidate, Contact.init, or extractSubscriberDigits.
+    let bracketedIDDCases:
+      [(raw: String, defaults: [String], pinned: [String], rejectedOverrideRegion: String)] = [
+        ("(00) 44 20 7946 0958", ["US", "GB"], ["GB"], "GB"),
+        ("[00] 44 20 7946 0958", ["US", "GB"], ["GB"], "GB"),
+        ("(0044) 20 7946 0958", ["US", "GB"], ["GB"], "GB"),
+        ("(00) 39 02 1234 5678", ["US", "GB", "IT"], ["IT"], "IT"),
+        ("(001) 65 9234 5678", ["US", "SG"], ["SG"], "SG"),
+        ("[001] 65 9234 5678", ["US", "SG"], ["SG"], "SG"),
+        ("(0011) 65 9234 5678", ["US", "AU", "SG"], ["SG"], "SG"),
+        ("(011) 1 800-555-0199", ["US", "CA"], ["US", "CA"], "US"),
+        ("[011] 1 800-555-0199", ["US", "CA"], ["US", "CA"], "CA"),
+        ("(010) 81 90-1234-5678", ["US", "JP"], ["JP"], "JP"),
+        ("(810) 7 495 123-45-67", ["US", "RU"], ["RU"], "RU"),
+      ]
+
+    for iddCase in bracketedIDDCases {
+      let card = makeTestCNContact(
+        givenName: "Bracketed",
+        familyName: "Prefix",
+        phones: [(label: CNLabelWork, value: iddCase.raw)]
+      )
+      for defaultRegion in iddCase.defaults {
+        let contact = Contact(
+          deviceContact: card,
+          devicePhoneNumber: card.phoneNumbers[0],
+          defaultRegionCode: defaultRegion,
+          phoneNumberUtility: utility
+        )
+        #expect(!contact.hasValidPhoneNumber)
+        #expect(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: defaultRegion,
+            pinnedRegionCodes: iddCase.pinned,
+            phoneNumberUtility: utility
+          ) == nil
+        )
+        #expect(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: contact,
+            regionCode: iddCase.rejectedOverrideRegion,
+            phoneNumberUtility: utility
+          ) == nil
+        )
+      }
+    }
+
+    let milanParsed = try #require(
+      try? utility.parse("+39 02 1234 5678", withRegion: "IT", ignoreType: false)
+    )
+    #expect(
+      CountryCodeResolver.extractSubscriberDigits(
+        from: "(00) 39 02 1234 5678",
+        for: milanParsed,
+        parseRegionCode: "GB",
+        phoneNumberUtility: utility
+      ) == "00390212345678"
+    )
+    #expect(
+      CountryCodeResolver.extractSubscriberDigits(
+        from: "011390212345678",
+        for: milanParsed,
+        parseRegionCode: "US",
+        rawBody: "[011] 39 02 1234 5678",
+        phoneNumberUtility: utility
+      ) == "011390212345678"
+    )
+
+    // 3. Unparenthesized "011 358 23333" honors competing Step 3 out-of-pool mobile matches
+    // (routing to .needsReview with both Finland +358 and Egypt +20 selectable), while unambiguous
+    // NANP "011" international numbers continue to resolve at .high confidence.
+    for ambiguous011 in ["011 358 23333", "01135823333"] {
+      let card = makeTestCNContact(
+        givenName: "Ambiguous",
+        familyName: "ExitPrefix",
+        phones: [(label: CNLabelPhoneNumberMobile, value: ambiguous011)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      for nanpDefault in ["US", "CA"] {
+        let resolution = try #require(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: nanpDefault,
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(resolution.confidence == .needsReview)
+        #expect(resolution.selectedCandidate.regionCode == "FI")
+        #expect(resolution.selectedCandidate.e164 == "+35823333")
+        #expect(
+          resolution.candidates.contains(where: { candidate in
+            return candidate.regionCode == "FI" && candidate.e164 == "+35823333"
+          })
+        )
+        #expect(
+          resolution.candidates.contains(where: { candidate in
+            return candidate.regionCode == "EG" && candidate.e164 == "+201135823333"
+          })
+        )
+      }
+    }
+
+    let unambiguous011Cases: [(raw: String, expectedRegion: String, expectedE164: String)] = [
+      ("011 44 20 7946 0958", "GB", "+442079460958"),
+      ("011 81 3 1234 5678", "JP", "+81312345678"),
+      ("011 65 9123 4567", "SG", "+6591234567"),
+      ("011 680 775 1234", "PW", "+6807751234"),
+    ]
+    for unambiguous in unambiguous011Cases {
+      let card = makeTestCNContact(
+        givenName: "Direct",
+        familyName: "International",
+        phones: [(label: CNLabelWork, value: unambiguous.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: "US",
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.confidence == .high)
+      #expect(resolution.selectedCandidate.regionCode == unambiguous.expectedRegion)
+      #expect(resolution.selectedCandidate.e164 == unambiguous.expectedE164)
+      #expect(resolution.candidates.count == 1)
+    }
+  }
 }

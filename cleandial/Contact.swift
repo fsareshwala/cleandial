@@ -116,9 +116,18 @@ struct Contact: Identifiable, @unchecked Sendable {
             from: rawBodyDigits,
             for: candidate,
             parseRegionCode: safeRegion,
+            rawBody: split.body,
             phoneNumberUtility: phoneNumberUtility
           )
-          if CountryCodeResolver.isInternationallyFormattable(
+          if CountryCodeResolver.isNonPlusParseDisallowedIDD(
+            candidate,
+            rawBody: split.body,
+            rawBodyDigits: rawBodyDigits,
+            parseRegionCode: safeRegion,
+            phoneNumberUtility: phoneNumberUtility
+          ) {
+            parsed = PhoneNumber.notPhoneNumber()
+          } else if CountryCodeResolver.isInternationallyFormattable(
             candidate,
             rawSubscriberDigits: subscriberDigits,
             phoneNumberUtility: phoneNumberUtility

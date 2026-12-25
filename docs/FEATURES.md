@@ -65,9 +65,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `+0...` / `(+0)...` / `[+0]...`, non-CC `+(areaCode)` / `(+areaCode)` / `+[areaCode]` /
   `[+areaCode]` or cross-mismatched prefixes, unsplit ASCII/Unicode tilde (`~`, `⁓`, `∼`, `～`,
   `˜`, `〜`, `〰`) line or extension ranges, domestic-only `"NA"`
-  international formats, multi-leading-zero truncations (stripping dialed IDD exit prefixes, calling
-  codes, and optional territory trunk prefixes across both explicit-`+` and non-`+` parses before
-  checking leading national zeros), and
+  international formats, multi-leading-zero truncations (stripping unparenthesized/unbracketed
+  dialed IDD exit prefixes, calling codes, and optional territory trunk prefixes across both
+  explicit-`+` and non-`+` parses before checking leading national zeros, while rejecting
+  IDD-stripped non-`+` parses on parenthesized or square-bracketed leading groups), and
   DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
@@ -179,9 +180,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   (`CountryCodePreferences`) + **Active Countries** (auto-detected + pinned ~240 ISO territories;
   swipe-unpin; search by name, ISO, or `+callingCode` including bare `+`).
 - Using `§3` parsing, `CountryCodeResolver` evaluates the candidate pool (default + address-book
-  `+CC`/postal + pinned + contact hints), `00` / `00X` / `00XX` / `011` IDD prefixes (group-aligned
-  territory `internationalPrefix` patterns + post-IDD calling-code group alignment + metadata-backed
-  foreign `00...` carrier-IDD groups with ITU `00` fallback and grouped/ungrouped overlap review),
+  `+CC`/postal + pinned + contact hints), `00` / `00X` / `00XX` / `011` IDD prefixes
+  (unparenthesized/unbracketed group-aligned territory `internationalPrefix` patterns + post-IDD
+  calling-code group alignment + metadata-backed foreign `00...` carrier-IDD groups with ITU `00`
+  fallback and grouped/ungrouped or competing out-of-pool mobile overlap review, never treating
+  parenthesized or square-bracketed leading `0...` / area-code groups without `+` as dialed IDD
+  prefixes),
   and embedded calling codes (including embedded `CC + trunkPrefix + national` forms across
   metadata-backed `"0"`, `"1"`, `"06"`, `"8"`, `"80"`, and carrier trunk prefixes, rejecting
   mid-group area-code splits across post-IDD and embedded-CC digit groups and area-code-less local

@@ -689,6 +689,29 @@ enum CountryCodeResolver {
     }
   }
 
+  /// Returns `true` when a non-`+` phone string encloses its leading digit group inside ASCII or
+  /// fullwidth parentheses `(...)` or square brackets `[...]` (such as domestic area codes like
+  /// `"(011) 352-2333"`, `"[011] 352-2333"`, `"(001) ..."`, or `"(00) ..."`), which must never be
+  /// interpreted as dialed international exit prefixes.
+  static func hasLeadingParenthesizedOrBracketedGroup(_ rawOrSanitized: String) -> Bool {
+    let sanitized = sanitizeRawPhoneString(rawOrSanitized)
+    if sanitized.isEmpty || hasExplicitPlusPrefix(sanitized) {
+      return false
+    }
+
+    for scalar in sanitized.unicodeScalars {
+      if scalar.value >= 48 && scalar.value <= 57 {
+        return false
+      }
+
+      if matchingClosingGroupingScalar(for: scalar) != nil {
+        return true
+      }
+    }
+
+    return false
+  }
+
   static func hasInvalidZeroCountryCallingPrefix(_ rawOrSanitized: String) -> Bool {
     let sanitized = sanitizeRawPhoneString(rawOrSanitized)
     guard hasExplicitPlusPrefix(sanitized) else {
@@ -1050,13 +1073,23 @@ enum CountryCodeResolver {
   }
 
   static func extractSubscriberDigits(
-    from rawBodyDigits: String,
+    from rawBodyOrDigits: String,
     for parsed: PhoneNumber,
     parseRegionCode: String? = nil,
+    rawBody: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> String {
+    let rawBodyDigits = extractASCIIPhoneDigits(from: rawBodyOrDigits)
     guard parsed != PhoneNumber.notPhoneNumber() && parsed.countryCode > 0 else {
       return rawBodyDigits
+    }
+
+    let groupingSource = rawBody ?? rawBodyOrDigits
+    let allowsIDDPrefixStripping: Bool
+    if hasLeadingParenthesizedOrBracketedGroup(groupingSource) {
+      allowsIDDPrefixStripping = false
+    } else {
+      allowsIDDPrefixStripping = true
     }
 
     let ccDigits = String(parsed.countryCode)
@@ -1079,7 +1112,7 @@ enum CountryCodeResolver {
     }
 
     let minPostIDDLength = ccDigits.count + 1
-    if rawBodyDigits.count > minPostIDDLength {
+    if allowsIDDPrefixStripping && rawBodyDigits.count > minPostIDDLength {
       let maxIDDLength = rawBodyDigits.count - minPostIDDLength
       for iddRegion in iddRegions {
         guard
@@ -1156,7 +1189,7 @@ enum CountryCodeResolver {
       return domesticSubscriber
     }
 
-    if rawBodyDigits.count > minPostIDDLength {
+    if allowsIDDPrefixStripping && rawBodyDigits.count > minPostIDDLength {
       let maxIDDLength = rawBodyDigits.count - minPostIDDLength
       if maxIDDLength >= 2 {
         for iddLen in 2...maxIDDLength {
@@ -1184,6 +1217,40 @@ enum CountryCodeResolver {
     }
 
     return rawBodyDigits
+  }
+
+  /// Returns `true` when `PhoneNumberKit` produced `parsed` for a non-`+` phone string only by
+  /// stripping a parenthesized or square-bracketed leading group (such as `"(011) 352-2333"` or
+  /// `"(00) 39 02 1234 5678"`) as an international exit prefix.
+  static func isNonPlusParseDisallowedIDD(
+    _ parsed: PhoneNumber,
+    rawBody: String,
+    rawBodyDigits: String,
+    parseRegionCode: String,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> Bool {
+    guard hasLeadingParenthesizedOrBracketedGroup(rawBody) else {
+      return false
+    }
+
+    guard parsed != PhoneNumber.notPhoneNumber() && parsed.countryCode > 0 else {
+      return false
+    }
+
+    let ccDigits = String(parsed.countryCode)
+    let nationalDigits = parsed.adjustedNationalNumber()
+    if strippedIDDPrefix(
+      from: rawBodyDigits,
+      ccDigits: ccDigits,
+      nationalDigits: nationalDigits,
+      callingCode: parsed.countryCode,
+      regionCode: parseRegionCode.uppercased(),
+      phoneNumberUtility: phoneNumberUtility
+    ) != nil {
+      return true
+    } else {
+      return false
+    }
   }
 
   private static func candidateTargetRegions(
@@ -1407,6 +1474,7 @@ enum CountryCodeResolver {
     }
 
     let rawGroups = extractDigitGroupLengths(from: splitInput.body)
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(splitInput.body)
 
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let contactID = contact.deviceContact.identifier
@@ -1435,8 +1503,13 @@ enum CountryCodeResolver {
       contactHintRegions: contactHints
     )
 
-    // Step 0A: Explicit ITU "00" or territory-specific "00X"/"00XX" international exit prefix.
-    if rawDigits.hasPrefix("00") && !rawDigits.hasPrefix("000") && rawDigits.count >= 9 {
+    // Step 0A: Explicit ITU "00" or territory-specific "00X"/"00XX" international exit prefix
+    // (never when enclosed in leading parentheses or square brackets).
+    if !hasLeadingBracketedGroup
+      && rawDigits.hasPrefix("00")
+      && !rawDigits.hasPrefix("000")
+      && rawDigits.count >= 9
+    {
       if let iddResolution = resolveZeroZeroIDDPrefix(
         rawDigits: rawDigits,
         rawGroups: rawGroups,
@@ -1516,8 +1589,10 @@ enum CountryCodeResolver {
     }
 
     // Step 1B: NANP "011" international exit prefix (only when "011" is ungrouped or its own 3-digit
-    // leading group, never when part of a 4-digit UK area code like "0114 312 3456").
-    let allows011PrefixGroup = (rawGroups.count == 1 || rawGroups.first == 3)
+    // leading group, never when enclosed in leading parentheses/brackets like "(011) 352-2333" or
+    // part of a 4-digit UK area code like "0114 312 3456").
+    let allows011PrefixGroup =
+      !hasLeadingBracketedGroup && (rawGroups.count == 1 || rawGroups.first == 3)
     if rawDigits.hasPrefix("011") && !rawDigits.hasPrefix("0110") && rawDigits.count >= 10
       && allows011PrefixGroup && (normalizedDefault == "US" || normalizedDefault == "CA")
     {
@@ -1530,10 +1605,17 @@ enum CountryCodeResolver {
       ),
         isCallingCodeAlignedAfterLeadingIDDGroup(iddCandidate, rawGroups: rawGroups)
       {
-        let ccDigitCount = String(iddCandidate.callingCode).count
-        let hasExplicitIDDGrouping =
-          rawGroups.count >= 3 && rawGroups[0] == 3 && rawGroups[1] == ccDigitCount
-        if outOfPoolCandidates.isEmpty || hasExplicitIDDGrouping {
+        let competingOutOfPool = outOfPoolCandidates.filter { candidate in
+          if candidate.e164 == iddCandidate.e164
+            || candidate.regionCode == iddCandidate.regionCode
+          {
+            return false
+          } else {
+            return true
+          }
+        }
+
+        if competingOutOfPool.isEmpty {
           return CountryCodeResolution(
             selectedCandidate: iddCandidate,
             candidates: [iddCandidate],
@@ -1542,7 +1624,7 @@ enum CountryCodeResolver {
         }
 
         let combined = deduplicateCandidatesPreservingOrder(
-          [iddCandidate] + Array(outOfPoolCandidates.prefix(3))
+          [iddCandidate] + Array(competingOutOfPool.prefix(3))
         )
         return buildResolution(from: combined, forceNeedsReview: true)
       }
@@ -1638,6 +1720,7 @@ enum CountryCodeResolver {
     let expectedExtension = split.extensionDigits ?? ""
     let rawDigits = extractASCIIPhoneDigits(from: split.body)
     let rawGroups = extractDigitGroupLengths(from: split.body)
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(split.body)
     if let strictParsed = parseForTerritoryOrAlignedEmbeddedCC(
       parseInput: parseInput,
       rawDigits: rawDigits,
@@ -1655,6 +1738,7 @@ enum CountryCodeResolver {
       isStrictOverrideParseGroupAligned(
         strictParsed,
         option: option,
+        rawInput: split.body,
         rawDigits: rawDigits,
         rawGroups: rawGroups,
         phoneNumberUtility: phoneNumberUtility
@@ -1668,6 +1752,7 @@ enum CountryCodeResolver {
         from: rawDigits,
         for: strictParsed,
         parseRegionCode: upper,
+        rawBody: split.body,
         phoneNumberUtility: phoneNumberUtility
       )
       guard
@@ -1693,7 +1778,11 @@ enum CountryCodeResolver {
 
     var candidateDigitVariants: [String] = []
     var isRecognizedIDDInternational = false
-    if rawDigits.hasPrefix("00") && !rawDigits.hasPrefix("000") && rawDigits.count > 4 {
+    if !hasLeadingBracketedGroup
+      && rawDigits.hasPrefix("00")
+      && !rawDigits.hasPrefix("000")
+      && rawDigits.count > 4
+    {
       for prefixLen in [3, 4, 5] {
         guard rawDigits.count - prefixLen >= 7 else {
           continue
@@ -1762,7 +1851,8 @@ enum CountryCodeResolver {
           }
         }
       }
-    } else if rawDigits.hasPrefix("011")
+    } else if !hasLeadingBracketedGroup
+      && rawDigits.hasPrefix("011")
       && !rawDigits.hasPrefix("0110")
       && rawDigits.count >= 10
       && (rawGroups.count <= 1 || rawGroups.first == 3)
@@ -1999,6 +2089,7 @@ enum CountryCodeResolver {
         from: rawDigits,
         for: parsed,
         parseRegionCode: region,
+        rawBody: sanitizedRaw,
         phoneNumberUtility: phoneNumberUtility
       )
       guard
@@ -2015,6 +2106,7 @@ enum CountryCodeResolver {
         isStrictOverrideParseGroupAligned(
           parsed,
           option: option,
+          rawInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
           phoneNumberUtility: phoneNumberUtility
@@ -2798,16 +2890,14 @@ enum CountryCodeResolver {
   private static func isStrictOverrideParseGroupAligned(
     _ parsed: PhoneNumber,
     option: CountryOption,
+    rawInput: String,
     rawDigits: String,
     rawGroups: [Int],
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Bool {
-    if rawGroups.count <= 1 {
-      return true
-    }
-
     let ccDigits = String(option.callingCode)
     let nationalDigits = parsed.adjustedNationalNumber()
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(rawInput)
 
     if let iddPrefix = strippedIDDPrefix(
       from: rawDigits,
@@ -2817,6 +2907,14 @@ enum CountryCodeResolver {
       regionCode: option.regionCode,
       phoneNumberUtility: phoneNumberUtility
     ) {
+      if hasLeadingBracketedGroup {
+        return false
+      }
+
+      if rawGroups.count <= 1 {
+        return true
+      }
+
       if iddPrefix == "00" {
         return isPlainZeroZeroOverrideGroupAligned(
           ccLength: ccDigits.count,
@@ -2831,6 +2929,10 @@ enum CountryCodeResolver {
       } else {
         return false
       }
+    }
+
+    if rawGroups.count <= 1 {
+      return true
     }
 
     if hasStrippedEmbeddedCallingCode(
@@ -3130,6 +3232,7 @@ enum CountryCodeResolver {
         isStrictOverrideParseGroupAligned(
           parsed,
           option: option,
+          rawInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
           phoneNumberUtility: phoneNumberUtility
@@ -3142,6 +3245,7 @@ enum CountryCodeResolver {
         from: rawDigits,
         for: parsed,
         parseRegionCode: region,
+        rawBody: sanitizedRaw,
         phoneNumberUtility: phoneNumberUtility
       )
       guard
