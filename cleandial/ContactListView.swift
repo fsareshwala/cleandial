@@ -52,6 +52,7 @@ struct ContactListView: View {
   @State private var backupDocumentToExport: VCardBackupDocument?
   @State private var showingBackupExporter: Bool = false
 
+  @Environment(\.openURL) private var openURL
   @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
@@ -79,6 +80,7 @@ struct ContactListView: View {
       }
       .onChange(of: scenePhase) {
         if scenePhase == .active {
+          viewModel.refreshRatingBannerState()
           Task {
             await viewModel.getContacts()
           }
@@ -112,7 +114,12 @@ struct ContactListView: View {
       ) { detail in
         ContactDetailView(contact: detail.contact)
       }
-      .sheet(item: $activeSheet) { sheet in
+      .sheet(
+        item: $activeSheet,
+        onDismiss: {
+          viewModel.refreshRatingBannerState()
+        }
+      ) { sheet in
         sheet.view
       }
       .sheet(item: $countryPickerTarget) { target in
@@ -386,6 +393,23 @@ struct ContactListView: View {
 
         if let bannerTitle = viewModel.latestUndoBannerTitle, viewModel.canUndo {
           undoBannerView(title: bannerTitle)
+        }
+
+        if viewModel.shouldShowRatingBanner, let writeReviewURL = AppLinks.appStoreWriteReview {
+          RatingPromptCardView(
+            onRate: {
+              withAnimation(.snappy(duration: 0.22)) {
+                viewModel.recordRatingBannerRateTap()
+              }
+
+              openURL(writeReviewURL)
+            },
+            onDismiss: {
+              withAnimation(.snappy(duration: 0.22)) {
+                viewModel.dismissRatingBanner()
+              }
+            }
+          )
         }
 
         let visibleCategories = viewModel.actionableCategories

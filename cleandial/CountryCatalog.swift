@@ -345,7 +345,7 @@ struct CountryCodePreferences {
     static let pinnedRegionCodes = "cleandial.countryCode.pinnedRegionCodes"
   }
 
-  private let userDefaults: UserDefaults
+  let userDefaults: UserDefaults
 
   init(userDefaults: UserDefaults = .standard) {
     self.userDefaults = userDefaults

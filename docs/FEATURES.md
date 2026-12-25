@@ -24,10 +24,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 - Header renders `AccountFilterBar` (`§13`), `HealthSummaryCard` (`AddressBookHealth` ring over
   `max(totalContacts, totalContactCards, issueCount)`, capped at 99% while unignored issues remain,
-  scan spinner, monospaced exact-card-count summary), **Undo** banner (`§13`), and `SmartTileGrid`
-  over `actionableCategories` (`CleanupCategory` `count > 0`: `Format Numbers` [**Default**],
-  `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`; 1-tile full-width span,
-  0-count hidden).
+  scan spinner, monospaced exact-card-count summary), **Undo** banner (`§13`), dismissible
+  `RatingPromptCardView` Rich Card once health reaches `>= 95%` after `>= 1` completed cleanup
+  (`RatingPromptPreferences`: **Rate on App Store** opens `AppLinks.appStoreWriteReview` and logs
+  `.tapRateApp(source: "banner")`; **Not Now** / `xmark` logs `.dismissRatingBanner` and persists
+  dismissal), and `SmartTileGrid` over `actionableCategories` (`CleanupCategory` `count > 0`:
+  `Format Numbers` [**Default**], `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`,
+  `Incomplete`; 1-tile full-width span, 0-count hidden).
 - At 0 items, `selectedCategory` auto-advances (or hides grid for `"All Clean"`) and clears search.
   `.searchable` filters by name, email (ignoring invisible directional/zero-width marks),
   raw/stripped digits (including phone extensions and `ext`/`x`
@@ -40,9 +43,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   outputs `PhoneNumberFormat.international` (preserving extensions); E.164 is internal-only; bare
   numbers route to `Country Codes` (`§9`).
 - **Rationale:** Eliminates 0-count tile clutter while keeping `International` output readable,
-  extension-safe, and roaming-dialable.
+  extension-safe, and roaming-dialable; using an app-controlled inline rating card avoids
+  OS-suppressed `AppStore.requestReview` prompts while staying non-blocking.
 - **Files:** `DashboardHeaderView.swift`, `CleanupCategory.swift`, `AddressBookHealth.swift`,
-  `Contact.swift`, `CountryCodeInference.swift`.
+  `Contact.swift`, `CountryCodeInference.swift`, `Util.swift`.
 
 ### 3. Streaming Contact Enumeration, Precomputation & Auto-Refresh
 
@@ -124,10 +128,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   Policy**—mirrored verbatim in `PRIVACY.md` and enforced by `SupportingTypesTests`, covering `§7`,
   `§9`, `§13`, and `AGENTS.md §3` processing/storage/telemetry, Limited Contacts Access, non-note
   scope and `.vcf`/deletion-undo note exclusions, user-chosen `.vcf` destinations, IDFV +
-  aggregate-count-only events, bundled `OtherApps` metadata, and user controls; **Share Clean Dial**
-  `ShareLink`; **Bugs or Feature Requests**; **Source Code** via `AppLinks`); and
-  `Other Apps from the Developer` (`OtherAppsView`: `Forecash`, `Montage` since `ios-shared`
-  `1.1.1`, logging `.tapOtherApp(name: app.appName)`).
+  aggregate-count-only events, bundled `OtherApps` metadata, and user controls; **Rate Clean Dial**
+  opening `AppLinks.appStoreWriteReview`, marking `RatingPromptPreferences` dismissed, and logging
+  `.tapRateApp(source: "about")`; **Share Clean Dial** `ShareLink`; **Bugs or Feature Requests**;
+  **Source Code** via `AppLinks`); and `Other Apps from the Developer` (`OtherAppsView`: `Forecash`,
+  `Montage` since `ios-shared` `1.1.1`, logging `.tapOtherApp(name: app.appName)`).
 - **Rationale:** Scales with Dynamic Type while keeping in-app and web privacy disclosures aligned
   with storage.
 - **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `PRIVACY.md`, `Util.swift`,
@@ -136,12 +141,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 ### 7. De-Identified Usage Analytics, Crash Reporting & Privacy Manifest
 
 - `AppDelegate` skips `FirebaseApp.configure()` in `DEBUG` (Release-only telemetry per
-  `AGENTS.md §2`–`§3`); `FirebaseAnalyticsLogger` dispatches the 21 `AnalyticsEvent` cases
-  (including `AnalyticsEventSelectItem` and invalid-only `.viewInvalidContactDetail`).
+  `AGENTS.md §2`–`§3`); `FirebaseAnalyticsLogger` dispatches the 23 `AnalyticsEvent` cases
+  (including `AnalyticsEventSelectItem`, invalid-only `.viewInvalidContactDetail`, `.tapRateApp`,
+  and `.dismissRatingBanner`).
 - `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`,
-  `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences` and
-  `IgnoredSuggestionsStore`), and unlinked non-tracking `ProductInteraction`, `CrashData`,
-  `OtherDiagnosticData`, `DeviceID`, `CoarseLocation`.
+  `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences`,
+  `IgnoredSuggestionsStore`, and `RatingPromptPreferences`), and unlinked non-tracking
+  `ProductInteraction`, `CrashData`, `OtherDiagnosticData`, `DeviceID`, `CoarseLocation`.
 - **Rationale:** Measures adoption and crashes without PII or IDFA.
 - **Files:** `cleandialApp.swift`, `AnalyticsService.swift`, `Info.plist`, `PrivacyInfo.xcprivacy`,
   `GoogleService-Info.plist`.

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AboutView: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.openURL) private var openURL
 
   var body: some View {
     NavigationStack {
@@ -87,6 +88,19 @@ struct AboutView: View {
           title: "Privacy Policy",
           systemImage: "questionmark.text.page"
         )
+      }
+
+      if let writeReviewURL = AppLinks.appStoreWriteReview {
+        Button {
+          RatingPromptPreferences().markBannerDismissed()
+          FirebaseAnalyticsLogger.shared.log(.tapRateApp(source: "about"))
+          openURL(writeReviewURL)
+        } label: {
+          AboutActionLabel(
+            title: "Rate Clean Dial",
+            systemImage: "star"
+          )
+        }
       }
 
       if let appStoreURL = AppLinks.appStore {

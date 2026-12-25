@@ -24,9 +24,9 @@ checkboxes, session undo, and `.vcf` backups.
 ## 3. Core Architectural Invariants
 
 - **On-Device Privacy:** Process/save strictly on-device (`Contacts.framework`); never transmit/log
-  PII; keep undo in memory and persist only ISO country prefs + dismissed `CryptoKit` SHA-256
-  digests in `UserDefaults`. Disable `Analytics`/`Crashlytics` under `#if DEBUG`
-  (`cleandial/cleandialApp.swift`); keep
+  PII; keep undo in memory and persist only ISO country prefs, rating-banner booleans, and
+  dismissed `CryptoKit` SHA-256 digests in `UserDefaults`. Disable `Analytics`/`Crashlytics` under
+  `#if DEBUG` (`cleandial/cleandialApp.swift`); keep
   `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED = false` (`cleandial/Info.plist`).
 - **Contacts Keys & Isolation:** `ContactStoreService.fetchContactRecords()` /
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,

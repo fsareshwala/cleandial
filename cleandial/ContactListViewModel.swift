@@ -101,6 +101,8 @@ final class ContactListViewModel {
   private(set) var activeIgnoredItems: [IgnoredCleanupItem] = []
   private(set) var undoStack: [CleanupUndoEntry] = []
   var latestUndoBannerTitle: String?
+  private(set) var hasCompletedCleanupForRating: Bool
+  private(set) var isRatingBannerDismissed: Bool
 
   private(set) var defaultCountryRegionCode: String
   private(set) var pinnedCountryRegionCodes: [String]
@@ -121,6 +123,7 @@ final class ContactListViewModel {
   private let analytics: any AnalyticsLogging
   private let preferences: CountryCodePreferences
   private let ignoredStore: IgnoredSuggestionsStore
+  private let ratingPreferences: RatingPromptPreferences
   private var ignoredDigests: Set<String>
   private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:]
   private var streamedTotalPhoneCount = 0
@@ -173,6 +176,7 @@ final class ContactListViewModel {
     analytics: any AnalyticsLogging = FirebaseAnalyticsLogger.shared,
     preferences: CountryCodePreferences = CountryCodePreferences(),
     ignoredStore: IgnoredSuggestionsStore = IgnoredSuggestionsStore(),
+    ratingPreferences: RatingPromptPreferences? = nil,
     batchSize: Int = 50,
     loadOnInit: Bool = false
   ) {
@@ -180,6 +184,11 @@ final class ContactListViewModel {
     self.analytics = analytics
     self.preferences = preferences
     self.ignoredStore = ignoredStore
+    let resolvedRatingPreferences =
+      ratingPreferences ?? RatingPromptPreferences(userDefaults: preferences.userDefaults)
+    self.ratingPreferences = resolvedRatingPreferences
+    self.hasCompletedCleanupForRating = resolvedRatingPreferences.hasCompletedCleanup()
+    self.isRatingBannerDismissed = resolvedRatingPreferences.isBannerDismissed()
     self.ignoredDigests = ignoredStore.loadDigests()
     self.batchSize = batchSize
     let loadedDefault = preferences.loadDefaultRegionCode()
@@ -212,6 +221,49 @@ final class ContactListViewModel {
     } else {
       return true
     }
+  }
+
+  var shouldShowRatingBanner: Bool {
+    guard hasCompletedInitialLoad && !isLoading else {
+      return false
+    }
+
+    guard hasCompletedCleanupForRating && !isRatingBannerDismissed else {
+      return false
+    }
+
+    let health = addressBookHealth
+    guard health.totalContacts > 0 || health.totalContactCards > 0 else {
+      return false
+    }
+
+    if health.percentage >= RatingPromptPreferences.minimumHealthPercentage {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  func recordRatingBannerRateTap() {
+    isRatingBannerDismissed = true
+    ratingPreferences.markBannerDismissed()
+    analytics.log(.tapRateApp(source: "banner"))
+  }
+
+  func dismissRatingBanner() {
+    isRatingBannerDismissed = true
+    ratingPreferences.markBannerDismissed()
+    analytics.log(.dismissRatingBanner)
+  }
+
+  func refreshRatingBannerState() {
+    hasCompletedCleanupForRating = ratingPreferences.hasCompletedCleanup()
+    isRatingBannerDismissed = ratingPreferences.isBannerDismissed()
+  }
+
+  private func markCleanupCompletedForRating() {
+    hasCompletedCleanupForRating = true
+    ratingPreferences.markCleanupCompleted()
   }
 
   var totalStoredIgnoredCount: Int {
@@ -1499,6 +1551,7 @@ final class ContactListViewModel {
         )
       }
 
+      markCleanupCompletedForRating()
       analytics.log(.mergeDuplicates(groupCount: result.succeededCount))
     }
 
@@ -1532,6 +1585,7 @@ final class ContactListViewModel {
         detail: "\(item.contact.phoneNumber) → \(item.proposedPreview ?? "Updated")",
         operation: .makeRestoreModified([originalContact])
       )
+      markCleanupCompletedForRating()
       analytics.log(.repairInvalidContact(kind: action.analyticsKind))
     }
 
@@ -1621,6 +1675,7 @@ final class ContactListViewModel {
         )
       }
 
+      markCleanupCompletedForRating()
       analytics.log(.polishCards(count: result.succeededCount))
     }
 
@@ -1783,6 +1838,7 @@ final class ContactListViewModel {
         )
       }
 
+      markCleanupCompletedForRating()
       analytics.log(.removeIncompleteCards(count: result.succeededCount))
     }
 
@@ -1838,6 +1894,7 @@ final class ContactListViewModel {
         )
       }
 
+      markCleanupCompletedForRating()
       analytics.log(.formatTypeSaved)
     }
 
@@ -1896,6 +1953,7 @@ final class ContactListViewModel {
         )
       }
 
+      markCleanupCompletedForRating()
       analytics.log(.addCountryCodes(count: result.succeededCount))
     }
 

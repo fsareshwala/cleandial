@@ -22,6 +22,8 @@ enum AnalyticsEvent: Equatable, Sendable {
   case requestAuthorization
   case openSettings
   case tapOtherApp(name: String)
+  case tapRateApp(source: String)
+  case dismissRatingBanner
   case viewPrivacyPolicy
 
   var name: String {
@@ -66,6 +68,10 @@ enum AnalyticsEvent: Equatable, Sendable {
       "open_settings"
     case .tapOtherApp:
       "tap_other_app"
+    case .tapRateApp:
+      "tap_rate_app"
+    case .dismissRatingBanner:
+      "dismiss_rating_banner"
     case .viewPrivacyPolicy:
       "view_privacy_policy"
     }
@@ -99,6 +105,8 @@ enum AnalyticsEvent: Equatable, Sendable {
       ["filtered": isFiltered]
     case .tapOtherApp(let name):
       ["app_name": name]
+    case .tapRateApp(let source):
+      ["source": source]
     case .countryCodeOverridden,
       .viewDuplicatePreview,
       .viewInvalidContactDetail,
@@ -108,6 +116,7 @@ enum AnalyticsEvent: Equatable, Sendable {
       .viewAbout,
       .requestAuthorization,
       .openSettings,
+      .dismissRatingBanner,
       .viewPrivacyPolicy:
       nil
     }

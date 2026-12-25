@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective Date:** December 19, 2026
+**Effective Date:** December 25, 2026
 
 Your privacy is our priority. Clean Dial formats phone numbers, infers missing country codes,
 repairs invalid entries, polishes contact cards, cleans up empty or incomplete cards, merges
@@ -35,10 +35,11 @@ country codes, repairing invalid entries, polishing cards, editing a card in App
 contact sheet, or merging and removing duplicate, empty, or selected incomplete contact cards—are
 saved directly to your device’s iOS Contacts database (which iOS itself may sync with accounts you
 configure on your device, such as iCloud, Google, Exchange, or CardDAV). In local app preferences
-(`UserDefaults`), Clean Dial stores only your selected default and pinned 2-letter ISO country codes
-and 64-character one-way SHA-256 digests of dismissed cleanup suggestions (computed from the cleanup
+(`UserDefaults`), Clean Dial stores only your selected default and pinned 2-letter ISO country codes,
+64-character one-way SHA-256 digests of dismissed cleanup suggestions (computed from the cleanup
 category, local item identifier, and suggestion state signature so raw names, phone numbers, and
-emails are never written to preferences). User-initiated vCard (`.vcf`) backups (containing
+emails are never written to preferences), and boolean flags tracking whether the in-app rating
+banner is eligible or dismissed. User-initiated vCard (`.vcf`) backups (containing
 accessible contact fields and compact thumbnail photos, excluding contact notes) are generated
 locally in memory only when you explicitly export them and are saved solely to the destination you
 select in the iOS export sheet, after which the exported file is governed by the storage location or
@@ -63,7 +64,8 @@ attribution (SKAdNetwork registration is disabled), or data sales:
   Settings, refreshing contacts, formatting numbers with the `"International"` standard, overriding
   a country code, repairing an invalid entry by repair kind, dismissing a suggestion by category
   name, toggling an account container filter as a `true`/`false` boolean, undoing a cleanup,
-  exporting a `.vcf` backup, or tapping another developer app in About; your selected default
+  exporting a `.vcf` backup, tapping to rate Clean Dial or dismissing the rating banner, or tapping
+  another developer app in About; your selected default
   2-letter ISO country code; and aggregate counts solely for added country codes, merged duplicate
   groups, polished cards, and removed incomplete cards), along with automatic app-lifecycle events
   (such as first open, session start, and app updates), app and iOS version, device model, system

@@ -1382,6 +1382,130 @@ struct ContactListViewModelTests {
     #expect(overrideRaceVM.countryCodeItems.first?.isUserOverridden == true)
     #expect(overrideRaceVM.countryCodeItems.first?.selectedCandidate.regionCode == "SG")
   }
+
+  @Test func ratingBannerRequiresCompletedCleanupAndHighHealthAndPersistsDismissal() async {
+    let store = MockContactStore()
+    let analytics = MockAnalyticsLogger()
+    let prefs = makeIsolatedPreferences(defaultRegion: "US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: prefs.userDefaults)
+
+    // 1. Fresh install with an already 100%-clean address book never shows the rating banner.
+    store.contactsToStream = (1...20).map { index in
+      let suffix = String(format: "%04d", 100 + index)
+      return makeContact(givenName: "Clean", familyName: "User\(index)", phoneNumber: "+1 415-555-\(suffix)")
+    }
+
+    let initialVM = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore
+    )
+    await initialVM.getContacts()
+    #expect(initialVM.addressBookHealth.percentage == 100)
+    #expect(!initialVM.hasCompletedCleanupForRating)
+    #expect(!initialVM.shouldShowRatingBanner)
+
+    // 2. Completing a cleanup while post-save health is still below 95% records eligibility
+    // without prematurely showing the banner.
+    let unformattedToSave = makeContact(
+      givenName: "Format",
+      familyName: "Now",
+      phoneNumber: "+14155550900"
+    )
+    let remainingCountryCode1 = makeContact(
+      givenName: "Pending",
+      familyName: "One",
+      phoneNumber: "9256997548"
+    )
+    let remainingCountryCode2 = makeContact(
+      givenName: "Pending",
+      familyName: "Two",
+      phoneNumber: "4155550142"
+    )
+    store.contactsToStream = [
+      makeContact(givenName: "Clean", familyName: "One", phoneNumber: "+1 415-555-0101"),
+      makeContact(givenName: "Clean", familyName: "Two", phoneNumber: "+1 415-555-0102"),
+      unformattedToSave,
+      remainingCountryCode1,
+      remainingCountryCode2,
+    ]
+    await initialVM.getContacts()
+    await initialVM.saveContacts()
+
+    #expect(initialVM.hasCompletedCleanupForRating)
+    #expect(initialVM.addressBookHealth.percentage < 95)
+    #expect(!initialVM.shouldShowRatingBanner)
+
+    // 3. Empty address book never shows the banner even after a completed cleanup.
+    store.contactsToStream = []
+    await initialVM.getContacts()
+    #expect(!initialVM.shouldShowRatingBanner)
+
+    // 4. Reaching >= 95% health (e.g. 95% with 1 invalid short code left, or 100% All Clean)
+    // displays the banner.
+    var nearCleanContacts = (1...19).map { index in
+      let suffix = String(format: "%04d", 200 + index)
+      return makeContact(givenName: "Clean", familyName: "Card\(index)", phoneNumber: "+1 415-555-\(suffix)")
+    }
+    nearCleanContacts.append(
+      makeContact(givenName: "Carrier", familyName: "Support", phoneNumber: "*611")
+    )
+    store.contactsToStream = nearCleanContacts
+    await initialVM.getContacts()
+    #expect(initialVM.addressBookHealth.percentage == 95)
+    #expect(initialVM.shouldShowRatingBanner)
+
+    // 5. Dismissing hides the banner immediately, logs analytics, and persists across sessions.
+    initialVM.dismissRatingBanner()
+    #expect(!initialVM.shouldShowRatingBanner)
+    #expect(initialVM.isRatingBannerDismissed)
+    #expect(analytics.loggedEvents.contains(.dismissRatingBanner))
+
+    let reloadedVM = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore
+    )
+    await reloadedVM.getContacts()
+    #expect(reloadedVM.hasCompletedCleanupForRating)
+    #expect(reloadedVM.isRatingBannerDismissed)
+    #expect(!reloadedVM.shouldShowRatingBanner)
+
+    // 6. Tapping Rate on the banner (or Rate Clean Dial in About) also logs and dismisses permanently.
+    let ratePrefs = makeIsolatedPreferences(defaultRegion: "US")
+    let rateAnalytics = MockAnalyticsLogger()
+    RatingPromptPreferences(userDefaults: ratePrefs.userDefaults).markCleanupCompleted()
+    let rateVM = ContactListViewModel(
+      contactStore: store,
+      analytics: rateAnalytics,
+      preferences: ratePrefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: ratePrefs.userDefaults)
+    )
+    await rateVM.getContacts()
+    #expect(rateVM.shouldShowRatingBanner)
+
+    rateVM.recordRatingBannerRateTap()
+    #expect(!rateVM.shouldShowRatingBanner)
+    #expect(rateAnalytics.loggedEvents.contains(.tapRateApp(source: "banner")))
+
+    let aboutPrefs = makeIsolatedPreferences(defaultRegion: "US")
+    let aboutRatingPrefs = RatingPromptPreferences(userDefaults: aboutPrefs.userDefaults)
+    aboutRatingPrefs.markCleanupCompleted()
+    let aboutVM = ContactListViewModel(
+      contactStore: store,
+      analytics: MockAnalyticsLogger(),
+      preferences: aboutPrefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: aboutPrefs.userDefaults)
+    )
+    await aboutVM.getContacts()
+    #expect(aboutVM.shouldShowRatingBanner)
+
+    aboutRatingPrefs.markBannerDismissed()
+    aboutVM.refreshRatingBannerState()
+    #expect(!aboutVM.shouldShowRatingBanner)
+  }
 }
 
 // MARK: - AnalyticsEvent Tests
@@ -1406,6 +1530,16 @@ struct AnalyticsEventTests {
     let event = AnalyticsEvent.tapOtherApp(name: "Forecash")
     #expect(event.name == "tap_other_app")
     #expect(event.parameters?["app_name"] as? String == "Forecash")
+  }
+
+  @Test func ratingEventsMatchSchema() {
+    let bannerRate = AnalyticsEvent.tapRateApp(source: "banner")
+    #expect(bannerRate.name == "tap_rate_app")
+    #expect(bannerRate.parameters?["source"] as? String == "banner")
+
+    let aboutRate = AnalyticsEvent.tapRateApp(source: "about")
+    #expect(aboutRate.name == "tap_rate_app")
+    #expect(aboutRate.parameters?["source"] as? String == "about")
   }
 
   @Test func countryCodeEventsMatchSchema() {
@@ -1435,6 +1569,7 @@ struct AnalyticsEventTests {
     (AnalyticsEvent.viewAbout, "view_about"),
     (AnalyticsEvent.requestAuthorization, "request_authorization"),
     (AnalyticsEvent.openSettings, "open_settings"),
+    (AnalyticsEvent.dismissRatingBanner, "dismiss_rating_banner"),
     (AnalyticsEvent.viewPrivacyPolicy, "view_privacy_policy"),
   ])
   func parameterlessEventsMatchSchema(event: AnalyticsEvent, expectedName: String) {
@@ -1469,6 +1604,10 @@ struct SupportingTypesTests {
     #expect(
       AppLinks.appStore?.absoluteString
         == "https://apps.apple.com/us/app/clean-dial/id6745625133"
+    )
+    #expect(
+      AppLinks.appStoreWriteReview?.absoluteString
+        == "https://apps.apple.com/app/id6745625133?action=write-review"
     )
     #expect(URL(string: AppLinks.googlePrivacyPolicyURLString) != nil)
     #expect(URL(string: AppLinks.firebasePrivacyURLString) != nil)
