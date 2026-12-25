@@ -207,7 +207,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email,
   compatible names, no identity conflicts) vs. **Needs Review** (unchecked; name-only, ambiguous
   bare digits, main vs. extension, org+person, given-only vs. surname-only role mismatches, or
-  name/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/birthday conflicts).
+  name/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday conflicts
+  across calendar, `isLeapMonth`, era, year, month, and day).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
   **Make Primary**, **Winning Name** (distinct person or org names, preserving person fields when an
   org title wins, resetting `nickname`/`previousFamilyName` to the winning person card before
@@ -231,8 +232,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   person-name attribute backfilling to compatible non-conflicting donors [clearing invisible-only
   survivor name/scalar slots so they never block donor backfill], preserves notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
-  numbers, yearless-birthday/postal enrichment [matching `nil` and `false` `isLeapMonth` on
-  `nonGregorianBirthday` year/era enrichment, normalizing `nil` `CNContact.dates` calendars to
+  numbers, yearless-birthday/postal enrichment [matching `nil` and `false` `isLeapMonth` and
+  missing lunar/imperial eras on `nonGregorianBirthday` enrichment, normalizing `nil`
+  `CNContact.dates` calendars to
   `.gregorian` across vCard round-trips, recognizing official ISO 3166-1 / CLDR postal
   territories outside `PhoneNumberKit`, normalizing `"UK"` → `"GB"`, falling back to `country` on
   unrecognized placeholder codes like `"ZZ"`, and treating whitespace- or invisible-format-only

@@ -359,6 +359,15 @@ enum DuplicateDetector {
     }
   }
 
+  fileprivate struct BirthdayFingerprint: Equatable {
+    let calendarIdentifier: Calendar.Identifier?
+    let isLeapMonth: Bool
+    let era: Int?
+    let year: Int?
+    let month: Int?
+    let day: Int?
+  }
+
   fileprivate struct ContactFingerprint {
     let prefixFolded: String
     let givenFolded: String
@@ -369,7 +378,8 @@ enum DuplicateDetector {
     let foldedPersonFullName: String
     let foldedOrgName: String
     let isOrganizationCard: Bool
-    let birthdayYMD: (year: Int?, month: Int, day: Int)?
+    let birthday: BirthdayFingerprint?
+    let nonGregorianBirthday: BirthdayFingerprint?
     let phones: [NormalizedPhoneRecord]
     let canonicalPhones: Set<String>
     let phoneBucketKeys: Set<String>
@@ -439,22 +449,24 @@ enum DuplicateDetector {
       isOrgCard = false
     }
 
-    var birthdayYMD: (year: Int?, month: Int, day: Int)?
-    if contact.isKeyAvailable(CNContactBirthdayKey),
-      let bday = contact.birthday,
-      let month = bday.month,
-      let day = bday.day,
-      month != NSDateComponentUndefined,
-      day != NSDateComponentUndefined
-    {
-      let validYear: Int?
-      if let year = bday.year, year != NSDateComponentUndefined {
-        validYear = year
-      } else {
-        validYear = nil
-      }
+    let birthday: BirthdayFingerprint?
+    if contact.isKeyAvailable(CNContactBirthdayKey) {
+      birthday = makeBirthdayFingerprint(
+        from: contact.birthday,
+        defaultCalendar: .gregorian
+      )
+    } else {
+      birthday = nil
+    }
 
-      birthdayYMD = (year: validYear, month: month, day: day)
+    let nonGregorianBirthday: BirthdayFingerprint?
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
+      nonGregorianBirthday = makeBirthdayFingerprint(
+        from: contact.nonGregorianBirthday,
+        defaultCalendar: nil
+      )
+    } else {
+      nonGregorianBirthday = nil
     }
 
     let personTokens = [given, family].filter { !$0.isEmpty }
@@ -505,7 +517,8 @@ enum DuplicateDetector {
       foldedPersonFullName: foldedPersonFullName,
       foldedOrgName: org,
       isOrganizationCard: isOrgCard,
-      birthdayYMD: birthdayYMD,
+      birthday: birthday,
+      nonGregorianBirthday: nonGregorianBirthday,
       phones: phones,
       canonicalPhones: canonicalPhones,
       phoneBucketKeys: phoneBucketKeys,
@@ -748,19 +761,118 @@ enum DuplicateDetector {
     return .none
   }
 
+  fileprivate static func effectiveBirthdayEra(
+    for components: DateComponents,
+    resolvedCalendar: Calendar.Identifier?
+  ) -> Int? {
+    if let era = components.era, era != NSDateComponentUndefined {
+      return era
+    }
+
+    if let year = components.year,
+      year != NSDateComponentUndefined,
+      resolvedCalendar == .gregorian || resolvedCalendar == .iso8601
+    {
+      return 1
+    }
+
+    return nil
+  }
+
+  private static func makeBirthdayFingerprint(
+    from components: DateComponents?,
+    defaultCalendar: Calendar.Identifier?
+  ) -> BirthdayFingerprint? {
+    guard
+      let components,
+      IncompleteCardsEngine.isNonEmptyBirthdayComponents(components)
+    else {
+      return nil
+    }
+
+    let resolvedCalendar = components.calendar?.identifier ?? defaultCalendar
+    let isLeap = components.isLeapMonth ?? false
+
+    let validYear: Int?
+    if let year = components.year, year != NSDateComponentUndefined {
+      validYear = year
+    } else {
+      validYear = nil
+    }
+
+    let validMonth: Int?
+    if let month = components.month, month != NSDateComponentUndefined {
+      validMonth = month
+    } else {
+      validMonth = nil
+    }
+
+    let validDay: Int?
+    if let day = components.day, day != NSDateComponentUndefined {
+      validDay = day
+    } else {
+      validDay = nil
+    }
+
+    let validEra = effectiveBirthdayEra(
+      for: components,
+      resolvedCalendar: resolvedCalendar
+    )
+
+    return BirthdayFingerprint(
+      calendarIdentifier: resolvedCalendar,
+      isLeapMonth: isLeap,
+      era: validEra,
+      year: validYear,
+      month: validMonth,
+      day: validDay
+    )
+  }
+
+  private static func birthdaysConflict(
+    _ a: BirthdayFingerprint?,
+    _ b: BirthdayFingerprint?
+  ) -> Bool {
+    guard let a, let b else {
+      return false
+    }
+
+    if a.calendarIdentifier != b.calendarIdentifier {
+      return true
+    }
+
+    if a.isLeapMonth != b.isLeapMonth {
+      return true
+    }
+
+    if let monthA = a.month, let monthB = b.month, monthA != monthB {
+      return true
+    }
+
+    if let dayA = a.day, let dayB = b.day, dayA != dayB {
+      return true
+    }
+
+    if let yearA = a.year, let yearB = b.year, yearA != yearB {
+      return true
+    }
+
+    if let eraA = a.era, let eraB = b.era, eraA != eraB {
+      return true
+    }
+
+    return false
+  }
+
   private static func hasBirthdayConflict(
     _ a: ContactFingerprint,
     _ b: ContactFingerprint
   ) -> Bool {
-    guard let bA = a.birthdayYMD, let bB = b.birthdayYMD else {
-      return false
-    }
-
-    if bA.month != bB.month || bA.day != bB.day {
+    if birthdaysConflict(a.birthday, b.birthday) {
       return true
     }
 
-    if let yA = bA.year, let yB = bB.year, yA != yB {
+    if birthdaysConflict(a.nonGregorianBirthday, b.nonGregorianBirthday) {
       return true
     }
 
@@ -2433,6 +2545,11 @@ enum ContactMerger {
         existingMonth != NSDateComponentUndefined,
         existingDay != NSDateComponentUndefined
       {
+        let existingCalendar = existingBday.calendar?.identifier ?? .gregorian
+        let existingEra = DuplicateDetector.effectiveBirthdayEra(
+          for: existingBday,
+          resolvedCalendar: existingCalendar
+        )
         for donor in absorbed where donor.isKeyAvailable(CNContactBirthdayKey) {
           if let donorBday = donor.birthday,
             let donorYear = donorBday.year,
@@ -2440,12 +2557,18 @@ enum ContactMerger {
             canonicalDateCalendarIdentifier(for: donorBday.calendar)
               == canonicalDateCalendarIdentifier(for: existingBday.calendar),
             (donorBday.isLeapMonth ?? false) == (existingBday.isLeapMonth ?? false),
-            (!IncompleteCardsEngine.hasDefinedDateComponent(existingBday.era)
-              || !IncompleteCardsEngine.hasDefinedDateComponent(donorBday.era)
-              || existingBday.era == donorBday.era),
             donorBday.month == existingMonth,
             donorBday.day == existingDay
           {
+            let donorCalendar = donorBday.calendar?.identifier ?? .gregorian
+            let donorEra = DuplicateDetector.effectiveBirthdayEra(
+              for: donorBday,
+              resolvedCalendar: donorCalendar
+            )
+            guard existingEra == nil || donorEra == nil || existingEra == donorEra else {
+              continue
+            }
+
             existingBday.year = donorYear
             if !IncompleteCardsEngine.hasDefinedDateComponent(existingBday.era),
               IncompleteCardsEngine.hasDefinedDateComponent(donorBday.era)
@@ -2499,6 +2622,29 @@ enum ContactMerger {
               existingAlt.era = donorAlt.era
             }
 
+            merged.nonGregorianBirthday = existingAlt
+            newlyAddedFieldCount += 1
+            break
+          }
+        }
+      } else if var existingAlt = merged.nonGregorianBirthday,
+        IncompleteCardsEngine.hasDefinedDateComponent(existingAlt.year),
+        !IncompleteCardsEngine.hasDefinedDateComponent(existingAlt.era),
+        let existingMonth = existingAlt.month,
+        let existingDay = existingAlt.day,
+        existingMonth != NSDateComponentUndefined,
+        existingDay != NSDateComponentUndefined
+      {
+        for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
+          if let donorAlt = donor.nonGregorianBirthday,
+            IncompleteCardsEngine.hasDefinedDateComponent(donorAlt.era),
+            donorAlt.calendar?.identifier == existingAlt.calendar?.identifier,
+            (donorAlt.isLeapMonth ?? false) == (existingAlt.isLeapMonth ?? false),
+            donorAlt.year == existingAlt.year,
+            donorAlt.month == existingMonth,
+            donorAlt.day == existingDay
+          {
+            existingAlt.era = donorAlt.era
             merged.nonGregorianBirthday = existingAlt
             newlyAddedFieldCount += 1
             break

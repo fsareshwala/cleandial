@@ -8251,4 +8251,253 @@ struct CleanupEnhancementsTests {
     #expect(distinctCalendarGroup.mergeOperation.survivorMutableContact.dates.count == 3)
     #expect(distinctCalendarGroup.mergedPreview.extraFieldsCount == 1)
   }
+
+  @Test
+  func duplicateDetectorFlagsNonGregorianAndCalendarEraLeapBirthdayConflictsWhileMergingPartials()
+    throws
+  {
+    // 1. Conflicting nonGregorianBirthday month/day values route shared-phone and shared-email
+    // pairs to Needs Review (unchecked) instead of pre-checking as Ready to Merge.
+    let lunarSisterAMutable = CNMutableContact()
+    lunarSisterAMutable.givenName = "Mei"
+    lunarSisterAMutable.familyName = "Lin"
+    lunarSisterAMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0193")
+      )
+    ]
+    lunarSisterAMutable.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      month: 3,
+      day: 10
+    )
+    let lunarSisterA = lunarSisterAMutable.copy() as! CNContact
+
+    let lunarSisterBMutable = CNMutableContact()
+    lunarSisterBMutable.givenName = "Mei"
+    lunarSisterBMutable.familyName = "Lin"
+    lunarSisterBMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0193")
+      )
+    ]
+    lunarSisterBMutable.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      month: 8,
+      day: 15
+    )
+    let lunarSisterB = lunarSisterBMutable.copy() as! CNContact
+
+    let lunarPhoneConflict = try #require(
+      DuplicateDetector.detectGroups(
+        from: [lunarSisterA, lunarSisterB],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(lunarPhoneConflict.confidence == .needsReview)
+    #expect(!lunarPhoneConflict.isChecked)
+    #expect(lunarPhoneConflict.reason == "Shared phone, different birthdays")
+
+    let lunarEmailAMutable = CNMutableContact()
+    lunarEmailAMutable.givenName = "Mei"
+    lunarEmailAMutable.familyName = "Lin"
+    lunarEmailAMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "family@lin.example.com" as NSString)
+    ]
+    lunarEmailAMutable.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      era: 77,
+      year: 7,
+      month: 8,
+      day: 15
+    )
+    let lunarEmailA = lunarEmailAMutable.copy() as! CNContact
+
+    let lunarEmailBMutable = CNMutableContact()
+    lunarEmailBMutable.givenName = "Mei"
+    lunarEmailBMutable.familyName = "Lin"
+    lunarEmailBMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "family@lin.example.com" as NSString)
+    ]
+    lunarEmailBMutable.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      era: 78,
+      year: 7,
+      month: 8,
+      day: 15
+    )
+    let lunarEmailB = lunarEmailBMutable.copy() as! CNContact
+
+    let lunarEraEmailConflict = try #require(
+      DuplicateDetector.detectGroups(
+        from: [lunarEmailA, lunarEmailB],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(lunarEraEmailConflict.confidence == .needsReview)
+    #expect(!lunarEraEmailConflict.isChecked)
+    #expect(lunarEraEmailConflict.reason == "Shared email, different birthdays")
+
+    // 2. Leap vs non-leap lunar month and differing lunar calendars (Chinese vs Hebrew) conflict.
+    var leapMonthBday = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      month: 8,
+      day: 15
+    )
+    leapMonthBday.isLeapMonth = true
+    let leapCardMutable = CNMutableContact()
+    leapCardMutable.givenName = "Mei"
+    leapCardMutable.familyName = "Lin"
+    leapCardMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0193")
+      )
+    ]
+    leapCardMutable.nonGregorianBirthday = leapMonthBday
+    let leapCard = leapCardMutable.copy() as! CNContact
+
+    let leapConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [lunarSisterB, leapCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(leapConflictGroup.confidence == .needsReview)
+    #expect(!leapConflictGroup.isChecked)
+    #expect(leapConflictGroup.reason == "Shared phone, different birthdays")
+
+    let hebrewCardMutable = CNMutableContact()
+    hebrewCardMutable.givenName = "Mei"
+    hebrewCardMutable.familyName = "Lin"
+    hebrewCardMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0193")
+      )
+    ]
+    hebrewCardMutable.nonGregorianBirthday = DateComponents(
+      calendar: Calendar(identifier: .hebrew),
+      month: 8,
+      day: 15
+    )
+    let hebrewCard = hebrewCardMutable.copy() as! CNContact
+
+    let calendarConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [lunarSisterB, hebrewCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(calendarConflictGroup.confidence == .needsReview)
+    #expect(!calendarConflictGroup.isChecked)
+    #expect(calendarConflictGroup.reason == "Shared phone, different birthdays")
+
+    // 3. Gregorian birthday calendar/era/leap-month differences conflict, while explicit era = 1
+    // vs vCard-round-tripped era = nil and compatible partial lunar birthdays remain high-confidence
+    // Ready to Merge and enrich cleanly.
+    let gregorianBCECardMutable = CNMutableContact()
+    gregorianBCECardMutable.givenName = "Julius"
+    gregorianBCECardMutable.familyName = "Caesar"
+    gregorianBCECardMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0194")
+      )
+    ]
+    gregorianBCECardMutable.birthday = DateComponents(
+      calendar: Calendar(identifier: .gregorian),
+      era: 0,
+      year: 100,
+      month: 7,
+      day: 12
+    )
+    let gregorianBCECard = gregorianBCECardMutable.copy() as! CNContact
+
+    let gregorianCECardMutable = CNMutableContact()
+    gregorianCECardMutable.givenName = "Julius"
+    gregorianCECardMutable.familyName = "Caesar"
+    gregorianCECardMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0194")
+      )
+    ]
+    gregorianCECardMutable.birthday = DateComponents(year: 100, month: 7, day: 12)
+    let gregorianCECard = gregorianCECardMutable.copy() as! CNContact
+
+    let bceVsCEConflict = try #require(
+      DuplicateDetector.detectGroups(
+        from: [gregorianBCECard, gregorianCECard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(bceVsCEConflict.confidence == .needsReview)
+    #expect(!bceVsCEConflict.isChecked)
+    #expect(bceVsCEConflict.reason == "Shared phone, different birthdays")
+
+    let explicitCECardMutable = CNMutableContact()
+    explicitCECardMutable.givenName = "Clara"
+    explicitCECardMutable.familyName = "Oswald"
+    explicitCECardMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0195")
+      )
+    ]
+    explicitCECardMutable.birthday = DateComponents(
+      calendar: Calendar(identifier: .gregorian),
+      era: 1,
+      year: 1989,
+      month: 11,
+      day: 23
+    )
+    let explicitCECard = explicitCECardMutable.copy() as! CNContact
+    let vcardBytes = try CNContactVCardSerialization.data(with: [explicitCECard])
+    let roundTrippedCECard = try #require(
+      try CNContactVCardSerialization.contacts(with: vcardBytes).first
+    )
+
+    let compatibleCEGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [explicitCECard, roundTrippedCECard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(compatibleCEGroup.confidence == .high)
+    #expect(compatibleCEGroup.isChecked)
+
+    let fullLunarDonorMutable = CNMutableContact()
+    fullLunarDonorMutable.givenName = "Mei"
+    fullLunarDonorMutable.familyName = "Lin"
+    fullLunarDonorMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0193")
+      )
+    ]
+    var fullLunarBday = DateComponents(
+      calendar: Calendar(identifier: .chinese),
+      era: 78,
+      year: 7,
+      month: 8,
+      day: 15
+    )
+    fullLunarBday.isLeapMonth = false
+    fullLunarDonorMutable.nonGregorianBirthday = fullLunarBday
+    let fullLunarDonor = fullLunarDonorMutable.copy() as! CNContact
+
+    let compatibleLunarGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [lunarSisterB, fullLunarDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(compatibleLunarGroup.confidence == .high)
+    #expect(compatibleLunarGroup.isChecked)
+    #expect(compatibleLunarGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday?.year == 7)
+    #expect(compatibleLunarGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday?.era == 78)
+  }
 }
