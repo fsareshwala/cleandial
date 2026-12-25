@@ -1308,7 +1308,19 @@ enum CountryCodeResolver {
       return false
     }
 
-    let subscriberDigits = String(bodyDigits.dropFirst(ccDigits.count))
+    let postCCDigits = String(bodyDigits.dropFirst(ccDigits.count))
+    let targetRegions = candidateTargetRegions(
+      for: parsed,
+      parseRegionCode: nil,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    let subscriberDigits =
+      resolvePostTrunkSubscriberDigits(
+        from: postCCDigits,
+        for: parsed,
+        targetRegions: targetRegions,
+        phoneNumberUtility: phoneNumberUtility
+      ) ?? postCCDigits
     return isInternationallyFormattable(
       parsed,
       rawSubscriberDigits: subscriberDigits,

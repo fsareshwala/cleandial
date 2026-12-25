@@ -8500,4 +8500,154 @@ struct CleanupEnhancementsTests {
     #expect(compatibleLunarGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday?.year == 7)
     #expect(compatibleLunarGroup.mergeOperation.survivorMutableContact.nonGregorianBirthday?.era == 78)
   }
+
+  @Test
+  func explicitPlusAndIDDLeadingZeroValidationStripsOptionalTerritoryTrunkPrefixesSafely() throws {
+    // 1. Valid Rwanda (+250, trunk prefix "0") fixed-line numbers whose subscriber number starts
+    // with "0" (06 12 34 56) remain valid when written with an optional trunk "0" across explicit
+    // "+", "00", "011", "0011", and embedded-CC forms.
+    for validPlusRwanda in ["+250 (0) 06 123 456", "+250 0 06 123 456"] {
+      let card = makeTestCNContact(
+        givenName: "Jean",
+        familyName: "Habimana",
+        phones: [(label: CNLabelWork, value: validPlusRwanda)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US"
+      )
+      #expect(contact.hasExplicitCountryCode)
+      #expect(contact.hasValidPhoneNumber)
+      #expect(contact.formatPhoneNumber() == "+250 06 12 34 56")
+      #expect(contact.needsFormatting())
+      #expect(
+        CountryCodeResolver.compatibleOverrideRegionCodes(for: contact) == ["RW"]
+      )
+    }
+
+    for (iddInput, defaultRegion, expectedConfidence) in [
+      ("00 250 0 06 123 456", "US", CountryCodeConfidence.high),
+      ("011 250 0 06 123 456", "US", CountryCodeConfidence.high),
+      ("0011 250 0 06 123 456", "AU", CountryCodeConfidence.high),
+      ("0011 250 0 06 123 456", "US", CountryCodeConfidence.needsReview),
+      ("250 0 06 123 456", "US", CountryCodeConfidence.needsReview),
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Jean",
+        familyName: "Habimana",
+        phones: [(label: CNLabelWork, value: iddInput)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: defaultRegion
+      )
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: defaultRegion
+        )
+      )
+      #expect(resolution.selectedCandidate.regionCode == "RW")
+      #expect(resolution.selectedCandidate.e164 == "+25006123456")
+      #expect(resolution.selectedCandidate.internationalPreview == "+250 06 12 34 56")
+      #expect(resolution.confidence == expectedConfidence)
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "RW")?.e164
+          == "+25006123456"
+      )
+    }
+
+    // Parity across CardPolishEngine, DuplicateDetector, and InvalidNumberAnalyzer.
+    let polishCard = makeTestCNContact(
+      organizationName: "Kigali Clinic",
+      contactType: .organization,
+      phones: [
+        (label: nil, value: "+250 (0) 06 123 456"),
+        (label: nil, value: "+250 06 12 34 56"),
+      ]
+    )
+    let polishItem = try #require(
+      CardPolishEngine.detectItems(from: [polishCard], defaultRegionCode: "US").first
+    )
+    #expect(polishItem.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(polishItem.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberMain)
+
+    let dupA = makeTestCNContact(
+      givenName: "Jean",
+      familyName: "Habimana",
+      phones: [(label: CNLabelWork, value: "+250 (0) 06 123 456")]
+    )
+    let dupB = makeTestCNContact(
+      givenName: "Jean",
+      familyName: "Habimana",
+      phones: [(label: CNLabelWork, value: "+250 06 12 34 56")]
+    )
+    let dupGroup = try #require(
+      DuplicateDetector.detectGroups(from: [dupA, dupB], defaultRegionCode: "US").first
+    )
+    #expect(dupGroup.confidence == .high)
+    #expect(dupGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
+
+    let labelAnnotatedCard = makeTestCNContact(
+      givenName: "Jean",
+      familyName: "Habimana",
+      phones: [(label: CNLabelWork, value: "+250 (0) 06 123 456 Work")]
+    )
+    let labelAnnotatedContact = Contact(
+      deviceContact: labelAnnotatedCard,
+      devicePhoneNumber: labelAnnotatedCard.phoneNumbers[0],
+      defaultRegionCode: "US"
+    )
+    let repairedItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: labelAnnotatedContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(repairedItem.repairAction == .stripLabelAnnotation(formatted: "+250 06 12 34 56"))
+
+    // 2. Malformed double-zero numbers in territories WITHOUT a trunk prefix (Italy +39, Ivory
+    // Coast +225) and triple-zero numbers in trunk-prefixed territories (Rwanda +250) remain
+    // rejected rather than silently truncating leading zeros.
+    for invalidPlus in [
+      "+39 002 123 4567",
+      "+225 00 12 34 56 78",
+      "+250 0 006 123 456",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Malformed",
+        familyName: "Zero",
+        phones: [(label: CNLabelWork, value: invalidPlus)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US"
+      )
+      #expect(!contact.hasValidPhoneNumber)
+    }
+
+    for invalidIDD in [
+      "00 39 002 123 4567",
+      "011 39 002 123 4567",
+      "00 250 0 006 123 456",
+      "011 250 0 006 123 456",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "Malformed",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: invalidIDD)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US"
+      )
+      #expect(
+        CountryCodeResolver.resolve(for: contact, defaultRegionCode: "US") == nil
+      )
+    }
+  }
 }

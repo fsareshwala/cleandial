@@ -65,7 +65,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `[+areaCode]` or cross-mismatched prefixes, unsplit ASCII/Unicode tilde (`~`, `⁓`, `∼`, `～`,
   `˜`, `〜`, `〰`) line or extension ranges, domestic-only `"NA"`
   international formats, multi-leading-zero truncations (stripping dialed IDD exit prefixes, calling
-  codes, and national trunk prefixes before checking leading national zeros), and
+  codes, and optional territory trunk prefixes across both explicit-`+` and non-`+` parses before
+  checking leading national zeros), and
   DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
