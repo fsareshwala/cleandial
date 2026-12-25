@@ -204,7 +204,7 @@ struct AddressBookCountryProfile: Sendable {
 
     var tldByRegion: [String: String] = [:]
     for labeledEmail in deviceContact.emailAddresses {
-      let email = CountryCodeResolver.trimInvisibleAndWhitespace(String(labeledEmail.value))
+      let email = CountryCodeResolver.cleanEmailOrURLString(String(labeledEmail.value))
       guard let atIndex = email.lastIndex(of: "@") else {
         continue
       }
@@ -506,6 +506,34 @@ enum CountryCodeResolver {
     }
 
     return output
+  }
+
+  /// Strips internal non-joiner invisible directional and zero-width format scalars while
+  /// preserving `U+200C` (ZWNJ) and `U+200D` (ZWJ), then trims leading and trailing whitespace and
+  /// invisible format scalars—normalizing email addresses and URLs consistently across engines.
+  static func cleanEmailOrURLString(_ raw: String) -> String {
+    return trimInvisibleAndWhitespace(stripNonJoinerInvisibleFormatScalars(raw))
+  }
+
+  /// Returns a lowercased, slash-trimmed canonical URL key when `raw` contains at least one
+  /// visible non-slash character after stripping non-joiner invisible format scalars, or `nil`
+  /// when `raw` is empty, whitespace/invisible-only, or slash-only (e.g. `"/"`, `"/\u{200E}/"`).
+  static func canonicalNonEmptyURLKey(_ raw: String) -> String? {
+    let cleaned = cleanEmailOrURLString(raw)
+    guard !cleaned.isEmpty else {
+      return nil
+    }
+
+    var slashAndSpaceSet = CharacterSet.whitespacesAndNewlines
+    slashAndSpaceSet.insert(charactersIn: "/")
+    let key = cleanEmailOrURLString(
+      cleaned.lowercased().trimmingCharacters(in: slashAndSpaceSet)
+    )
+    if key.isEmpty {
+      return nil
+    }
+
+    return key
   }
 
   static func isNonJoinerInvisibleFormatScalar(_ scalar: UnicodeScalar) -> Bool {

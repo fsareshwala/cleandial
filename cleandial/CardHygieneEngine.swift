@@ -735,7 +735,7 @@ enum CardPolishEngine {
 
     for entry in emails {
       let raw = String(entry.value)
-      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
+      let trimmed = CountryCodeResolver.cleanEmailOrURLString(raw)
       guard !trimmed.isEmpty else {
         blankRemovedCount += 1
         continue
@@ -1510,7 +1510,7 @@ enum CardPolishEngine {
 
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for email in contact.emailAddresses {
-        let val = CountryCodeResolver.trimInvisibleAndWhitespace(String(email.value))
+        let val = CountryCodeResolver.cleanEmailOrURLString(String(email.value))
         if !val.isEmpty {
           return val
         }
@@ -1699,7 +1699,7 @@ enum IncompleteCardsEngine {
       return true
     }
 
-    if !CountryCodeResolver.trimInvisibleAndWhitespace(profile.urlString).isEmpty {
+    if CountryCodeResolver.canonicalNonEmptyURLKey(profile.urlString) != nil {
       return true
     }
 
@@ -1774,7 +1774,7 @@ enum IncompleteCardsEngine {
     }
 
     return contact.emailAddresses.compactMap { entry in
-      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
+      let trimmed = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
       if trimmed.isEmpty {
         return nil
       }
@@ -1807,12 +1807,7 @@ enum IncompleteCardsEngine {
   private static func hasAnyURLSocialOrIM(_ contact: CNContact) -> Bool {
     if contact.isKeyAvailable(CNContactUrlAddressesKey) {
       for entry in contact.urlAddresses {
-        let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
-        let strippedSlashes = cleaned.lowercased().trimmingCharacters(
-          in: CharacterSet(charactersIn: "/")
-        )
-        if !cleaned.isEmpty && !CountryCodeResolver.trimInvisibleAndWhitespace(strippedSlashes).isEmpty
-        {
+        if CountryCodeResolver.canonicalNonEmptyURLKey(String(entry.value)) != nil {
           return true
         }
       }

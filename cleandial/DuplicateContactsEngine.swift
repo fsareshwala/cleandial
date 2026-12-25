@@ -499,7 +499,7 @@ enum DuplicateDetector {
     var canonicalEmails: Set<String> = []
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for entry in contact.emailAddresses {
-        let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
+        let cleaned = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
           .lowercased()
         if !cleaned.isEmpty {
           canonicalEmails.insert(cleaned)
@@ -1452,12 +1452,7 @@ enum ContactMerger {
   }
 
   private static func isNonEmptyURLString(_ raw: String) -> Bool {
-    let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
-    let strippedSlashes = cleaned.lowercased().trimmingCharacters(
-      in: CharacterSet(charactersIn: "/")
-    )
-    let key = CountryCodeResolver.trimInvisibleAndWhitespace(strippedSlashes)
-    if cleaned.isEmpty || key.isEmpty {
+    if CountryCodeResolver.canonicalNonEmptyURLKey(raw) == nil {
       return false
     } else {
       return true
@@ -1526,7 +1521,7 @@ enum ContactMerger {
 
     var count = 0
     for entry in contact.emailAddresses {
-      if !CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value)).isEmpty {
+      if !CountryCodeResolver.cleanEmailOrURLString(String(entry.value)).isEmpty {
         count += 1
       }
     }
@@ -2840,7 +2835,7 @@ enum ContactMerger {
 
       for entry in card.emailAddresses {
         let rawEmail = String(entry.value)
-        let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(rawEmail)
+        let trimmed = CountryCodeResolver.cleanEmailOrURLString(rawEmail)
         guard !trimmed.isEmpty else {
           continue
         }
@@ -2952,15 +2947,11 @@ enum ContactMerger {
       where card.isKeyAvailable(CNContactUrlAddressesKey) {
         for entry in card.urlAddresses {
           let rawURL = String(entry.value)
-          guard isNonEmptyURLString(rawURL) else {
+          guard let key = CountryCodeResolver.canonicalNonEmptyURLKey(rawURL) else {
             continue
           }
 
-          let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(rawURL)
-          let strippedSlashes = cleaned.lowercased().trimmingCharacters(
-            in: CharacterSet(charactersIn: "/")
-          )
-          let key = CountryCodeResolver.trimInvisibleAndWhitespace(strippedSlashes)
+          let cleaned = CountryCodeResolver.cleanEmailOrURLString(rawURL)
           if !seenURLs.contains(key) {
             seenURLs.insert(key)
             let normalizedEntry: CNLabeledValue<NSString>
@@ -2996,7 +2987,7 @@ enum ContactMerger {
             .lowercased()
           let username = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.username)
             .lowercased()
-          let urlString = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.urlString)
+          let urlString = CountryCodeResolver.cleanEmailOrURLString(entry.value.urlString)
             .lowercased()
           let userIdentifier = CountryCodeResolver.trimInvisibleAndWhitespace(
             entry.value.userIdentifier
@@ -3125,7 +3116,7 @@ enum ContactMerger {
     // and build UI-ready MergedContactPreview off the main thread!
     let phoneSelectionKeys = mergedPhoneRecords.map(\.dedupKey)
     let emailSelectionKeys = mergedEmails.map {
-      CountryCodeResolver.trimInvisibleAndWhitespace(String($0.value)).lowercased()
+      CountryCodeResolver.cleanEmailOrURLString(String($0.value)).lowercased()
     }
     let addressSelectionKeys = mergedAddresses.map {
       canonicalPostalAddressSelectionKey($0.value)
@@ -3307,7 +3298,7 @@ enum ContactMerger {
     var emails: [String] = []
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for entry in contact.emailAddresses {
-        let trimmedEmail = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
+        let trimmedEmail = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
         if !trimmedEmail.isEmpty {
           emails.append(trimmedEmail)
         }
@@ -3627,7 +3618,7 @@ enum ContactMerger {
 
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {
       for entry in contact.emailAddresses {
-        let email = CountryCodeResolver.trimInvisibleAndWhitespace(String(entry.value))
+        let email = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
         if !email.isEmpty {
           return email
         }

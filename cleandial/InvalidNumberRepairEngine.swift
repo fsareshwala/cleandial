@@ -257,14 +257,14 @@ enum InvalidNumberAnalyzer {
       }
 
       mutable.phoneNumbers.remove(at: targetIndex)
-      let trimmedEmail = CountryCodeResolver.trimInvisibleAndWhitespace(email)
+      let trimmedEmail = CountryCodeResolver.cleanEmailOrURLString(email)
       guard !trimmedEmail.isEmpty else {
         return mutable
       }
 
       let lowerTarget = trimmedEmail.lowercased()
       let alreadyHasEmail = mutable.emailAddresses.contains { existing in
-        let cleaned = CountryCodeResolver.trimInvisibleAndWhitespace(String(existing.value))
+        let cleaned = CountryCodeResolver.cleanEmailOrURLString(String(existing.value))
           .lowercased()
         return cleaned == lowerTarget
       }
@@ -291,9 +291,9 @@ enum InvalidNumberAnalyzer {
   // MARK: - Detection Helpers
 
   private static func detectEmailAddress(in raw: String) -> String? {
-    var candidate = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
+    var candidate = CountryCodeResolver.cleanEmailOrURLString(raw)
     if candidate.lowercased().hasPrefix("mailto:") {
-      candidate = CountryCodeResolver.trimInvisibleAndWhitespace(String(candidate.dropFirst(7)))
+      candidate = CountryCodeResolver.cleanEmailOrURLString(String(candidate.dropFirst(7)))
     }
 
     guard !candidate.isEmpty && !candidate.contains(where: { $0.isWhitespace }) else {

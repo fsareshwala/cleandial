@@ -8650,4 +8650,157 @@ struct CleanupEnhancementsTests {
       )
     }
   }
+
+  @Test
+  func internalNonJoinerInvisibleFormatScalarsInEmailsAndURLsStripConsistentlyAcrossEngines()
+    throws
+  {
+    // 1. CardPolishEngine strips internal bidi/zero-width marks from emails (and lowercases ALL
+    // CAPS emails with internal marks) while preserving U+200C / U+200D joiners.
+    let polishCard = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Mercer",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0151")],
+      emails: [
+        (label: CNLabelHome, value: "alice\u{200E}@example.com"),
+        (label: CNLabelWork, value: "ALICE\u{200F}@WORK.\u{200B}EXAMPLE.COM"),
+        (label: CNLabelOther, value: "فاطمه\u{200C}زهرا\u{200E}@example.ir"),
+      ]
+    )
+    let polished = try #require(
+      CardPolishEngine.detectItems(from: [polishCard], defaultRegionCode: "US").first
+    )
+    #expect(
+      polished.updatedMutableContact.emailAddresses.map { String($0.value) } == [
+        "alice@example.com",
+        "alice@work.example.com",
+        "فاطمه\u{200C}زهرا@example.ir",
+      ]
+    )
+
+    // 2. InvalidNumberAnalyzer strips internal non-joiner invisible scalars before validating
+    // mailto: and dot boundaries (repairing clean emails while rejecting hidden leading/trailing
+    // dots) and deduplicates against existing invisible-polluted emailAddresses.
+    let mailtoCard = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Mercer",
+      phones: [
+        (label: CNLabelWork, value: "mailto\u{200E}:Alice\u{200F}@Example.\u{2060}com")
+      ],
+      emails: [(label: CNLabelHome, value: "alice\u{200E}@example.com")]
+    )
+    let mailtoItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(deviceContact: mailtoCard, devicePhoneNumber: mailtoCard.phoneNumbers[0]),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(mailtoItem.repairAction == .moveToEmail(email: "alice@example.com"))
+    let repairedMailto = try #require(InvalidNumberAnalyzer.makeRepairedContact(for: mailtoItem))
+    #expect(repairedMailto.phoneNumbers.isEmpty)
+    #expect(repairedMailto.emailAddresses.count == 1)
+
+    let freshEmailCard = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Mercer",
+      phones: [(label: CNLabelWork, value: "bob\u{200E}@example.com")]
+    )
+    let freshEmailItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: Contact(
+        deviceContact: freshEmailCard,
+        devicePhoneNumber: freshEmailCard.phoneNumbers[0]
+      ),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(freshEmailItem.repairAction == .moveToEmail(email: "bob@example.com"))
+    let repairedFresh = try #require(
+      InvalidNumberAnalyzer.makeRepairedContact(for: freshEmailItem)
+    )
+    #expect(repairedFresh.emailAddresses.map { String($0.value) } == ["bob@example.com"])
+
+    for malformedEmail in [
+      "alice@\u{200E}.com",
+      "alice.\u{200E}@example.com",
+      "\u{200E}.alice@example.com",
+      "alice@example.com.\u{200F}",
+    ] {
+      let badCard = makeTestCNContact(
+        givenName: "Bad",
+        familyName: "Email",
+        phones: [(label: CNLabelWork, value: malformedEmail)]
+      )
+      let badItem = InvalidNumberAnalyzer.analyzeSingle(
+        contact: Contact(deviceContact: badCard, devicePhoneNumber: badCard.phoneNumbers[0]),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      #expect(badItem.repairAction == nil)
+    }
+
+    // 3. DuplicateDetector and ContactMerger match, deduplicate, and clean emails & URLs with
+    // internal invisible format scalars while ignoring slash-only "/\u{200E}/" URLs.
+    let dupAMutable = CNMutableContact()
+    dupAMutable.givenName = "Oliver"
+    dupAMutable.familyName = "Grant"
+    dupAMutable.jobTitle = "Director"
+    dupAMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "oliver\u{200E}@agency.co.\u{200F}uk" as NSString)
+    ]
+    dupAMutable.urlAddresses = [
+      CNLabeledValue(
+        label: CNLabelURLAddressHomePage,
+        value: "https://\u{200E}example.com" as NSString
+      )
+    ]
+    let dupA = dupAMutable.copy() as! CNContact
+
+    let dupBMutable = CNMutableContact()
+    dupBMutable.givenName = "Oliver"
+    dupBMutable.familyName = "Grant"
+    dupBMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "oliver@agency.co.uk" as NSString)
+    ]
+    dupBMutable.urlAddresses = [
+      CNLabeledValue(
+        label: CNLabelURLAddressHomePage,
+        value: "https://example.com/" as NSString
+      ),
+      CNLabeledValue(label: CNLabelWork, value: "/\u{200E}/\u{200F}/" as NSString),
+    ]
+    let dupB = dupBMutable.copy() as! CNContact
+
+    let mergedGroup = try #require(
+      DuplicateDetector.detectGroups(from: [dupA, dupB], defaultRegionCode: "US").first
+    )
+    #expect(mergedGroup.confidence == .high)
+    #expect(mergedGroup.isChecked)
+    #expect(
+      mergedGroup.mergeOperation.survivorMutableContact.emailAddresses.map { String($0.value) }
+        == ["oliver@agency.co.uk"]
+    )
+    #expect(
+      mergedGroup.mergeOperation.survivorMutableContact.urlAddresses.map { String($0.value) }
+        == ["https://example.com"]
+    )
+    #expect(mergedGroup.mergedPreview.emails.map(\.selectionKey) == ["oliver@agency.co.uk"])
+    #expect(mergedGroup.mergedPreview.extraFieldsCount == 0)
+
+    // 4. IncompleteCardsEngine treats "/\u{200E}/" and "/\u{200E}/\u{200E}/" URLs as empty ghosts,
+    // and AddressBookCountryProfile extracts ".uk" -> "GB" from "oliver@agency.co.\u{200E}uk".
+    let slashGhostMutable = CNMutableContact()
+    slashGhostMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelURLAddressHomePage, value: "/\u{200E}/" as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "/\u{200E}/\u{200F}/" as NSString),
+    ]
+    let slashGhost = slashGhostMutable.copy() as! CNContact
+    let incompleteItems = IncompleteCardsEngine.detectItems(from: [slashGhost])
+    #expect(incompleteItems.count == 1)
+    #expect(incompleteItems[0].kind == .blankGhost)
+
+    let tldMap = AddressBookCountryProfile.extractEmailTLDByRegion(from: dupA)
+    #expect(tldMap == ["GB": "uk"])
+  }
 }

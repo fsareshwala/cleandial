@@ -111,8 +111,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     square-bracketed numeric country/area prefixes; rejects plain words, phone label annotations,
     parenthetical or square-bracketed letter notes, unbalanced/cross-mismatched brackets, and
     time-range notes): **Use `<International>`**.
-  - **Misplaced email** (strips `mailto:`, rejects `sip:` and ASCII/fullwidth bracket delimiters,
-    and deduplicates against existing invisible-trimmed `emailAddresses`):
+  - **Misplaced email** (strips non-joiner invisible format scalars and `mailto:`, rejects `sip:`,
+    malformed leading/trailing dots, and ASCII/fullwidth bracket delimiters, and deduplicates
+    against existing invisible-cleaned `emailAddresses`):
     **Move to Email** → `emailAddresses`.
   - **Short / service codes** (non-`+` `*`/`#` with 1–8 digits, or 3–6 digits): **Keep Code**
     (`§13`).
@@ -183,8 +184,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   mid-group area-code splits across post-IDD and embedded-CC digit groups and area-code-less local
   numbers), enforces territory ownership,
   deduplicates by E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts
-  (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (trims invisible format
-  scalars, `.uk` → `GB`, displaying the matched `.uk` TLD in reason tags),
+  (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (strips non-joiner
+  invisible format scalars, `.uk` → `GB`, displaying the matched `.uk` TLD in reason tags),
   `libphonenumber` grouping, label alignment, and prefix/org/surname affinity: **Needs Review**
   (unchecked, `< 25`-pt margin, `NeedsReviewCountryCodeRowView`: `<flag> +<CC>` / `Other…` pills)
   vs. **Ready to Add** (checked, unique or `>= 25` margin, `ReadyCountryCodeRowView`: reason tags,
@@ -216,8 +217,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   compatible-donor backfill, and reconciling phonetic/Furigana fields per matching name component so
   stale attributes never carry across different names), **Winning Photo** (source-card-indexed
   labels +
-  checkmarks), phone/email/address toggles (canonical invisible-trimmed email and address keys
-  across primary switches, saving clean trimmed survivor emails and keeping `>= 1` contact point),
+  checkmarks), phone/email/address toggles (canonical invisible-cleaned email and address keys
+  across primary switches, saving clean invisible-stripped survivor emails/URLs and keeping `>= 1`
+  contact point),
   and **Reset**. Both `"Merge N Duplicate Groups"` and single-group
   `"Merge These N Cards"` CTAs (disabled during active scans) snapshot confirmed target
   IDs/signatures at confirmation-dialog presentation time (reconciling or auto-dismissing across
@@ -226,8 +228,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
   (`settingLabel`/`settingValue`; scores survivorship and builds titles, source summaries/URL
-  badges, and merged social/IM/relation/URL/postal/date unions from non-blank, non-invisible-only
-  entries only, treats
+  badges, and merged social/IM/relation/URL/postal/date unions from non-blank, non-invisible-only,
+  non-slash-only entries only, treats
   component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,
   badges, and donor backfill, gates
   person-name attribute backfilling to compatible non-conflicting donors [clearing invisible-only
@@ -256,7 +258,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     phone/email/name slots during label upgrades, count summaries, and fallback row titles across
     `CardPolishEngine`, `IncompleteCardsEngine`, `ContactMerger`, `InvalidNumberAnalyzer`, and
     `Contact`) and case-insensitive duplicate, blank/whitespace/invisible-format-only,
-    whitespace- or invisible-bidi-padded, or `ALL CAPS` emails (tracking blank email removal
+    whitespace- or internal/edge invisible-bidi-polluted, or `ALL CAPS` emails (preserving
+    `U+200C`/`U+200D` joiners while tracking blank email removal
     separately from duplicate collapsing with singular/plural count summaries).
   - **Phone labels:** Normalizes raw vCard/CardDAV tokens (including non-canonical `"IPHONE"` /
     `"iphone"`, `"APPLE WATCH"`, and `"OTHER"` / `"other"` → `CNLabel` constants while preserving
@@ -294,8 +297,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `ContactStoreService.deleteContacts(_:)` (`DeletedContactUndoSnapshot` undo `§13`,
   `.removeIncompleteCards`):
   - **Empty Ghost Cards (`Ready`, checked):** Zero non-blank name/org (including phonetic/Furigana,
-    prefix/suffix, nickname, department/job title), contact points (phones/emails/postal/URLs or
-    social/IM handles/URLs/IDs), or rich metadata (birthday/date/non-blank relation/photo).
+    prefix/suffix, nickname, department/job title), contact points (phones/emails/postal/non-slash
+    URLs or social/IM handles/URLs/IDs after stripping invisible format scalars), or rich metadata
+    (birthday/date/non-blank relation/photo).
   - **Needs Review (unchecked, inline Edit Contact):** **Missing Name** (contact points without
     name/org) and **No Phone or Email** (name/org without non-blank
     phones/emails/addresses/URLs/social/IM or those rich metadata fields).
