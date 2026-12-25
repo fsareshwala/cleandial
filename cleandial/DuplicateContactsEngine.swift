@@ -2575,7 +2575,41 @@ enum ContactMerger {
           merged.contactType = .person
         }
       } else if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
+        winningPersonNameCard = nameSource
+        if survivor.isKeyAvailable(CNContactNamePrefixKey) {
+          merged.namePrefix = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactGivenNameKey) {
+          merged.givenName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactMiddleNameKey) {
+          merged.middleName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactFamilyNameKey) {
+          merged.familyName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactNameSuffixKey) {
+          merged.nameSuffix = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey) {
+          merged.previousFamilyName = safeString(
+            nameSource,
+            key: CNContactPreviousFamilyNameKey
+          ) {
+            $0.previousFamilyName
+          }
+        }
+
         merged.nickname = sourceNickname
+
+        if survivor.isKeyAvailable(CNContactTypeKey) {
+          merged.contactType = .person
+        }
       }
     }
 

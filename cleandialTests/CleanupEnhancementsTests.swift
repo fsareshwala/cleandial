@@ -11860,4 +11860,147 @@ struct CleanupEnhancementsTests {
     #expect(caMergedGroup.confidence == .high)
     #expect(caMergedGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
   }
+
+  @Test
+  func selectingNicknameOnlyCardAsWinningNameUpdatesMergedDisplayNameAcrossPersonAndOrgGroups()
+    throws
+  {
+    let sharedPhone = "+1 415-555-0142"
+
+    // 1. Named .person survivor ("Dr. Sarah J. Connor PhD" with previousFamilyName + Furigana) +
+    // nickname-only card ("Mom").
+    let sarahMutable = CNMutableContact()
+    sarahMutable.contactType = .person
+    sarahMutable.namePrefix = "Dr."
+    sarahMutable.givenName = "Sarah"
+    sarahMutable.middleName = "J."
+    sarahMutable.familyName = "Connor"
+    sarahMutable.nameSuffix = "PhD"
+    sarahMutable.previousFamilyName = "Reese"
+    sarahMutable.nickname = "S"
+    sarahMutable.phoneticGivenName = "サラ"
+    sarahMutable.phoneticMiddleName = "ジェイ"
+    sarahMutable.phoneticFamilyName = "コナー"
+    sarahMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+    sarahMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "sarah@connor.example" as NSString)
+    ]
+    let sarahCard = sarahMutable.copy() as! CNContact
+
+    let momMutable = CNMutableContact()
+    momMutable.contactType = .person
+    momMutable.nickname = "Mom"
+    momMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+    let momCard = momMutable.copy() as! CNContact
+
+    let personGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sarahCard, momCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let distinctPersonNames = DuplicateGroupDetailSheet.makeDistinctNamedSourceCards(
+      from: personGroup.sourceSummaries
+    )
+    #expect(distinctPersonNames.count == 2)
+    #expect(
+      Set(distinctPersonNames.compactMap(\.selectableName)) == Set(["Dr. Sarah J. Connor PhD", "Mom"])
+    )
+
+    var pickMomOnPerson = DuplicateMergeCustomization()
+    pickMomOnPerson.preferredNameSourceID = momCard.identifier
+    let customizedPersonGroup = ContactMerger.rebuildDuplicateGroup(
+      personGroup,
+      with: pickMomOnPerson,
+      defaultRegionCode: "US"
+    )
+
+    #expect(customizedPersonGroup.mergedPreview.displayName == "Mom")
+    let mergedPersonCopy =
+      customizedPersonGroup.mergeOperation.survivorMutableContact.copy() as! CNContact
+    #expect(CNContactFormatter.string(from: mergedPersonCopy, style: .fullName) == "Mom")
+    #expect(mergedPersonCopy.contactType == .person)
+    #expect(mergedPersonCopy.nickname == "Mom")
+    #expect(mergedPersonCopy.namePrefix.isEmpty)
+    #expect(mergedPersonCopy.givenName.isEmpty)
+    #expect(mergedPersonCopy.middleName.isEmpty)
+    #expect(mergedPersonCopy.familyName.isEmpty)
+    #expect(mergedPersonCopy.nameSuffix.isEmpty)
+    #expect(mergedPersonCopy.previousFamilyName.isEmpty)
+    #expect(mergedPersonCopy.phoneticGivenName.isEmpty)
+    #expect(mergedPersonCopy.phoneticMiddleName.isEmpty)
+    #expect(mergedPersonCopy.phoneticFamilyName.isEmpty)
+
+    // Also verify when the nickname-only card is explicitly chosen as Primary Card alongside
+    // Winning Name (overriding donor person-name backfill).
+    var momPrimaryAndName = DuplicateMergeCustomization()
+    momPrimaryAndName.preferredSurvivorID = momCard.identifier
+    momPrimaryAndName.preferredNameSourceID = momCard.identifier
+    let momPrimaryGroup = ContactMerger.rebuildDuplicateGroup(
+      personGroup,
+      with: momPrimaryAndName,
+      defaultRegionCode: "US"
+    )
+    #expect(momPrimaryGroup.mergedPreview.displayName == "Mom")
+    let momPrimaryCopy =
+      momPrimaryGroup.mergeOperation.survivorMutableContact.copy() as! CNContact
+    #expect(CNContactFormatter.string(from: momPrimaryCopy, style: .fullName) == "Mom")
+    #expect(momPrimaryCopy.givenName.isEmpty)
+    #expect(momPrimaryCopy.familyName.isEmpty)
+    #expect(momPrimaryCopy.nickname == "Mom")
+
+    // 2. .organization survivor ("Connor Security") + nickname-only card ("Mom"): selecting "Mom"
+    // switches contactType to .person so "Mom" is the formatted display name while preserving
+    // organizationName as company metadata.
+    let orgMutable = CNMutableContact()
+    orgMutable.contactType = .organization
+    orgMutable.organizationName = "Connor Security"
+    orgMutable.departmentName = "Operations"
+    orgMutable.phoneticOrganizationName = "コナーセキュリティ"
+    orgMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+    orgMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "info@connor.example" as NSString)
+    ]
+    let orgCard = orgMutable.copy() as! CNContact
+
+    let orgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [orgCard, momCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(orgGroup.mergedPreview.displayName == "Connor Security")
+
+    var pickMomOnOrg = DuplicateMergeCustomization()
+    pickMomOnOrg.preferredNameSourceID = momCard.identifier
+    let customizedOrgGroup = ContactMerger.rebuildDuplicateGroup(
+      orgGroup,
+      with: pickMomOnOrg,
+      defaultRegionCode: "US"
+    )
+
+    #expect(customizedOrgGroup.mergedPreview.displayName == "Mom")
+    let mergedOrgCopy =
+      customizedOrgGroup.mergeOperation.survivorMutableContact.copy() as! CNContact
+    #expect(CNContactFormatter.string(from: mergedOrgCopy, style: .fullName) == "Mom")
+    #expect(mergedOrgCopy.contactType == .person)
+    #expect(mergedOrgCopy.nickname == "Mom")
+    #expect(mergedOrgCopy.organizationName == "Connor Security")
+    #expect(customizedOrgGroup.mergedPreview.organizationSummary == "Connor Security")
+  }
 }

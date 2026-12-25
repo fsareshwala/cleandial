@@ -227,10 +227,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   name/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday conflicts
   across calendar, `isLeapMonth`, era, year, month, and day).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
-  **Make Primary**, **Winning Name** (distinct person or org names, preserving person fields when an
-  org title wins, resetting `nickname`/`previousFamilyName` to the winning person card before
-  compatible-donor backfill, and reconciling phonetic/Furigana fields per matching name component so
-  stale attributes never carry across different names), **Winning Photo** (source-card-indexed
+  **Make Primary**, **Winning Name** (distinct person, nickname-only, or org names—preserving person
+  fields when an org title wins, clearing structured/phonetic person fields and setting
+  `contactType = .person` when a nickname-only card wins, resetting `nickname`/`previousFamilyName`
+  to the winning person card before compatible-donor backfill, and reconciling phonetic/Furigana
+  fields per matching name component so stale attributes never carry across different names),
+  **Winning Photo** (source-card-indexed
   labels +
   checkmarks), phone/email/address toggles (canonical invisible-cleaned email and address keys
   across primary switches, saving clean invisible-stripped survivor emails/URLs, keeping `>= 1`
