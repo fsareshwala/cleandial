@@ -130,8 +130,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   Policy**—mirrored verbatim in `PRIVACY.md` and enforced by `SupportingTypesTests`, covering `§7`,
   `§9`, `§13`, and `AGENTS.md §3` processing/storage/telemetry, Limited Contacts Access, non-note
   scope and `.vcf`/deletion-undo note exclusions, user-chosen `.vcf` destinations, IDFV +
-  aggregate-count-only events, bundled `OtherApps` metadata, and user controls; **Rate App**
-  opening `AppLinks.appStoreWriteReview` via `DeveloperAppInfo.writeReviewURL`, marking
+  aggregate-count-only events, bundled `OtherApps` metadata, and user controls; **Rate on the App
+  Store** opening `AppLinks.appStoreWriteReview` via `DeveloperAppInfo.writeReviewURL`, marking
   `RatingPromptStore` dismissed, and logging `.tapRateApp(source: "about")`; **Share Clean Dial**
   `ShareLink` via `DeveloperAppsCatalog`; **Bugs or Feature Requests**; **Source Code** via
   `AppLinks`); and `Other Apps from the Developer` (`OtherAppsView`: `Forecash`, `Montage` since

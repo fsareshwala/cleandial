@@ -98,7 +98,7 @@ struct AboutView: View {
           openURL(writeReviewURL)
         } label: {
           AboutActionLabel(
-            title: "Rate App",
+            title: "Rate on the App Store",
             systemImage: "star"
           )
         }

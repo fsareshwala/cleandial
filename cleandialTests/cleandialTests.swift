@@ -1474,7 +1474,7 @@ struct ContactListViewModelTests {
     #expect(reloadedVM.isRatingBannerDismissed)
     #expect(!reloadedVM.shouldShowRatingBanner)
 
-    // 6. Tapping Rate on the banner (or Rate App in About) also logs and dismisses permanently.
+    // 6. Tapping Rate on the banner (or Rate on the App Store in About) also logs and dismisses permanently.
     let ratePrefs = makeIsolatedPreferences(defaultRegion: "US")
     let rateAnalytics = MockAnalyticsLogger()
     RatingPromptStore.cleanDial(userDefaults: ratePrefs.userDefaults).recordCompletedEvent()
