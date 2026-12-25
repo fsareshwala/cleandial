@@ -2805,14 +2805,17 @@ enum ContactMerger {
             didUpgradeToPlus = false
           }
 
-          let existingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+          let existingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
             existing.label ?? ""
           ).isEmpty
-          let candidateLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+          let candidateLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
             entry.label ?? ""
           ).isEmpty
           if existingLabelEmpty && !candidateLabelEmpty {
-            mergedPhones[existingIdx] = existing.settingLabel(entry.label, value: chosenValue)
+            mergedPhones[existingIdx] = existing.settingLabel(
+              sanitizedStoredLabel(entry.label),
+              value: chosenValue
+            )
           } else if chosenValue.stringValue != existingStr {
             mergedPhones[existingIdx] = existing.settingValue(chosenValue)
           }
@@ -2822,7 +2825,13 @@ enum ContactMerger {
           }
         } else {
           let newIndex = mergedPhones.count
-          mergedPhones.append(entry)
+          let cleanedLabel = sanitizedStoredLabel(entry.label)
+          if cleanedLabel != entry.label {
+            mergedPhones.append(entry.settingLabel(cleanedLabel))
+          } else {
+            mergedPhones.append(entry)
+          }
+
           mergedPhoneRecords.append(resolvedRecord)
           if !isSurvivor {
             newlyAddedPhoneIndices.insert(newIndex)
@@ -2861,17 +2870,18 @@ enum ContactMerger {
         let key = trimmed.lowercased()
         if let existingIdx = emailIndexByKey[key] {
           let existing = mergedEmails[existingIdx]
-          if CountryCodeResolver.trimInvisibleAndWhitespace(existing.label ?? "").isEmpty
-            && !CountryCodeResolver.trimInvisibleAndWhitespace(entry.label ?? "").isEmpty
+          if CountryCodeResolver.cleanEmailOrURLString(existing.label ?? "").isEmpty
+            && !CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "").isEmpty
           {
-            mergedEmails[existingIdx] = existing.settingLabel(entry.label)
+            mergedEmails[existingIdx] = existing.settingLabel(sanitizedStoredLabel(entry.label))
           }
         } else {
           let newIdx = mergedEmails.count
           emailIndexByKey[key] = newIdx
+          let cleanedLabel = sanitizedStoredLabel(entry.label)
           let normalizedEntry: CNLabeledValue<NSString>
-          if trimmed != rawEmail {
-            normalizedEntry = entry.settingValue(trimmed as NSString)
+          if cleanedLabel != entry.label || trimmed != rawEmail {
+            normalizedEntry = entry.settingLabel(cleanedLabel, value: trimmed as NSString)
           } else {
             normalizedEntry = entry
           }
@@ -2925,15 +2935,15 @@ enum ContactMerger {
               primary: existingLabeled.value,
               secondary: addr
             )
-            let existingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+            let existingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
               existingLabeled.label ?? ""
             ).isEmpty
-            let incomingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+            let incomingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
               entry.label ?? ""
             ).isEmpty
             if existingLabelEmpty && !incomingLabelEmpty {
               mergedAddresses[matchIdx] = existingLabeled.settingLabel(
-                entry.label,
+                sanitizedStoredLabel(entry.label),
                 value: mergedAddr
               )
             } else if mergedAddr != existingLabeled.value {
@@ -2941,7 +2951,13 @@ enum ContactMerger {
             }
           } else {
             let newIdx = mergedAddresses.count
-            mergedAddresses.append(entry)
+            let cleanedLabel = sanitizedStoredLabel(entry.label)
+            if cleanedLabel != entry.label {
+              mergedAddresses.append(entry.settingLabel(cleanedLabel))
+            } else {
+              mergedAddresses.append(entry)
+            }
+
             if !isSurvivor {
               newlyAddedAddressIndices.insert(newIdx)
               newlyAddedFieldCount += 1
@@ -3075,7 +3091,7 @@ enum ContactMerger {
             nameKey = foldedName
           }
 
-          let labelKey = CountryCodeResolver.trimInvisibleAndWhitespace(entry.label ?? "")
+          let labelKey = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
             .lowercased()
           let key = "\(labelKey)|\(nameKey)"
           if !seenRelations.contains(key) {
@@ -3113,7 +3129,7 @@ enum ContactMerger {
             leapFlag = "std"
           }
 
-          let normalizedLabel = CountryCodeResolver.trimInvisibleAndWhitespace(entry.label ?? "")
+          let normalizedLabel = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
             .lowercased()
           let key =
             "\(normalizedLabel)|\(calID)|\(leapFlag)|\(eraToken)|\(d.year)|\(d.month)|\(d.day)"
@@ -3762,12 +3778,21 @@ enum ContactMerger {
     return parts.joined(separator: ", ")
   }
 
-  private static func localizedLabelString(_ rawLabel: String?) -> String {
+  private static func sanitizedStoredLabel(_ rawLabel: String?) -> String? {
     guard let rawLabel, !rawLabel.isEmpty else {
-      return ""
+      return rawLabel
     }
 
-    return CNLabeledValue<NSString>.localizedString(forLabel: rawLabel)
+    let cleaned = CountryCodeResolver.cleanEmailOrURLString(rawLabel)
+    if cleaned.isEmpty {
+      return nil
+    }
+
+    return cleaned
+  }
+
+  private static func localizedLabelString(_ rawLabel: String?) -> String {
+    return CountryCodeResolver.sanitizedLocalizedLabel(rawLabel)
   }
 
   private static func hasPhotoAvailable(_ contact: CNContact) -> Bool {

@@ -9060,4 +9060,108 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.filteredReadyCountryCodeItems.isEmpty)
     #expect(viewModel.filteredInvalidNumberItems.map(\.contact.name) == ["Soren Lind"])
   }
+
+  @Test
+  func whitespaceAndInvisibleOnlyCustomLabelsCollapseToEmptyDisplayAndPolishCleanly() throws {
+    // 1. Contact.phoneNumberLabel collapses whitespace-only and invisible-format-only custom labels
+    // to "" (suppressing blank Capsule badges across Format Numbers, Country Codes, and Invalid)
+    // while trimming edge whitespace and non-joiner invisible format scalars from custom labels.
+    let labelTestCard = makeTestCNContact(
+      givenName: "Chloe",
+      familyName: "Bennett",
+      phones: [
+        (label: "   ", value: "+14155550181"),
+        (label: "\u{200E}\u{200F}\u{200B}", value: "415-555-0182"),
+        (label: "  \u{200E}Direct\u{200F} Line  ", value: "12345"),
+        (label: CNLabelPhoneNumberiPhone, value: "+1 415-555-0183"),
+      ]
+    )
+    let phoneContacts = makePhoneContacts(from: labelTestCard)
+    #expect(phoneContacts[0].phoneNumberLabel == "")
+    #expect(phoneContacts[1].phoneNumberLabel == "")
+    #expect(phoneContacts[2].phoneNumberLabel == "Direct Line")
+    #expect(phoneContacts[3].phoneNumberLabel == "iPhone")
+
+    // 2. ContactMerger omits blank Merge Editor subtitle labels and empty "()" parentheses on
+    // source summaries, and clears whitespace/invisible-only custom labels on merged entries.
+    let mergeAMutable = CNMutableContact()
+    mergeAMutable.givenName = "Chloe"
+    mergeAMutable.familyName = "Bennett"
+    mergeAMutable.jobTitle = "Principal"
+    mergeAMutable.phoneNumbers = [
+      CNLabeledValue(label: "   ", value: CNPhoneNumber(stringValue: "+1 415-555-0184"))
+    ]
+    mergeAMutable.emailAddresses = [
+      CNLabeledValue(label: "\u{200E}", value: "chloe@example.com" as NSString)
+    ]
+    let mergeAddr = CNMutablePostalAddress()
+    mergeAddr.street = "100 Main St"
+    mergeAddr.city = "San Francisco"
+    mergeAddr.state = "CA"
+    mergeAddr.isoCountryCode = "US"
+    mergeAMutable.postalAddresses = [
+      CNLabeledValue(label: "  \u{200F} ", value: mergeAddr.copy() as! CNPostalAddress)
+    ]
+    let mergeA = mergeAMutable.copy() as! CNContact
+
+    let mergeBMutable = CNMutableContact()
+    mergeBMutable.givenName = "Chloe"
+    mergeBMutable.familyName = "Bennett"
+    mergeBMutable.phoneNumbers = [
+      CNLabeledValue(label: "\u{200E}", value: CNPhoneNumber(stringValue: "(415) 555-0184"))
+    ]
+    let mergeB = mergeBMutable.copy() as! CNContact
+
+    let mergeGroup = try #require(
+      DuplicateDetector.detectGroups(from: [mergeA, mergeB], defaultRegionCode: "US").first
+    )
+    #expect(mergeGroup.mergedPreview.phones.map(\.label) == [""])
+    #expect(mergeGroup.mergedPreview.emails.map(\.label) == [""])
+    #expect(mergeGroup.mergedPreview.addresses.map(\.label) == [""])
+    #expect(
+      mergeGroup.sourceSummaries.map(\.phoneSummaries) == [
+        ["+1 415-555-0184"],
+        ["(415) 555-0184"],
+      ]
+    )
+
+    #expect(mergeGroup.mergeOperation.survivorMutableContact.phoneNumbers[0].label == nil)
+    #expect(mergeGroup.mergeOperation.survivorMutableContact.emailAddresses[0].label == nil)
+    #expect(mergeGroup.mergeOperation.survivorMutableContact.postalAddresses[0].label == nil)
+
+    // 3. CardPolishEngine clears whitespace- or invisible-only custom phone and email labels (and
+    // trims padded custom labels) without flagging clean nil or "" unlabeled entries.
+    let cleanEmptyStringLabelCard = makeTestCNContact(
+      givenName: "Clean",
+      familyName: "Label",
+      phones: [(label: "", value: "+1 415-555-0185")],
+      emails: [(label: "", value: "clean@example.com")]
+    )
+    #expect(
+      CardPolishEngine.detectItems(
+        from: [cleanEmptyStringLabelCard],
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+
+    let blankCustomLabelsCard = makeTestCNContact(
+      givenName: "Chloe",
+      familyName: "Bennett",
+      phones: [
+        (label: "   ", value: "+1 415-555-0186"),
+        (label: "  \u{200E}Personal\u{200F}  ", value: "+1 415-555-0187"),
+      ],
+      emails: [
+        (label: "\u{200E}  ", value: "chloe@example.com"),
+        (label: " \u{200E}Billing\u{200F} ", value: "billing@example.com"),
+      ]
+    )
+    let polished = try #require(
+      CardPolishEngine.detectItems(from: [blankCustomLabelsCard], defaultRegionCode: "US").first
+    )
+    #expect(polished.updatedMutableContact.phoneNumbers[0].label == nil)
+    #expect(polished.updatedMutableContact.phoneNumbers[1].label == "Personal")
+    #expect(polished.updatedMutableContact.emailAddresses[0].label == nil)
+    #expect(polished.updatedMutableContact.emailAddresses[1].label == "Billing")
+  }
 }

@@ -82,7 +82,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 ### 4. Monogram Preview Rows, Bulk Selection, Floating CTA & Same-Card Deduplication on Save
 
 - `.formatNumbers` renders `contactsNeedingFormatting` (`formattedPhoneNumberIfNeeded()`):
-  `ContactAvatarView`, name + label pill, `ViewThatFits` proposed + strikethrough raw number,
+  `ContactAvatarView`, name + sanitized label pill (omitting whitespace- or invisible-only custom
+  labels across all row views and Merge Editor previews/summaries), `ViewThatFits` proposed +
+  strikethrough raw number,
   **default: checked** toggle, or `checkmark.circle.fill` `EmptyStateRowView`
   ("All Numbers Formatted"). `"Format N Numbers"` CTA logs `.formatContacts`, batches per
   `CNContact.identifier` via `ContactStoreService.makeUpdatedContacts(from:)`
@@ -263,12 +265,14 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     whitespace- or internal/edge invisible-bidi-polluted, or `ALL CAPS` emails (preserving
     `U+200C`/`U+200D` joiners while tracking blank email removal
     separately from duplicate collapsing with singular/plural count summaries).
-  - **Phone labels:** Normalizes raw vCard/CardDAV tokens (including non-canonical `"IPHONE"` /
-    `"iphone"`, `"APPLE WATCH"`, and `"OTHER"` / `"other"` → `CNLabel` constants while preserving
-    canonical `CNLabelPhoneNumberiPhone` / `CNLabelPhoneNumberAppleWatch` as rich native labels) and
-    upgrades blank/`other`/`"OTHER"` labels on unambiguous `.mobile` / `.pager` ranges
+  - **Phone & email labels:** Normalizes raw vCard/CardDAV tokens (including non-canonical
+    `"IPHONE"` / `"iphone"`, `"APPLE WATCH"`, and `"OTHER"` / `"other"` → `CNLabel` constants while
+    preserving canonical `CNLabelPhoneNumberiPhone` / `CNLabelPhoneNumberAppleWatch` as rich native
+    labels), upgrades blank/`other`/`"OTHER"` labels on unambiguous `.mobile` / `.pager` ranges
     (including typed `+` parses, or `.fixedLine`/`.tollFree` → `main` on `.organization` cards;
-    never NANP `.fixedLineOrMobile`).
+    never NANP `.fixedLineOrMobile`), and clears whitespace- or invisible-format-only custom
+    phone/email labels (or trims edge whitespace and non-joiner invisible format scalars from custom
+    labels).
   - **Name/org hygiene:** Trims whitespace and strips non-joiner invisible directional/zero-width
     format scalars while preserving internal `U+200C`/`U+200D` joiners (clearing whitespace- or
     invisible-only name/company fields cleanly);

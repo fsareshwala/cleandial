@@ -385,8 +385,10 @@ enum CardPolishEngine {
       )
     }
 
-    // Evaluate high-confidence label upgrades on surviving non-blank phones.
+    // Evaluate high-confidence label upgrades and blank/invisible custom label cleanup on
+    // surviving non-blank phones.
     var labelUpgrades: [(before: String, after: String)] = []
+    var blankPhoneLabelClearedCount = 0
     for idx in keptPhones.indices {
       let entry = keptPhones[idx]
       let info = keptAnalyzed[idx]
@@ -406,7 +408,35 @@ enum CardPolishEngine {
         keptPhones[idx] = entry.settingLabel(upgradedLabel)
         labelUpgrades.append((before: beforeText, after: afterText))
         didChange = true
+      } else if let rawLabel = entry.label, !rawLabel.isEmpty {
+        let cleanedLabel = CountryCodeResolver.cleanEmailOrURLString(rawLabel)
+        if cleanedLabel.isEmpty {
+          keptPhones[idx] = entry.settingLabel(nil)
+          blankPhoneLabelClearedCount += 1
+          didChange = true
+        } else if cleanedLabel != rawLabel {
+          let afterText = displayPhoneLabel(cleanedLabel)
+          keptPhones[idx] = entry.settingLabel(cleanedLabel)
+          labelUpgrades.append((before: rawLabel, after: afterText))
+          didChange = true
+        }
       }
+    }
+
+    if blankPhoneLabelClearedCount > 0 {
+      let blankLabelText = pluralizedCount(
+        blankPhoneLabelClearedCount,
+        singular: "blank label",
+        plural: "blank labels"
+      )
+      changes.append(
+        CardPolishChange(
+          id: "blank-phone-labels",
+          badge: "Remove \(blankLabelText)",
+          beforeSummary: "whitespace",
+          afterSummary: "unlabeled"
+        )
+      )
     }
 
     if let firstUpgrade = labelUpgrades.first {
@@ -523,8 +553,8 @@ enum CardPolishEngine {
   }
 
   private static func chooseRicherPhoneLabel(existing: String?, incoming: String?) -> String? {
-    let cleanExisting = CountryCodeResolver.trimInvisibleAndWhitespace(existing ?? "")
-    let cleanIncoming = CountryCodeResolver.trimInvisibleAndWhitespace(incoming ?? "")
+    let cleanExisting = CountryCodeResolver.cleanEmailOrURLString(existing ?? "")
+    let cleanIncoming = CountryCodeResolver.cleanEmailOrURLString(incoming ?? "")
     if cleanExisting.isEmpty && !cleanIncoming.isEmpty {
       return incoming
     }
@@ -544,11 +574,17 @@ enum CardPolishEngine {
       return incoming
     }
 
+    if cleanExisting.isEmpty && cleanIncoming.isEmpty {
+      if let existing, !existing.isEmpty {
+        return nil
+      }
+    }
+
     return existing
   }
 
   private static func isGenericFallbackPhoneLabel(_ label: String) -> Bool {
-    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(label)
+    let trimmed = CountryCodeResolver.cleanEmailOrURLString(label)
     if trimmed.isEmpty || trimmed == CNLabelOther {
       return true
     }
@@ -559,7 +595,7 @@ enum CardPolishEngine {
   }
 
   private static func isRawSyncPhoneLabel(_ label: String) -> Bool {
-    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(label)
+    let trimmed = CountryCodeResolver.cleanEmailOrURLString(label)
     // Native Apple phone label constants whose runtime values are plain display strings ("iPhone"
     // and "Apple Watch", rather than "_$!<...>!$_") must be recognized as rich canonical labels.
     if trimmed == CNLabelPhoneNumberiPhone || trimmed == CNLabelPhoneNumberAppleWatch {
@@ -598,7 +634,7 @@ enum CardPolishEngine {
     isOrganizationCard: Bool
   ) -> String? {
     let raw = currentRawLabel ?? ""
-    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(raw)
+    let trimmed = CountryCodeResolver.cleanEmailOrURLString(raw)
     if trimmed == CNLabelPhoneNumberiPhone {
       if raw != CNLabelPhoneNumberiPhone {
         return CNLabelPhoneNumberiPhone
@@ -712,11 +748,12 @@ enum CardPolishEngine {
   }
 
   private static func displayPhoneLabel(_ rawLabel: String?) -> String {
-    guard let rawLabel, !CountryCodeResolver.trimInvisibleAndWhitespace(rawLabel).isEmpty else {
+    let sanitized = CountryCodeResolver.sanitizedLocalizedLabel(rawLabel)
+    if sanitized.isEmpty {
       return "unlabeled"
     }
 
-    return CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: rawLabel)
+    return sanitized
   }
 
   // MARK: - Email Deduplication & Hygiene
@@ -772,10 +809,10 @@ enum CardPolishEngine {
           preferredVal = existingVal
         }
 
-        let existingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+        let existingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
           existing.label ?? ""
         ).isEmpty
-        let incomingLabelEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(
+        let incomingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
           entry.label ?? ""
         ).isEmpty
         if existingLabelEmpty && !incomingLabelEmpty {
@@ -793,9 +830,31 @@ enum CardPolishEngine {
       }
     }
 
+    var blankEmailLabelClearedCount = 0
+    var emailLabelUpgrades: [(before: String, after: String)] = []
+    for idx in result.indices {
+      let entry = result[idx]
+      if let rawLabel = entry.label, !rawLabel.isEmpty {
+        let cleanedLabel = CountryCodeResolver.cleanEmailOrURLString(rawLabel)
+        if cleanedLabel.isEmpty {
+          result[idx] = entry.settingLabel(nil)
+          blankEmailLabelClearedCount += 1
+        } else if cleanedLabel != rawLabel {
+          let afterText = CountryCodeResolver.sanitizedLocalizedLabel(cleanedLabel)
+          result[idx] = entry.settingLabel(cleanedLabel)
+          emailLabelUpgrades.append((before: rawLabel, after: afterText))
+        }
+      }
+    }
+
     var changes: [CardPolishChange] = []
     let didChange: Bool
-    if blankRemovedCount > 0 || duplicateCount > 0 || cleanedCaseOrWhitespaceCount > 0 {
+    if blankRemovedCount > 0
+      || duplicateCount > 0
+      || cleanedCaseOrWhitespaceCount > 0
+      || blankEmailLabelClearedCount > 0
+      || !emailLabelUpgrades.isEmpty
+    {
       didChange = true
     } else {
       didChange = false
@@ -840,6 +899,40 @@ enum CardPolishEngine {
           badge: "Clean email format",
           beforeSummary: sampleBefore,
           afterSummary: sampleAfter
+        )
+      )
+    }
+
+    if blankEmailLabelClearedCount > 0 {
+      let blankLabelText = pluralizedCount(
+        blankEmailLabelClearedCount,
+        singular: "blank email label",
+        plural: "blank email labels"
+      )
+      changes.append(
+        CardPolishChange(
+          id: "blank-email-labels",
+          badge: "Remove \(blankLabelText)",
+          beforeSummary: "whitespace",
+          afterSummary: "unlabeled"
+        )
+      )
+    }
+
+    if let firstEmailLabelUpgrade = emailLabelUpgrades.first {
+      let badge: String
+      if emailLabelUpgrades.count == 1 {
+        badge = "Email label → \(firstEmailLabelUpgrade.after)"
+      } else {
+        badge = "Update \(emailLabelUpgrades.count) email labels"
+      }
+
+      changes.append(
+        CardPolishChange(
+          id: "email-labels",
+          badge: badge,
+          beforeSummary: firstEmailLabelUpgrade.before,
+          afterSummary: firstEmailLabelUpgrade.after
         )
       )
     }

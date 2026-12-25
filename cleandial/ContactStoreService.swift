@@ -1562,14 +1562,20 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   private static func preferredPhoneLabel(existing: String?, incoming: String?) -> String? {
-    let existingEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(existing ?? "").isEmpty
-    let incomingEmpty = CountryCodeResolver.trimInvisibleAndWhitespace(incoming ?? "").isEmpty
-    if existingEmpty && !incomingEmpty {
+    let cleanExisting = CountryCodeResolver.cleanEmailOrURLString(existing ?? "")
+    let cleanIncoming = CountryCodeResolver.cleanEmailOrURLString(incoming ?? "")
+    if cleanExisting.isEmpty && !cleanIncoming.isEmpty {
       return incoming
     }
 
-    if existing == CNLabelOther && !incomingEmpty && incoming != CNLabelOther {
+    if cleanExisting == CNLabelOther && !cleanIncoming.isEmpty && cleanIncoming != CNLabelOther {
       return incoming
+    }
+
+    if cleanExisting.isEmpty && cleanIncoming.isEmpty {
+      if let existing, !existing.isEmpty {
+        return nil
+      }
     }
 
     return existing

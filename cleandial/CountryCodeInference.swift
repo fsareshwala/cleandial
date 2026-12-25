@@ -536,6 +536,23 @@ enum CountryCodeResolver {
     return key
   }
 
+  /// Formats an optional `CNLabeledValue.label` for UI display, collapsing `nil`, empty,
+  /// whitespace-only, or invisible-format-only custom labels to `""` and stripping non-joiner
+  /// invisible format scalars and edge whitespace from localized or custom label text.
+  static func sanitizedLocalizedLabel(_ rawLabel: String?) -> String {
+    guard let rawLabel else {
+      return ""
+    }
+
+    let cleanedRaw = cleanEmailOrURLString(rawLabel)
+    guard !cleanedRaw.isEmpty else {
+      return ""
+    }
+
+    let localized = CNLabeledValue<NSString>.localizedString(forLabel: cleanedRaw)
+    return cleanEmailOrURLString(localized)
+  }
+
   static func isNonJoinerInvisibleFormatScalar(_ scalar: UnicodeScalar) -> Bool {
     let value = scalar.value
     if value == 0x200C || value == 0x200D {
@@ -3191,18 +3208,23 @@ enum CountryCodeResolver {
       return .neutral
     }
 
-    if rawLabel == CNLabelPhoneNumberMobile || rawLabel == CNLabelPhoneNumberiPhone {
+    let cleaned = cleanEmailOrURLString(rawLabel)
+    guard !cleaned.isEmpty else {
+      return .neutral
+    }
+
+    if cleaned == CNLabelPhoneNumberMobile || cleaned == CNLabelPhoneNumberiPhone {
       return .mobile
     }
 
-    let lower = rawLabel.lowercased()
+    let lower = cleaned.lowercased()
     if lower.contains("mobile") || lower.contains("cell") || lower.contains("iphone") {
       return .mobile
     }
 
-    if rawLabel == CNLabelHome || rawLabel == CNLabelWork
-      || rawLabel == CNLabelPhoneNumberHomeFax || rawLabel == CNLabelPhoneNumberWorkFax
-      || rawLabel == CNLabelPhoneNumberMain
+    if cleaned == CNLabelHome || cleaned == CNLabelWork
+      || cleaned == CNLabelPhoneNumberHomeFax || cleaned == CNLabelPhoneNumberWorkFax
+      || cleaned == CNLabelPhoneNumberMain
     {
       return .landline
     }

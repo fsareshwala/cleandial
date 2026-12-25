@@ -228,14 +228,27 @@ enum InvalidNumberAnalyzer {
         return nil
       }
 
-      mutable.phoneNumbers[targetIndex] = originalLabeled.settingValue(
-        CNPhoneNumber(stringValue: firstNumber)
+      let splitLabel: String?
+      if let rawLabel = originalLabeled.label, !rawLabel.isEmpty {
+        let cleaned = CountryCodeResolver.cleanEmailOrURLString(rawLabel)
+        if cleaned.isEmpty {
+          splitLabel = nil
+        } else {
+          splitLabel = cleaned
+        }
+      } else {
+        splitLabel = originalLabeled.label
+      }
+
+      mutable.phoneNumbers[targetIndex] = originalLabeled.settingLabel(
+        splitLabel,
+        value: CNPhoneNumber(stringValue: firstNumber)
       )
       if formattedList.count > 1 {
         var insertionOffset = 1
         for extra in formattedList.dropFirst() {
           let extraLabeled = CNLabeledValue(
-            label: originalLabeled.label,
+            label: splitLabel,
             value: CNPhoneNumber(stringValue: extra)
           )
           mutable.phoneNumbers.insert(extraLabeled, at: targetIndex + insertionOffset)
@@ -270,11 +283,15 @@ enum InvalidNumberAnalyzer {
       }
 
       if !alreadyHasEmail {
+        let cleanedOrigLabel = CountryCodeResolver.cleanEmailOrURLString(
+          originalLabeled.label ?? ""
+        )
         let emailLabel: String?
-        if let rawLabel = originalLabeled.label,
-          rawLabel == CNLabelHome || rawLabel == CNLabelWork || rawLabel == CNLabelOther
+        if cleanedOrigLabel == CNLabelHome
+          || cleanedOrigLabel == CNLabelWork
+          || cleanedOrigLabel == CNLabelOther
         {
-          emailLabel = rawLabel
+          emailLabel = cleanedOrigLabel
         } else {
           emailLabel = CNLabelOther
         }

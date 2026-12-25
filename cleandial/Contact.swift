@@ -66,11 +66,7 @@ struct Contact: Identifiable, @unchecked Sendable {
     self.initials = Self.makeInitials(from: resolvedName)
     self.avatarColorIndex = Self.makeAvatarColorIndex(for: resolvedName)
 
-    if let label = devicePhoneNumber.label {
-      self.phoneNumberLabel = CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: label)
-    } else {
-      self.phoneNumberLabel = ""
-    }
+    self.phoneNumberLabel = CountryCodeResolver.sanitizedLocalizedLabel(devicePhoneNumber.label)
 
     let rawPhoneNumber = devicePhoneNumber.value.stringValue
     self.phoneNumber = rawPhoneNumber
