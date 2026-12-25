@@ -866,18 +866,6 @@ struct ContactStoreService: ContactStoreProviding {
     return nil
   }
 
-  private static func contactAlreadyExists(
-    for item: DeletedContactUndoSnapshot,
-    keysToFetch: [any CNKeyDescriptor],
-    in backend: any UndoStoreBackend
-  ) -> Bool {
-    if existingContactIdentifier(for: item, keysToFetch: keysToFetch, in: backend) != nil {
-      return true
-    } else {
-      return false
-    }
-  }
-
   private static func recordRecreatedIdentifier(
     _ newIdentifier: String,
     for item: DeletedContactUndoSnapshot,
@@ -892,6 +880,28 @@ struct ContactStoreService: ContactStoreProviding {
     recreatedIdentifierMap[item.activeContactIdentifier] = newIdentifier
     if firstNewIDBySourceTarget[item.sourceTargetIdentifier] == nil {
       firstNewIDBySourceTarget[item.sourceTargetIdentifier] = newIdentifier
+    }
+  }
+
+  private static func recordAlreadyExistingIdentifier(
+    _ existingIdentifier: String,
+    for item: DeletedContactUndoSnapshot,
+    recreatedIdentifierMap: inout [String: String],
+    firstNewIDBySourceTarget: inout [String: String]
+  ) {
+    guard !existingIdentifier.isEmpty else {
+      return
+    }
+
+    if existingIdentifier != item.activeContactIdentifier {
+      recreatedIdentifierMap[item.activeContactIdentifier] = existingIdentifier
+      if firstNewIDBySourceTarget[item.sourceTargetIdentifier] == nil {
+        firstNewIDBySourceTarget[item.sourceTargetIdentifier] = existingIdentifier
+      }
+    } else if item.sourceTargetIdentifier != item.activeContactIdentifier {
+      if firstNewIDBySourceTarget[item.sourceTargetIdentifier] == nil {
+        firstNewIDBySourceTarget[item.sourceTargetIdentifier] = existingIdentifier
+      }
     }
   }
 
@@ -916,9 +926,12 @@ struct ContactStoreService: ContactStoreProviding {
         completedIdentifiers.insert(existingID)
         completedIdentifiers.insert(item.activeContactIdentifier)
         completedIdentifiers.insert(item.contact.identifier)
-        if existingID != item.activeContactIdentifier {
-          recreatedIdentifierMap[item.activeContactIdentifier] = existingID
-        }
+        recordAlreadyExistingIdentifier(
+          existingID,
+          for: item,
+          recreatedIdentifierMap: &recreatedIdentifierMap,
+          firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+        )
 
         continue
       }
@@ -982,7 +995,9 @@ struct ContactStoreService: ContactStoreProviding {
     for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
     where recreatedIdentifierMap[sourceTargetID] == nil {
       let unifiedID = backend.resolveUnifiedIdentifier(forNewIdentifier: firstNewID)
-      recreatedIdentifierMap[sourceTargetID] = unifiedID
+      if !unifiedID.isEmpty && unifiedID != sourceTargetID {
+        recreatedIdentifierMap[sourceTargetID] = unifiedID
+      }
     }
 
     return SaveOperationResult(
@@ -1065,8 +1080,15 @@ struct ContactStoreService: ContactStoreProviding {
       // the survivor revert so partial state is avoided whenever all target containers accept writes.
       var missingAbsorbed: [DeletedContactUndoSnapshot] = []
       var atomicAdditions: [(mutable: CNMutableContact, containerIdentifier: String?)] = []
+      var preExistingAbsorbed: [(item: DeletedContactUndoSnapshot, existingID: String)] = []
       for item in merge.absorbedSnapshots {
-        if !contactAlreadyExists(for: item, keysToFetch: idOnlyKeys, in: backend) {
+        if let existingID = existingContactIdentifier(
+          for: item,
+          keysToFetch: idOnlyKeys,
+          in: backend
+        ) {
+          preExistingAbsorbed.append((item: item, existingID: existingID))
+        } else {
           let fresh = VCardBackupExporter.makeFreshMutableContact(
             from: item.contact,
             explicitImageData: item.imageData
@@ -1094,6 +1116,15 @@ struct ContactStoreService: ContactStoreProviding {
         )
         var atomicRecreatedMap: [String: String] = [:]
         var firstNewIDBySourceTarget: [String: String] = [:]
+        for existingEntry in preExistingAbsorbed {
+          recordAlreadyExistingIdentifier(
+            existingEntry.existingID,
+            for: existingEntry.item,
+            recreatedIdentifierMap: &atomicRecreatedMap,
+            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+          )
+        }
+
         for (idx, item) in missingAbsorbed.enumerated() where idx < mintedIDs.count {
           let mintedID = mintedIDs[idx]
           recordRecreatedIdentifier(
@@ -1110,9 +1141,12 @@ struct ContactStoreService: ContactStoreProviding {
 
         for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
         where atomicRecreatedMap[sourceTargetID] == nil {
-          atomicRecreatedMap[sourceTargetID] = backend.resolveUnifiedIdentifier(
+          let unifiedID = backend.resolveUnifiedIdentifier(
             forNewIdentifier: firstNewID
           )
+          if !unifiedID.isEmpty && unifiedID != sourceTargetID {
+            atomicRecreatedMap[sourceTargetID] = unifiedID
+          }
         }
 
         for (oldID, newID) in atomicRecreatedMap {

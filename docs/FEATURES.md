@@ -337,12 +337,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   per-constituent `CNMutableContact` copies from one ID-only constituent scan + targeted photo fetch
   into original containers/groups; `.revertDuplicateMerges` attempting atomic per-group revert with
   per-contact container-fallback recreation before reverting survivor fields/photo and stripping
-  newly donated `CNGroup` memberships—immediately remapping recreated `activeContactIdentifier`s and
-  target IDs across retained and queued entries, pruning completed items on partial undo failures so
-  retries never duplicate recreated cards or re-run finished groups, popping already-existing
-  recreated or externally deleted targets so satisfied entries never wedge older LIFO undo items,
-  and scoping pushes to non-empty succeeded IDs), surfaced via top-leading **Undo**, banner, and
-  `UndoHistorySheet` (runs post-dismiss so alerts present cleanly).
+  newly donated `CNGroup` memberships—immediately remapping recreated or already-existing
+  `activeContactIdentifier`s, unified `sourceTargetIdentifier`s, and target IDs across both atomic
+  and fallback paths on retained and queued entries, pruning completed items on partial undo
+  failures so retries never duplicate recreated cards or re-run finished groups, popping
+  already-existing recreated or externally deleted targets so satisfied entries never wedge older
+  LIFO undo items, and scoping pushes to non-empty succeeded IDs), surfaced via top-leading
+  **Undo**, banner, and `UndoHistorySheet` (runs post-dismiss so alerts present cleanly).
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (enabled post-initial load) runs
   `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`) into
   `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`).

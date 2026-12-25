@@ -11176,4 +11176,228 @@ struct CleanupEnhancementsTests {
     directMutatedGroup.customization = staleAllThree
     #expect(directMutatedGroup.synchronizedCustomization().isDefault)
   }
+
+  @MainActor
+  @Test
+  func alreadyExistingContactsRemapTransientAndUnifiedIdentifiersAcrossAtomicMergeRevertAndRecreate()
+    async throws
+  {
+    final class UnifiedAtomicUndoBackend: UndoStoreBackend {
+      var storedContactsByID: [String: CNContact] = [:]
+      var unifiedIDByConstituentID: [String: String] = [:]
+      var atomicRevertCallCount = 0
+      var addedContactCount = 0
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedContactsByID[identifier]
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud", "carddav"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        let newID = "minted-\(UUID().uuidString)"
+        storedContactsByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        addedContactCount += 1
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        storedContactsByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        atomicRevertCallCount += 1
+        var minted: [String] = []
+        for item in additions {
+          let newID = try addContact(
+            item.mutable,
+            toContainerWithIdentifier: item.containerIdentifier
+          )
+          minted.append(newID)
+        }
+
+        try updateContact(survivorMutable)
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        if let mapped = unifiedIDByConstituentID[firstNewID] {
+          return mapped
+        }
+
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let backend = UnifiedAtomicUndoBackend()
+
+    // 1. recreateContacts on a multi-constituent unified snapshot whose constituents already exist
+    // under their original constituent IDs (after activeContactIdentifier & sourceTargetIdentifier
+    // had diverged to transient IDs) populates both constituent and unified sourceTargetIdentifier
+    // remappings without minting duplicate records.
+    let constituentA = makeTestCNContact(
+      givenName: "Hannah",
+      familyName: "Abbott",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0161")]
+    )
+    let constituentB = makeTestCNContact(
+      givenName: "Hannah",
+      familyName: "Abbott",
+      emails: [(label: CNLabelWork, value: "hannah@hogwarts.uk")]
+    )
+    backend.storedContactsByID[constituentA.identifier] = constituentA
+    backend.storedContactsByID[constituentB.identifier] = constituentB
+    backend.unifiedIDByConstituentID[constituentA.identifier] = "live-unified-hannah"
+    backend.unifiedIDByConstituentID[constituentB.identifier] = "live-unified-hannah"
+
+    let unifiedSnapshots = [
+      DeletedContactUndoSnapshot(
+        contact: constituentA,
+        activeContactIdentifier: "transient-const-a",
+        imageData: nil,
+        containerIdentifier: "icloud",
+        groupIdentifiers: [],
+        sourceTargetIdentifier: "transient-unified-hannah"
+      ),
+      DeletedContactUndoSnapshot(
+        contact: constituentB,
+        activeContactIdentifier: "transient-const-b",
+        imageData: nil,
+        containerIdentifier: "carddav",
+        groupIdentifiers: [],
+        sourceTargetIdentifier: "transient-unified-hannah"
+      ),
+    ]
+
+    let recreateResult = ContactStoreService.recreateContacts(unifiedSnapshots, in: backend)
+    #expect(recreateResult.failedCount == 0)
+    #expect(backend.addedContactCount == 0)
+    #expect(
+      recreateResult.recreatedIdentifierMap["transient-const-a"] == constituentA.identifier
+    )
+    #expect(
+      recreateResult.recreatedIdentifierMap["transient-const-b"] == constituentB.identifier
+    )
+    #expect(
+      recreateResult.recreatedIdentifierMap["transient-unified-hannah"] == "live-unified-hannah"
+    )
+
+    // 2. revertMerges atomic branch records recreatedIdentifierMap for already-existing absorbed
+    // snapshots (both single-constituent and multi-constituent unified) and remaps older LIFO
+    // undo entries end-to-end when Undo runs on ContactListViewModel.
+    let survivorOriginal = makeTestCNContact(
+      givenName: "Marcus",
+      familyName: "Flint",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0162")],
+      emails: [(label: CNLabelHome, value: "marcus@home.io")]
+    )
+    let survivorMergedMutable = survivorOriginal.mutableCopy() as! CNMutableContact
+    survivorMergedMutable.emailAddresses.append(
+      CNLabeledValue(label: CNLabelWork, value: "marcus@work.io" as NSString)
+    )
+    let survivorMerged = survivorMergedMutable.copy() as! CNContact
+
+    let absorbedUnformatted = makeTestCNContact(
+      givenName: "Marcus",
+      familyName: "Flint",
+      phones: [(label: CNLabelWork, value: "+14155550163")],
+      emails: [(label: CNLabelWork, value: "marcus@work.io")]
+    )
+    let absorbedFormattedMutable = absorbedUnformatted.mutableCopy() as! CNMutableContact
+    absorbedFormattedMutable.phoneNumbers = [
+      absorbedUnformatted.phoneNumbers[0].settingValue(
+        CNPhoneNumber(stringValue: "+1 415-555-0163")
+      )
+    ]
+    let absorbedFormatted = absorbedFormattedMutable.copy() as! CNContact
+
+    backend.storedContactsByID[survivorOriginal.identifier] = survivorMerged
+    backend.storedContactsByID[absorbedUnformatted.identifier] = absorbedFormatted
+    backend.storedContactsByID["live-unified-hannah"] = constituentA
+
+    let mergeSnapshot = MergeGroupUndoSnapshot(
+      originalSurvivor: survivorOriginal,
+      survivorTargetIdentifier: survivorOriginal.identifier,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedFormatted,
+          activeContactIdentifier: "transient-absorbed-single",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: [],
+          sourceTargetIdentifier: "transient-absorbed-single"
+        ),
+        DeletedContactUndoSnapshot(
+          contact: constituentA,
+          activeContactIdentifier: "transient-const-a",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: [],
+          sourceTargetIdentifier: "transient-unified-hannah"
+        ),
+      ]
+    )
+
+    let atomicMergeResult = ContactStoreService.revertMerges([mergeSnapshot], in: backend)
+    #expect(atomicMergeResult.succeededCount == 1)
+    #expect(atomicMergeResult.failedCount == 0)
+    #expect(backend.atomicRevertCallCount == 1)
+    #expect(backend.addedContactCount == 0)
+    #expect(
+      atomicMergeResult.recreatedIdentifierMap["transient-absorbed-single"]
+        == absorbedUnformatted.identifier
+    )
+    #expect(
+      atomicMergeResult.recreatedIdentifierMap["transient-const-a"] == constituentA.identifier
+    )
+    #expect(
+      atomicMergeResult.recreatedIdentifierMap["transient-unified-hannah"] == "live-unified-hannah"
+    )
+
+    // Verify end-to-end LIFO queue remapping through ContactUndoOperation.remappingIdentifiers:
+    let olderFormatOp = ContactUndoOperation.restoreModifiedContacts([
+      ModifiedContactUndoSnapshot(
+        snapshot: absorbedUnformatted,
+        targetIdentifier: "transient-absorbed-single"
+      ),
+      ModifiedContactUndoSnapshot(
+        snapshot: constituentA,
+        targetIdentifier: "transient-unified-hannah"
+      ),
+    ])
+    let remappedOlderOp = olderFormatOp.remappingIdentifiers(
+      atomicMergeResult.recreatedIdentifierMap
+    )
+    let olderRestoreResult = ContactStoreService.executeUndoOperation(remappedOlderOp, in: backend)
+    #expect(olderRestoreResult.succeededCount == 2)
+    #expect(olderRestoreResult.failedCount == 0)
+    #expect(
+      backend.storedContactsByID[absorbedUnformatted.identifier]?.phoneNumbers.first?.value
+        .stringValue == "+14155550163"
+    )
+  }
 }
