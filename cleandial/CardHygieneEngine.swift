@@ -518,6 +518,7 @@ enum CardPolishEngine {
       } else {
         effectiveParsed = parsed
       }
+
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
       let intl = phoneNumberUtility.format(parsed, toType: .international)
       let ext = parsed.numberExtension ?? explicitExt
