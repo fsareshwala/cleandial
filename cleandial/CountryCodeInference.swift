@@ -1611,6 +1611,7 @@ enum CountryCodeResolver {
       digitCount: rawDigits.count,
       hasLeadingZero: rawDigits.hasPrefix("0"),
       defaultRegionCode: normalizedDefault,
+      rawPhoneInput: parseReadyInput,
       phoneNumberUtility: phoneNumberUtility
     )
     let foreignHints = Set(contactHints.map { $0.uppercased() }).subtracting([normalizedDefault])
@@ -1639,6 +1640,7 @@ enum CountryCodeResolver {
       digitCount: rawDigits.count,
       hasLeadingZero: rawDigits.hasPrefix("0"),
       defaultRegionCode: normalizedDefault,
+      rawPhoneInput: parseReadyInput,
       contactHints: contactHints,
       matchingCandidateRegions: matchingRegionSet,
       phoneNumberUtility: phoneNumberUtility
@@ -3292,10 +3294,77 @@ enum CountryCodeResolver {
     )
   }
 
+  /// Returns `true` when `rawPhoneInput` parses directly in `regionCode` (`ignoreType: false`) as a
+  /// complete, unfabricated, internationally formattable national number belonging to `regionCode`
+  /// itself (without stripping an international exit prefix or embedded calling code, and without
+  /// fabricating missing area-code digits via `nationalPrefixTransformRule`).
+  static func isDirectValidNationalNumberInTerritory(
+    _ rawPhoneInput: String,
+    regionCode: String,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> Bool {
+    let sanitized = sanitizeRawPhoneString(rawPhoneInput)
+    if sanitized.isEmpty
+      || hasExplicitPlusPrefix(sanitized)
+      || hasUnsupportedPhoneCharacters(in: sanitized)
+    {
+      return false
+    }
+
+    let upperRegion = CountryCatalog.normalizedDefaultRegionCode(from: regionCode)
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    let expectedExtension = split.extensionDigits ?? ""
+    let parseInput: String
+    if expectedExtension.isEmpty {
+      parseInput = split.body
+    } else {
+      parseInput = "\(split.body) ext. \(expectedExtension)"
+    }
+
+    let rawBodyDigits = extractASCIIPhoneDigits(from: split.body)
+    guard
+      !rawBodyDigits.isEmpty,
+      let parsed = try? phoneNumberUtility.parse(
+        parseInput,
+        withRegion: upperRegion,
+        ignoreType: false
+      )
+    else {
+      return false
+    }
+
+    if (parsed.numberExtension ?? "") != expectedExtension {
+      return false
+    }
+
+    guard
+      numberBelongsToTerritory(
+        parsed,
+        regionCode: upperRegion,
+        phoneNumberUtility: phoneNumberUtility
+      ),
+      let subscriberDigits = resolvePostTrunkSubscriberDigits(
+        from: rawBodyDigits,
+        for: parsed,
+        targetRegions: [upperRegion],
+        phoneNumberUtility: phoneNumberUtility
+      )
+    else {
+      return false
+    }
+
+    return isInternationallyFormattable(
+      parsed,
+      rawSubscriberDigits: subscriberDigits,
+      phoneNumberUtility: phoneNumberUtility
+    )
+  }
+
   static func isLocalOnlyLengthMissingAreaCode(
     digitCount: Int,
     hasLeadingZero: Bool,
     defaultRegionCode: String,
+    rawPhoneInput: String? = nil,
     contactHints: Set<String> = [],
     matchingCandidateRegions: Set<String>? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
@@ -3318,6 +3387,21 @@ enum CountryCodeResolver {
 
     guard localLengths.contains(digitCount) && !nationalLengths.contains(digitCount) else {
       return false
+    }
+
+    if let rawPhoneInput {
+      if isDirectValidNationalNumberInTerritory(
+        rawPhoneInput,
+        regionCode: normalizedDefault,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        return false
+      }
+    } else if let matchingCandidateRegions {
+      let upperMatching = Set(matchingCandidateRegions.map { $0.uppercased() })
+      if upperMatching.contains(normalizedDefault) {
+        return false
+      }
     }
 
     let foreignHints = Set(contactHints.map { $0.uppercased() }).subtracting([normalizedDefault])

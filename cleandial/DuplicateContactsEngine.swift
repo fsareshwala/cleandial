@@ -716,6 +716,7 @@ enum DuplicateDetector {
         digitCount: rawBodyDigits.count,
         hasLeadingZero: rawBodyDigits.hasPrefix("0"),
         defaultRegionCode: safeRegion,
+        rawPhoneInput: sanitized,
         contactHints: contactHints,
         matchingCandidateRegions: matchingRegions,
         phoneNumberUtility: phoneNumberUtility

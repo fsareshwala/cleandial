@@ -11546,4 +11546,318 @@ struct CleanupEnhancementsTests {
       }.count == 1
     )
   }
+
+  @Test
+  func validFullNationalNonFixedLineNumbersAtLocalOnlyLengthResolveInDefaultCountryAcrossEngines()
+    throws
+  {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    let nationalCases: [(region: String, raw: String, expectedE164: String)] = [
+      ("BR", "4004-1234", "+5540041234"),
+      ("BR", "3003-1234", "+5530031234"),
+      ("AE", "800 4969", "+9718004969"),
+      ("IN", "1800 1234", "+9118001234"),
+      ("AU", "1345 0123", "+6113450123"),
+      ("AU", "163 12345", "+6116312345"),
+      ("IL", "1255-123", "+9721255123"),
+      ("UY", "405 1234", "+5984051234"),
+      ("UY", "800 1234", "+5988001234"),
+      ("CA", "310-1234", "+13101234"),
+      ("PK", "800 12345", "+9280012345"),
+      ("GB", "800 1111", "+448001111"),
+      ("AL", "800 1234", "+3558001234"),
+      ("BY", "800 1234", "+3758001234"),
+      ("HR", "800 1234", "+3858001234"),
+      ("NZ", "83 01234", "+648301234"),
+      ("PY", "301 234", "+595301234"),
+      ("RS", "800 123", "+381800123"),
+      ("SI", "80 12345", "+3868012345"),
+      ("IR", "96308", "+9896308"),
+    ]
+
+    for entry in nationalCases {
+      let digits = CountryCodeResolver.extractASCIIPhoneDigits(from: entry.raw)
+      #expect(
+        !CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+          digitCount: digits.count,
+          hasLeadingZero: digits.hasPrefix("0"),
+          defaultRegionCode: entry.region,
+          rawPhoneInput: entry.raw,
+          phoneNumberUtility: utility
+        )
+      )
+
+      let card = makeTestCNContact(
+        givenName: "Service",
+        familyName: "Desk",
+        phones: [(label: CNLabelWork, value: entry.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: entry.region,
+        phoneNumberUtility: utility
+      )
+      let defaultOnlyResolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: entry.region,
+          pinnedRegionCodes: [],
+          profile: .empty,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(defaultOnlyResolution.selectedCandidate.regionCode == entry.region)
+      #expect(defaultOnlyResolution.selectedCandidate.e164 == entry.expectedE164)
+      #expect(defaultOnlyResolution.confidence == .high)
+
+      let multiPoolResolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: entry.region,
+          pinnedRegionCodes: ["DE", "SG"],
+          profile: .empty,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(
+        multiPoolResolution.candidates.contains { candidate in
+          return candidate.regionCode == entry.region && candidate.e164 == entry.expectedE164
+        }
+      )
+      if multiPoolResolution.selectedCandidate.regionCode != entry.region {
+        #expect(multiPoolResolution.confidence == .needsReview)
+      }
+    }
+
+    // Foreign hints on a card with a valid full-national number in defaultRegionCode must NEVER
+    // strip defaultRegionCode from poolCandidates or hand a foreign country an uncontested .high win.
+    let caWithGermanEmail = makeTestCNContact(
+      givenName: "Bell",
+      familyName: "Support",
+      phones: [(label: CNLabelWork, value: "310-1234")],
+      emails: [(label: CNLabelWork, value: "desk@partner.de")]
+    )
+    let caContact = Contact(
+      deviceContact: caWithGermanEmail,
+      devicePhoneNumber: caWithGermanEmail.phoneNumbers[0],
+      defaultRegionCode: "CA",
+      phoneNumberUtility: utility
+    )
+    let caVsDeResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: caContact,
+        defaultRegionCode: "CA",
+        pinnedRegionCodes: ["DE"],
+        profile: .empty,
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(
+      caVsDeResolution.candidates.contains { candidate in
+        return candidate.regionCode == "CA" && candidate.e164 == "+13101234"
+      }
+    )
+    if caVsDeResolution.selectedCandidate.regionCode == "DE" {
+      #expect(caVsDeResolution.confidence == .needsReview)
+    }
+
+    let pkWithSingaporeEmail = makeTestCNContact(
+      givenName: "Helpline",
+      familyName: "PK",
+      phones: [(label: CNLabelWork, value: "800 12345")],
+      emails: [(label: CNLabelWork, value: "help@office.sg")]
+    )
+    let pkContact = Contact(
+      deviceContact: pkWithSingaporeEmail,
+      devicePhoneNumber: pkWithSingaporeEmail.phoneNumbers[0],
+      defaultRegionCode: "PK",
+      phoneNumberUtility: utility
+    )
+    let pkVsSgResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: pkContact,
+        defaultRegionCode: "PK",
+        pinnedRegionCodes: ["SG"],
+        profile: .empty,
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(
+      pkVsSgResolution.candidates.contains { candidate in
+        return candidate.regionCode == "PK" && candidate.e164 == "+9280012345"
+      }
+    )
+    if pkVsSgResolution.selectedCandidate.regionCode == "SG" {
+      #expect(pkVsSgResolution.confidence == .needsReview)
+    }
+
+    // Genuine area-code-less local landlines (including US "310-1234" where 310xxxx is CA-only,
+    // AU ungrouped Canberra "61163123" embedded-CC collision, and area-code-fabricating BM/CC)
+    // still trigger the missing-area-code safeguard.
+    let localOnlyCases: [(region: String, raw: String)] = [
+      ("US", "522-8243"),
+      ("US", "310-1234"),
+      ("CA", "522-8243"),
+      ("AU", "9123 4567"),
+      ("AU", "61163123"),
+      ("BR", "3234-5678"),
+      ("BM", "295-1234"),
+      ("CC", "9162 1234"),
+    ]
+    for localCase in localOnlyCases {
+      let digits = CountryCodeResolver.extractASCIIPhoneDigits(from: localCase.raw)
+      #expect(
+        CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+          digitCount: digits.count,
+          hasLeadingZero: digits.hasPrefix("0"),
+          defaultRegionCode: localCase.region,
+          rawPhoneInput: localCase.raw,
+          phoneNumberUtility: utility
+        )
+      )
+    }
+
+    // Downstream consistency: InvalidNumberAnalyzer (label strip, multi-number split, vanity).
+    let aeAnnotated = makeTestCNContact(
+      givenName: "Customer",
+      familyName: "Care",
+      phones: [(label: CNLabelWork, value: "Tel: 800 4969")]
+    )
+    let aeAnnotatedContact = Contact(
+      deviceContact: aeAnnotated,
+      devicePhoneNumber: aeAnnotated.phoneNumbers[0],
+      defaultRegionCode: "AE",
+      phoneNumberUtility: utility
+    )
+    let aeRepair = InvalidNumberAnalyzer.analyzeSingle(
+      contact: aeAnnotatedContact,
+      defaultRegionCode: "AE",
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      phoneNumberUtility: utility
+    )
+    #expect(aeRepair.repairAction == .stripLabelAnnotation(formatted: "+971 800 4969"))
+
+    let brMulti = makeTestCNContact(
+      givenName: "Banco",
+      familyName: "Central",
+      phones: [(label: CNLabelWork, value: "4004-1234 / 3003-1234")]
+    )
+    let brMultiContact = Contact(
+      deviceContact: brMulti,
+      devicePhoneNumber: brMulti.phoneNumbers[0],
+      defaultRegionCode: "BR",
+      phoneNumberUtility: utility
+    )
+    let brSplitRepair = InvalidNumberAnalyzer.analyzeSingle(
+      contact: brMultiContact,
+      defaultRegionCode: "BR",
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      phoneNumberUtility: utility
+    )
+    #expect(
+      brSplitRepair.repairAction == .splitNumbers(["+55 4004-1234", "+55 3003-1234"])
+    )
+
+    let caVanity = makeTestCNContact(
+      givenName: "Bell",
+      familyName: "Canada",
+      phones: [(label: CNLabelWork, value: "310-BELL")]
+    )
+    let caVanityContact = Contact(
+      deviceContact: caVanity,
+      devicePhoneNumber: caVanity.phoneNumbers[0],
+      defaultRegionCode: "CA",
+      phoneNumberUtility: utility
+    )
+    let caVanityRepair = InvalidNumberAnalyzer.analyzeSingle(
+      contact: caVanityContact,
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      phoneNumberUtility: utility
+    )
+    #expect(caVanityRepair.repairAction == .convertVanity(formatted: "+1 310-2355"))
+
+    // Downstream consistency: CardPolishEngine collapses same-card E.164 duplicates and upgrades
+    // organization toll-free labels to Main.
+    let brDupPhoneCard = makeTestCNContact(
+      givenName: "Atendimento",
+      familyName: "Itau",
+      phones: [
+        (label: CNLabelOther, value: "4004-1234"),
+        (label: CNLabelWork, value: "+55 4004-1234"),
+      ]
+    )
+    let brPolish = try #require(
+      CardPolishEngine.detectItems(
+        from: [brDupPhoneCard],
+        defaultRegionCode: "BR",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(brPolish.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(brPolish.updatedMutableContact.phoneNumbers[0].value.stringValue == "+55 4004-1234")
+
+    let aeOrgMutable = CNMutableContact()
+    aeOrgMutable.contactType = .organization
+    aeOrgMutable.organizationName = "Dubai Water"
+    aeOrgMutable.phoneNumbers = [
+      CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: "800 4969"))
+    ]
+    let aeOrgCard = aeOrgMutable.copy() as! CNContact
+    let aeOrgPolish = try #require(
+      CardPolishEngine.detectItems(
+        from: [aeOrgCard],
+        defaultRegionCode: "AE",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(aeOrgPolish.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberMain)
+
+    let auPagerCard = makeTestCNContact(
+      givenName: "Hospital",
+      familyName: "OnCall",
+      phones: [(label: CNLabelOther, value: "163 12345")]
+    )
+    let auPagerPolish = try #require(
+      CardPolishEngine.detectItems(
+        from: [auPagerCard],
+        defaultRegionCode: "AU",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(auPagerPolish.updatedMutableContact.phoneNumbers[0].label == CNLabelPhoneNumberPager)
+
+    // Downstream consistency: DuplicateDetector matches bare national service numbers against +CC.
+    let caDupA = makeTestCNContact(
+      givenName: "Bell",
+      familyName: "Mobility",
+      phones: [(label: CNLabelWork, value: "310-1234")]
+    )
+    let caDupB = makeTestCNContact(
+      givenName: "Bell",
+      familyName: "Mobility",
+      phones: [(label: CNLabelWork, value: "+1 310-1234")]
+    )
+    let caGroups = DuplicateDetector.detectGroups(
+      from: [caDupA, caDupB],
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: ["DE"],
+      countryProfile: .empty,
+      phoneNumberUtility: utility
+    )
+    let caMergedGroup = try #require(caGroups.first)
+    #expect(caMergedGroup.confidence == .high)
+    #expect(caMergedGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
+  }
 }

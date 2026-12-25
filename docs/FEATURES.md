@@ -192,9 +192,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   and embedded calling codes (including embedded `CC + trunkPrefix + national` forms across
   metadata-backed `"0"`, `"1"`, `"06"`, `"8"`, `"80"`, and carrier trunk prefixes, rejecting
   mid-group area-code splits across post-IDD and embedded-CC digit groups and area-code-less local
-  numbers—keeping `isLocalOnlyLengthMissingAreaCode` active across same-country or non-matching
-  card hints while honoring valid foreign card-hinted candidates without letting unhinted third
-  countries piggyback at `.high` confidence), enforces territory ownership,
+  numbers—exempting inputs that strictly validate as complete, unfabricated, internationally
+  formattable national numbers in `defaultRegionCode` itself such as nationwide `tollFree`,
+  `sharedCost`, `uan`, or `pager` ranges sharing the `.fixedLine` `localOnly` length, while keeping
+  `isLocalOnlyLengthMissingAreaCode` active on genuine area-code-less local landlines across
+  same-country or non-matching card hints and honoring valid foreign card-hinted candidates without
+  letting unhinted third countries piggyback at `.high` confidence), enforces territory ownership,
   deduplicates by E.164, and scores sibling `+CC` phones, postal addresses, Unicode scripts
   (phonetic Furigana/Kana, `JP` in Han hints), non-generic email ccTLDs (strips non-joiner
   invisible format scalars, `.uk` → `GB`, displaying the matched `.uk` TLD in reason tags),
