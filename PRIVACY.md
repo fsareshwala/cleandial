@@ -38,8 +38,8 @@ configure on your device, such as iCloud, Google, Exchange, or CardDAV). In loca
 (`UserDefaults`), Clean Dial stores only your selected default and pinned 2-letter ISO country codes,
 64-character one-way SHA-256 digests of dismissed cleanup suggestions (computed from the cleanup
 category, local item identifier, and suggestion state signature so raw names, phone numbers, and
-emails are never written to preferences), and boolean flags tracking whether the in-app rating
-banner is eligible or dismissed. User-initiated vCard (`.vcf`) backups (containing
+emails are never written to preferences), and non-identifying completed-cleanup count and dismissal
+state for the in-app rating banner. User-initiated vCard (`.vcf`) backups (containing
 accessible contact fields and compact thumbnail photos, excluding contact notes) are generated
 locally in memory only when you explicitly export them and are saved solely to the destination you
 select in the iOS export sheet, after which the exported file is governed by the storage location or

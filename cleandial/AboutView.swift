@@ -1,3 +1,4 @@
+import AppRating
 import OtherApps
 import SwiftUI
 
@@ -92,12 +93,12 @@ struct AboutView: View {
 
       if let writeReviewURL = AppLinks.appStoreWriteReview {
         Button {
-          RatingPromptPreferences().markBannerDismissed()
+          RatingPromptStore.cleanDial().markDismissed()
           FirebaseAnalyticsLogger.shared.log(.tapRateApp(source: "about"))
           openURL(writeReviewURL)
         } label: {
           AboutActionLabel(
-            title: "Rate Clean Dial",
+            title: "Rate App",
             systemImage: "star"
           )
         }

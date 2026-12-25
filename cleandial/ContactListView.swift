@@ -1,3 +1,4 @@
+import AppRating
 import Contacts
 import SwiftUI
 import UniformTypeIdentifiers
@@ -397,6 +398,9 @@ struct ContactListView: View {
 
         if viewModel.shouldShowRatingBanner, let writeReviewURL = AppLinks.appStoreWriteReview {
           RatingPromptCardView(
+            title: "Contacts looking clean!",
+            message:
+              "If Clean Dial saved you time, a quick App Store rating helps others discover it.",
             onRate: {
               withAnimation(.snappy(duration: 0.22)) {
                 viewModel.recordRatingBannerRateTap()

@@ -1,3 +1,4 @@
+import AppRating
 import Contacts
 import Foundation
 import Observation
@@ -123,7 +124,7 @@ final class ContactListViewModel {
   private let analytics: any AnalyticsLogging
   private let preferences: CountryCodePreferences
   private let ignoredStore: IgnoredSuggestionsStore
-  private let ratingPreferences: RatingPromptPreferences
+  private let ratingPromptStore: RatingPromptStore
   private var ignoredDigests: Set<String>
   private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:]
   private var streamedTotalPhoneCount = 0
@@ -176,7 +177,7 @@ final class ContactListViewModel {
     analytics: any AnalyticsLogging = FirebaseAnalyticsLogger.shared,
     preferences: CountryCodePreferences = CountryCodePreferences(),
     ignoredStore: IgnoredSuggestionsStore = IgnoredSuggestionsStore(),
-    ratingPreferences: RatingPromptPreferences? = nil,
+    ratingPromptStore: RatingPromptStore? = nil,
     batchSize: Int = 50,
     loadOnInit: Bool = false
   ) {
@@ -184,11 +185,11 @@ final class ContactListViewModel {
     self.analytics = analytics
     self.preferences = preferences
     self.ignoredStore = ignoredStore
-    let resolvedRatingPreferences =
-      ratingPreferences ?? RatingPromptPreferences(userDefaults: preferences.userDefaults)
-    self.ratingPreferences = resolvedRatingPreferences
-    self.hasCompletedCleanupForRating = resolvedRatingPreferences.hasCompletedCleanup()
-    self.isRatingBannerDismissed = resolvedRatingPreferences.isBannerDismissed()
+    let resolvedRatingStore =
+      ratingPromptStore ?? RatingPromptStore.cleanDial(userDefaults: preferences.userDefaults)
+    self.ratingPromptStore = resolvedRatingStore
+    self.hasCompletedCleanupForRating = resolvedRatingStore.hasReachedMinimumEvents
+    self.isRatingBannerDismissed = resolvedRatingStore.isDismissed
     self.ignoredDigests = ignoredStore.loadDigests()
     self.batchSize = batchSize
     let loadedDefault = preferences.loadDefaultRegionCode()
@@ -233,37 +234,39 @@ final class ContactListViewModel {
     }
 
     let health = addressBookHealth
-    guard health.totalContacts > 0 || health.totalContactCards > 0 else {
-      return false
-    }
+    return ratingPromptStore.isEligible {
+      guard health.totalContacts > 0 || health.totalContactCards > 0 else {
+        return false
+      }
 
-    if health.percentage >= RatingPromptPreferences.minimumHealthPercentage {
-      return true
-    } else {
-      return false
+      if health.percentage >= RatingPromptStore.cleanDialMinimumHealthPercentage {
+        return true
+      } else {
+        return false
+      }
     }
   }
 
   func recordRatingBannerRateTap() {
-    isRatingBannerDismissed = true
-    ratingPreferences.markBannerDismissed()
+    ratingPromptStore.markDismissed()
+    isRatingBannerDismissed = ratingPromptStore.isDismissed
     analytics.log(.tapRateApp(source: "banner"))
   }
 
   func dismissRatingBanner() {
-    isRatingBannerDismissed = true
-    ratingPreferences.markBannerDismissed()
+    ratingPromptStore.markDismissed()
+    isRatingBannerDismissed = ratingPromptStore.isDismissed
     analytics.log(.dismissRatingBanner)
   }
 
   func refreshRatingBannerState() {
-    hasCompletedCleanupForRating = ratingPreferences.hasCompletedCleanup()
-    isRatingBannerDismissed = ratingPreferences.isBannerDismissed()
+    hasCompletedCleanupForRating = ratingPromptStore.hasReachedMinimumEvents
+    isRatingBannerDismissed = ratingPromptStore.isDismissed
   }
 
   private func markCleanupCompletedForRating() {
-    hasCompletedCleanupForRating = true
-    ratingPreferences.markCleanupCompleted()
+    ratingPromptStore.recordCompletedEvent()
+    hasCompletedCleanupForRating = ratingPromptStore.hasReachedMinimumEvents
   }
 
   var totalStoredIgnoredCount: Int {

@@ -27,7 +27,7 @@
       "kind": "remote",
       "repository": "https://github.com/fsareshwala/ios-shared.git",
       "version": {
-        "up-to-next-major-version": "1.0.0",
+        "up-to-next-major-version": "1.2.0",
       },
     },
   ],
@@ -107,6 +107,10 @@
         }, {
           "package": "firebase-ios-sdk",
           "product-name": "FirebaseCrashlytics",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "ios-shared",
+          "product-name": "AppRating",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "ios-shared",

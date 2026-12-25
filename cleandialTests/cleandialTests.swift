@@ -1,3 +1,4 @@
+import AppRating
 import Contacts
 import FirebaseAnalytics
 import Foundation
@@ -1473,10 +1474,10 @@ struct ContactListViewModelTests {
     #expect(reloadedVM.isRatingBannerDismissed)
     #expect(!reloadedVM.shouldShowRatingBanner)
 
-    // 6. Tapping Rate on the banner (or Rate Clean Dial in About) also logs and dismisses permanently.
+    // 6. Tapping Rate on the banner (or Rate App in About) also logs and dismisses permanently.
     let ratePrefs = makeIsolatedPreferences(defaultRegion: "US")
     let rateAnalytics = MockAnalyticsLogger()
-    RatingPromptPreferences(userDefaults: ratePrefs.userDefaults).markCleanupCompleted()
+    RatingPromptStore.cleanDial(userDefaults: ratePrefs.userDefaults).recordCompletedEvent()
     let rateVM = ContactListViewModel(
       contactStore: store,
       analytics: rateAnalytics,
@@ -1491,8 +1492,8 @@ struct ContactListViewModelTests {
     #expect(rateAnalytics.loggedEvents.contains(.tapRateApp(source: "banner")))
 
     let aboutPrefs = makeIsolatedPreferences(defaultRegion: "US")
-    let aboutRatingPrefs = RatingPromptPreferences(userDefaults: aboutPrefs.userDefaults)
-    aboutRatingPrefs.markCleanupCompleted()
+    let aboutRatingStore = RatingPromptStore.cleanDial(userDefaults: aboutPrefs.userDefaults)
+    aboutRatingStore.recordCompletedEvent()
     let aboutVM = ContactListViewModel(
       contactStore: store,
       analytics: MockAnalyticsLogger(),
@@ -1502,9 +1503,34 @@ struct ContactListViewModelTests {
     await aboutVM.getContacts()
     #expect(aboutVM.shouldShowRatingBanner)
 
-    aboutRatingPrefs.markBannerDismissed()
+    aboutRatingStore.markDismissed()
     aboutVM.refreshRatingBannerState()
     #expect(!aboutVM.shouldShowRatingBanner)
+
+    // 7. Existing users' legacy boolean UserDefaults keys remain honored without re-prompting.
+    let legacyPrefs = makeIsolatedPreferences(defaultRegion: "US")
+    legacyPrefs.userDefaults.set(true, forKey: "cleandial.rating.hasCompletedCleanup")
+    legacyPrefs.userDefaults.set(false, forKey: "cleandial.rating.hasDismissedBanner")
+    let legacyEligibleVM = ContactListViewModel(
+      contactStore: store,
+      analytics: MockAnalyticsLogger(),
+      preferences: legacyPrefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: legacyPrefs.userDefaults)
+    )
+    await legacyEligibleVM.getContacts()
+    #expect(legacyEligibleVM.hasCompletedCleanupForRating)
+    #expect(legacyEligibleVM.shouldShowRatingBanner)
+
+    legacyPrefs.userDefaults.set(true, forKey: "cleandial.rating.hasDismissedBanner")
+    let legacyDismissedVM = ContactListViewModel(
+      contactStore: store,
+      analytics: MockAnalyticsLogger(),
+      preferences: legacyPrefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: legacyPrefs.userDefaults)
+    )
+    await legacyDismissedVM.getContacts()
+    #expect(legacyDismissedVM.isRatingBannerDismissed)
+    #expect(!legacyDismissedVM.shouldShowRatingBanner)
   }
 }
 
@@ -1601,13 +1627,15 @@ struct SupportingTypesTests {
       AppLinks.githubIssues?.absoluteString
         == "https://github.com/fsareshwala/cleandial/issues"
     )
+    #expect(AppLinks.appStore == DeveloperAppInfo.cleanDial.appStoreURL)
     #expect(
       AppLinks.appStore?.absoluteString
         == "https://apps.apple.com/us/app/clean-dial/id6745625133"
     )
+    #expect(AppLinks.appStoreWriteReview == DeveloperAppInfo.cleanDial.writeReviewURL)
     #expect(
       AppLinks.appStoreWriteReview?.absoluteString
-        == "https://apps.apple.com/app/id6745625133?action=write-review"
+        == "https://apps.apple.com/us/app/clean-dial/id6745625133?action=write-review"
     )
     #expect(URL(string: AppLinks.googlePrivacyPolicyURLString) != nil)
     #expect(URL(string: AppLinks.firebasePrivacyURLString) != nil)
