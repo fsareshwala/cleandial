@@ -11400,4 +11400,150 @@ struct CleanupEnhancementsTests {
         .stringValue == "+14155550163"
     )
   }
+
+  @MainActor
+  @Test
+  func allSixIgnoreActionsAreStrictlyIdempotentWithoutDuplicateIgnoredItemsOrAnalytics()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let formatCard = makeTestCNContact(
+      givenName: "Format",
+      familyName: "Target",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550170")]
+    )
+    let countryCard = makeTestCNContact(
+      givenName: "Country",
+      familyName: "Target",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "415-555-0171")]
+    )
+    let dupCardA = makeTestCNContact(
+      givenName: "Duplicate",
+      familyName: "Pair",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0172")]
+    )
+    let dupCardB = makeTestCNContact(
+      givenName: "Duplicate",
+      familyName: "Pair",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0172")]
+    )
+    let invalidShortCodeCard = makeTestCNContact(
+      givenName: "Carrier",
+      familyName: "ShortCode",
+      phones: [(label: CNLabelOther, value: "611")]
+    )
+    let invalidBrokenCard = makeTestCNContact(
+      givenName: "Broken",
+      familyName: "Phone",
+      phones: [(label: CNLabelOther, value: "12")]
+    )
+    let polishCard = makeTestCNContact(
+      givenName: "ALLCAPS",
+      familyName: "NAME",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0173")]
+    )
+    let ghostCard = makeTestCNContact()
+
+    store.allRecords =
+      makePhoneContacts(from: formatCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: countryCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dupCardA).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dupCardB).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: invalidShortCodeCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: invalidBrokenCard).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: polishCard).map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(ghostCard)]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let formatItem = try #require(viewModel.contactsNeedingFormatting.first)
+    let countryItem = try #require(viewModel.countryCodeItems.first)
+    let dupGroup = try #require(viewModel.duplicateGroups.first)
+    let shortCodeInvalid = try #require(
+      viewModel.invalidNumberItems.first { item in
+        return item.repairAction == .keepShortCode
+      }
+    )
+    let plainInvalid = try #require(
+      viewModel.invalidNumberItems.first { item in
+        return item.repairAction == nil
+      }
+    )
+    let polishItem = try #require(viewModel.cardPolishItems.first)
+    let incompleteItem = try #require(viewModel.incompleteCardItems.first)
+
+    // Invoke every ignore action multiple times with the captured value.
+    for _ in 0..<3 {
+      viewModel.ignoreFormatContact(formatItem)
+      viewModel.ignoreCountryCodeItem(countryItem)
+      viewModel.ignoreDuplicateGroup(dupGroup)
+      viewModel.ignoreInvalidItem(shortCodeInvalid)
+      viewModel.ignoreInvalidItem(plainInvalid)
+      viewModel.ignoreCardPolishItem(polishItem)
+      viewModel.ignoreIncompleteCardItem(incompleteItem)
+    }
+
+    // All active cleanup lists are empty and each item appears exactly once in activeIgnoredItems
+    // with globally unique Identifiable IDs.
+    #expect(viewModel.contactsNeedingFormatting.isEmpty)
+    #expect(viewModel.countryCodeItems.isEmpty)
+    #expect(viewModel.duplicateGroups.isEmpty)
+    #expect(viewModel.invalidNumberItems.isEmpty)
+    #expect(viewModel.cardPolishItems.isEmpty)
+    #expect(viewModel.incompleteCardItems.isEmpty)
+    #expect(viewModel.activeIgnoredItems.count == 7)
+    #expect(Set(viewModel.activeIgnoredItems.map(\.id)).count == 7)
+    #expect(viewModel.totalStoredIgnoredCount == 7)
+
+    // Each category logged its analytics event exactly once across all repeated invocations.
+    #expect(
+      analytics.events.filter { event in
+        return event == .ignoreSuggestion(category: CleanupCategory.formatNumbers.rawValue)
+      }.count == 1
+    )
+    #expect(
+      analytics.events.filter { event in
+        return event == .ignoreSuggestion(category: CleanupCategory.countryCodes.rawValue)
+      }.count == 1
+    )
+    #expect(
+      analytics.events.filter { event in
+        return event == .ignoreSuggestion(category: CleanupCategory.duplicates.rawValue)
+      }.count == 1
+    )
+    #expect(
+      analytics.events.filter { event in
+        return event
+          == .repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind)
+      }.count == 1
+    )
+    #expect(
+      analytics.events.filter { event in
+        return event == .ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue)
+      }.count == 1
+    )
+    #expect(
+      analytics.events.filter { event in
+        return event == .ignoreSuggestion(category: CleanupCategory.cardPolish.rawValue)
+      }.count == 1
+    )
+    #expect(
+      analytics.events.filter { event in
+        return event == .ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue)
+      }.count == 1
+    )
+  }
 }

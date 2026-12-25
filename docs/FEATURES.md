@@ -328,10 +328,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 ### 13. Dismissed Suggestions (SHA-256), Session Undo, `.vcf` Backup & Account Filter
 
-- **Swipe-to-Ignore:** All 6 categories store 64-hex-char `CryptoKit.SHA256` digests
-  (`"cleandial.ignore.v1|category|id|sig"`) in `IgnoredSuggestionsStore`, excluded from
-  `AddressBookHealth` (`100%` reachable) and restorable via `IgnoredItemsSheet` (toolbar menu or
-  `"N ignored • Manage"` footer).
+- **Swipe-to-Ignore:** All 6 categories idempotently store 64-hex-char `CryptoKit.SHA256` digests
+  (`"cleandial.ignore.v1|category|id|sig"`, deduplicating `activeIgnoredItems` and telemetry across
+  repeated invocations while clearing active rows and selection state) in `IgnoredSuggestionsStore`,
+  excluded from `AddressBookHealth` (`100%` reachable) and restorable via `IgnoredItemsSheet`
+  (toolbar menu or `"N ignored • Manage"` footer).
 - **Session Undo (`UndoJournal`):** Succeeded actions push `<= 20` in-memory `CleanupUndoEntry`
   items (`ContactUndoOperation`: `.restoreModifiedContacts`; `.recreateDeletedContacts` via
   per-constituent `CNMutableContact` copies from one ID-only constituent scan + targeted photo fetch

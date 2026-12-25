@@ -815,22 +815,48 @@ final class ContactListViewModel {
 
   // MARK: - Ignore / Keep As-Is Actions
 
+  private func recordIgnoredSuggestionIfNeeded(
+    digest: String,
+    category: CleanupCategory,
+    title: String,
+    subtitle: String,
+    analyticsEvent: AnalyticsEvent
+  ) {
+    let wasAlreadyIgnored =
+      ignoredDigests.contains(digest)
+      || activeIgnoredItems.contains(where: { item in
+        return item.id == digest
+      })
+    ignoredDigests = ignoredStore.addDigest(digest)
+    guard !wasAlreadyIgnored else {
+      return
+    }
+
+    activeIgnoredItems.append(
+      IgnoredCleanupItem(
+        digest: digest,
+        category: category,
+        title: title,
+        subtitle: subtitle
+      )
+    )
+    analytics.log(analyticsEvent)
+  }
+
   func ignoreFormatContact(_ contact: Contact) {
     let digest = Self.makeIgnoreDigest(
       category: .formatNumbers,
       targetID: contact.id,
       signature: contact.phoneNumber
     )
-    ignoredDigests = ignoredStore.addDigest(digest)
-    activeIgnoredItems.append(
-      IgnoredCleanupItem(
-        digest: digest,
-        category: .formatNumbers,
-        title: contact.name,
-        subtitle: contact.phoneNumber
-      )
+    userFormatChecksByID.removeValue(forKey: contact.id)
+    recordIgnoredSuggestionIfNeeded(
+      digest: digest,
+      category: .formatNumbers,
+      title: contact.name,
+      subtitle: contact.phoneNumber,
+      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.formatNumbers.rawValue)
     )
-    analytics.log(.ignoreSuggestion(category: CleanupCategory.formatNumbers.rawValue))
     normalizeSelectedCategoryIfNeeded()
   }
 
@@ -840,17 +866,16 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.contact.phoneNumber
     )
-    ignoredDigests = ignoredStore.addDigest(digest)
     countryCodeItems.removeAll { $0.id == item.id }
-    activeIgnoredItems.append(
-      IgnoredCleanupItem(
-        digest: digest,
-        category: .countryCodes,
-        title: item.contact.name,
-        subtitle: item.contact.phoneNumber
-      )
+    userCountryChecksByID.removeValue(forKey: item.id)
+    manualCountryOverridesByID.removeValue(forKey: item.id)
+    recordIgnoredSuggestionIfNeeded(
+      digest: digest,
+      category: .countryCodes,
+      title: item.contact.name,
+      subtitle: item.contact.phoneNumber,
+      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.countryCodes.rawValue)
     )
-    analytics.log(.ignoreSuggestion(category: CleanupCategory.countryCodes.rawValue))
     normalizeSelectedCategoryIfNeeded()
   }
 
@@ -860,17 +885,16 @@ final class ContactListViewModel {
       targetID: group.id,
       signature: group.ignoreSignature
     )
-    ignoredDigests = ignoredStore.addDigest(digest)
     duplicateGroups.removeAll { $0.id == group.id }
-    activeIgnoredItems.append(
-      IgnoredCleanupItem(
-        digest: digest,
-        category: .duplicates,
-        title: group.mergedPreview.displayName,
-        subtitle: "\(group.cardCount) cards • \(group.reason)"
-      )
+    userDuplicateChecksByID.removeValue(forKey: group.id)
+    duplicateCustomizationsByID.removeValue(forKey: group.id)
+    recordIgnoredSuggestionIfNeeded(
+      digest: digest,
+      category: .duplicates,
+      title: group.mergedPreview.displayName,
+      subtitle: "\(group.cardCount) cards • \(group.reason)",
+      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.duplicates.rawValue)
     )
-    analytics.log(.ignoreSuggestion(category: CleanupCategory.duplicates.rawValue))
     reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
   }
@@ -881,23 +905,22 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.contact.phoneNumber
     )
-    ignoredDigests = ignoredStore.addDigest(digest)
     invalidContacts.removeAll { $0.id == item.id }
     precomputedInvalidItemsByID.removeValue(forKey: item.id)
-    activeIgnoredItems.append(
-      IgnoredCleanupItem(
-        digest: digest,
-        category: .invalidContacts,
-        title: item.contact.name,
-        subtitle: item.contact.phoneNumber
-      )
-    )
+    let event: AnalyticsEvent
     if item.repairAction == .keepShortCode {
-      analytics.log(.repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind))
+      event = .repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind)
     } else {
-      analytics.log(.ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue))
+      event = .ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue)
     }
 
+    recordIgnoredSuggestionIfNeeded(
+      digest: digest,
+      category: .invalidContacts,
+      title: item.contact.name,
+      subtitle: item.contact.phoneNumber,
+      analyticsEvent: event
+    )
     normalizeSelectedCategoryIfNeeded()
   }
 
@@ -907,17 +930,15 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.changeSignature
     )
-    ignoredDigests = ignoredStore.addDigest(digest)
     cardPolishItems.removeAll { $0.id == item.id }
-    activeIgnoredItems.append(
-      IgnoredCleanupItem(
-        digest: digest,
-        category: .cardPolish,
-        title: item.proposedDisplayName,
-        subtitle: item.badgesSummary
-      )
+    userCardPolishChecksByID.removeValue(forKey: item.id)
+    recordIgnoredSuggestionIfNeeded(
+      digest: digest,
+      category: .cardPolish,
+      title: item.proposedDisplayName,
+      subtitle: item.badgesSummary,
+      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.cardPolish.rawValue)
     )
-    analytics.log(.ignoreSuggestion(category: CleanupCategory.cardPolish.rawValue))
     normalizeSelectedCategoryIfNeeded()
   }
 
@@ -927,17 +948,15 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.stateSignature
     )
-    ignoredDigests = ignoredStore.addDigest(digest)
     incompleteCardItems.removeAll { $0.id == item.id }
-    activeIgnoredItems.append(
-      IgnoredCleanupItem(
-        digest: digest,
-        category: .incompleteCards,
-        title: item.displayTitle,
-        subtitle: item.kind.badgeTitle
-      )
+    userIncompleteChecksByID.removeValue(forKey: item.id)
+    recordIgnoredSuggestionIfNeeded(
+      digest: digest,
+      category: .incompleteCards,
+      title: item.displayTitle,
+      subtitle: item.kind.badgeTitle,
+      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue)
     )
-    analytics.log(.ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue))
     reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
   }
@@ -2440,6 +2459,12 @@ final class ContactListViewModel {
     incompleteItems: [IncompleteCardItem]
   ) {
     var matchedIgnored: [IgnoredCleanupItem] = []
+    var seenIgnoredDigests: Set<String> = []
+    func appendMatchedIgnoredIfUnique(_ item: IgnoredCleanupItem) {
+      if seenIgnoredDigests.insert(item.digest).inserted {
+        matchedIgnored.append(item)
+      }
+    }
 
     validContacts = stagedValid
     for contact in stagedValid where contact.needsFormatting() {
@@ -2449,7 +2474,7 @@ final class ContactListViewModel {
         signature: contact.phoneNumber
       )
       if ignoredDigests.contains(digest) {
-        matchedIgnored.append(
+        appendMatchedIgnoredIfUnique(
           IgnoredCleanupItem(
             digest: digest,
             category: .formatNumbers,
@@ -2468,7 +2493,7 @@ final class ContactListViewModel {
         signature: item.contact.phoneNumber
       )
       if ignoredDigests.contains(digest) {
-        matchedIgnored.append(
+        appendMatchedIgnoredIfUnique(
           IgnoredCleanupItem(
             digest: digest,
             category: .countryCodes,
@@ -2493,7 +2518,7 @@ final class ContactListViewModel {
         signature: group.ignoreSignature
       )
       if ignoredDigests.contains(digest) {
-        matchedIgnored.append(
+        appendMatchedIgnoredIfUnique(
           IgnoredCleanupItem(
             digest: digest,
             category: .duplicates,
@@ -2517,7 +2542,7 @@ final class ContactListViewModel {
         signature: contact.phoneNumber
       )
       if ignoredDigests.contains(digest) {
-        matchedIgnored.append(
+        appendMatchedIgnoredIfUnique(
           IgnoredCleanupItem(
             digest: digest,
             category: .invalidContacts,
@@ -2544,7 +2569,7 @@ final class ContactListViewModel {
         signature: item.changeSignature
       )
       if ignoredDigests.contains(digest) {
-        matchedIgnored.append(
+        appendMatchedIgnoredIfUnique(
           IgnoredCleanupItem(
             digest: digest,
             category: .cardPolish,
@@ -2567,7 +2592,7 @@ final class ContactListViewModel {
         signature: item.stateSignature
       )
       if ignoredDigests.contains(digest) {
-        matchedIgnored.append(
+        appendMatchedIgnoredIfUnique(
           IgnoredCleanupItem(
             digest: digest,
             category: .incompleteCards,
