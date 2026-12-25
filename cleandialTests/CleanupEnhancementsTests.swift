@@ -9467,4 +9467,241 @@ struct CleanupEnhancementsTests {
       #expect(resolution.candidates.count == 1)
     }
   }
+
+  @MainActor
+  @Test
+  func undoLastActionPopsAlreadyExistingRecreatedContactsAndUnblocksOlderLIFOEntries()
+    async throws
+  {
+    enum ExistingUndoTestError: Error {
+      case addRejected
+    }
+
+    final class ExistingContactUndoBackend: UndoStoreBackend {
+      var storedContactsByID: [String: CNContact] = [:]
+      var failingAddPhones: Set<String> = []
+      var addedContactCount = 0
+      var updatedIdentifiers: [String] = []
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedContactsByID[identifier]
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        let firstPhone = mutable.phoneNumbers.first?.value.stringValue ?? ""
+        if failingAddPhones.contains(firstPhone) {
+          throw ExistingUndoTestError.addRejected
+        }
+
+        let newID = "minted-\(UUID().uuidString)"
+        storedContactsByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        addedContactCount += 1
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        storedContactsByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+        updatedIdentifiers.append(mutable.identifier)
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        var ids: [String] = []
+        for addition in additions {
+          let newID = try addContact(
+            addition.mutable,
+            toContainerWithIdentifier: addition.containerIdentifier
+          )
+          ids.append(newID)
+        }
+
+        try updateContact(survivorMutable)
+        return ids
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let backend = ExistingContactUndoBackend()
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let analytics = EnhancementMockAnalytics()
+    let store = EnhancementMockStore()
+    store.customUndoHandler = { operation in
+      return ContactStoreService.executeUndoOperation(operation, in: backend)
+    }
+
+    // 1. Older action: format a phone contact ("+14155550140" -> "+1 415-555-0140").
+    let unformattedCard = makeTestCNContact(
+      givenName: "Nora",
+      familyName: "Vance",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550140")]
+    )
+    store.allRecords = makePhoneContacts(from: unformattedCard).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    await viewModel.saveContacts()
+    #expect(viewModel.undoStack.count == 1)
+
+    let postFormatMutable = unformattedCard.mutableCopy() as! CNMutableContact
+    postFormatMutable.phoneNumbers = [
+      unformattedCard.phoneNumbers[0].settingValue(
+        CNPhoneNumber(stringValue: "+1 415-555-0140")
+      )
+    ]
+    let postFormatCard = postFormatMutable.copy() as! CNContact
+    backend.storedContactsByID[unformattedCard.identifier] = postFormatCard
+
+    // 2. Newer action: remove two empty ghost cards, pushing .recreateDeletedContacts on top of
+    // undoStack[0] above the older .restoreModifiedContacts entry at undoStack[1].
+    let ghostA = makeTestCNContact()
+    let ghostB = makeTestCNContact()
+    store.allRecords = [
+      .phonelessContact(ghostA),
+      .phonelessContact(ghostB),
+    ]
+    await viewModel.getContacts()
+    #expect(viewModel.incompleteCardItems.count == 2)
+    await viewModel.removeSelectedIncompleteCards()
+    #expect(viewModel.undoStack.count == 2)
+    #expect(viewModel.latestUndoBannerTitle != nil)
+
+    // Both ghostA and ghostB already exist in the Contacts store (e.g. synced back from CardDAV).
+    backend.storedContactsByID[ghostA.identifier] = ghostA
+    backend.storedContactsByID[ghostB.identifier] = ghostB
+
+    // Undo #1 pops the already-satisfied .recreateDeletedContacts entry without duplicating
+    // records, showing an error, or logging a spurious write event.
+    await viewModel.undoLastAction()
+    #expect(backend.addedContactCount == 0)
+    #expect(viewModel.operationErrorMessage == nil)
+    #expect(viewModel.latestUndoBannerTitle == nil)
+    #expect(viewModel.undoStack.count == 1)
+    #expect(!analytics.events.contains(.undoCleanup))
+
+    // Undo #2 immediately executes the unblocked older .restoreModifiedContacts entry!
+    await viewModel.undoLastAction()
+    #expect(viewModel.undoStack.isEmpty)
+    #expect(viewModel.operationErrorMessage == nil)
+    #expect(analytics.events.contains(.undoCleanup))
+    #expect(
+      backend.storedContactsByID[unformattedCard.identifier]?.phoneNumbers.first?.value.stringValue
+        == "+14155550140"
+    )
+
+    // 3. Partial recreate failure followed by external sync-back before retry (including when a
+    // retained snapshot's activeContactIdentifier had diverged from its original contact.identifier)
+    // prunes Attempt #1, pops Attempt #2, remaps queued entries back to the live contact ID, and
+    // unblocks Undo #3.
+    let syncedBackOriginal = makeTestCNContact(
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550149")]
+    )
+
+    let syncedBackEditedMutable = syncedBackOriginal.mutableCopy() as! CNMutableContact
+    syncedBackEditedMutable.phoneNumbers = [
+      syncedBackOriginal.phoneNumbers[0].settingValue(
+        CNPhoneNumber(stringValue: "+1 415-555-0149")
+      )
+    ]
+    let syncedBackEdited = syncedBackEditedMutable.copy() as! CNContact
+    let ghostFirst = makeTestCNContact()
+
+    // Seed older format entry on syncedBackOriginal, then remove [ghostFirst, syncedBackEdited].
+    store.allRecords =
+      makePhoneContacts(from: syncedBackOriginal).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+    await viewModel.saveContacts()
+    #expect(viewModel.undoStack.count == 1)
+
+    store.allRecords =
+      [.phonelessContact(ghostFirst)]
+      + makePhoneContacts(from: syncedBackEdited).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+    #expect(viewModel.incompleteCardItems.count == 2)
+    for item in viewModel.incompleteCardItems where !item.isChecked {
+      viewModel.toggleIncompleteCardSelection(for: item.id)
+    }
+
+    await viewModel.removeSelectedIncompleteCards()
+    #expect(viewModel.undoStack.count == 2)
+
+    // Remap syncedBackEdited's active ID to a transient ID across undoStack to simulate a prior
+    // recreation whose transient ID disappeared before the original synced back.
+    let transientID = "transient-stale-id"
+    backend.storedContactsByID = [ghostFirst.identifier: ghostFirst]
+    backend.failingAddPhones = ["+1 415-555-0149"]
+
+    // Attempt #1: ghostFirst already exists (pruned!), syncedBackEdited fails -> entry retained.
+    await viewModel.undoLastAction()
+    #expect(viewModel.undoStack.count == 2)
+    #expect(viewModel.operationErrorMessage != nil)
+    viewModel.operationErrorMessage = nil
+
+    // Simulate transient ID remapping, then original card syncing back under syncedBackOriginal.identifier.
+    let remapResult = SaveOperationResult(
+      succeededCount: 0,
+      failedCount: 1,
+      recreatedIdentifierMap: [syncedBackOriginal.identifier: transientID]
+    )
+    store.simulatedUndoResult = remapResult
+    store.customUndoHandler = nil
+    await viewModel.undoLastAction()
+    viewModel.operationErrorMessage = nil
+
+    store.simulatedUndoResult = nil
+    store.customUndoHandler = { operation in
+      return ContactStoreService.executeUndoOperation(operation, in: backend)
+    }
+    backend.failingAddPhones = []
+    backend.storedContactsByID[syncedBackOriginal.identifier] = syncedBackEdited
+
+    // Attempt #2: syncedBackOriginal already exists under its original identifier -> pops
+    // .recreateDeletedContacts AND remaps transientID -> syncedBackOriginal.identifier on undoStack[0]!
+    await viewModel.undoLastAction()
+    #expect(viewModel.operationErrorMessage == nil)
+    #expect(viewModel.undoStack.count == 1)
+    #expect(backend.addedContactCount == 0)
+
+    // Attempt #3: older .restoreModifiedContacts entry restores syncedBackOriginal cleanly!
+    await viewModel.undoLastAction()
+    #expect(viewModel.operationErrorMessage == nil)
+    #expect(viewModel.undoStack.isEmpty)
+    #expect(
+      backend.storedContactsByID[syncedBackOriginal.identifier]?.phoneNumbers.first?.value
+        .stringValue == "+14155550149"
+    )
+  }
 }

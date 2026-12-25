@@ -79,6 +79,17 @@ enum ContactUndoOperation: @unchecked Sendable {
   case recreateDeletedContacts([DeletedContactUndoSnapshot])
   case revertDuplicateMerges([MergeGroupUndoSnapshot])
 
+  var isEmpty: Bool {
+    switch self {
+    case .restoreModifiedContacts(let items):
+      return items.isEmpty
+    case .recreateDeletedContacts(let snapshots):
+      return snapshots.isEmpty
+    case .revertDuplicateMerges(let merges):
+      return merges.isEmpty
+    }
+  }
+
   static func makeRestoreModified(_ contacts: [CNContact]) -> ContactUndoOperation {
     let items = contacts.map { contact in
       ModifiedContactUndoSnapshot(snapshot: contact)
@@ -151,6 +162,10 @@ enum ContactUndoOperation: @unchecked Sendable {
   }
 
   func pruningCompletedIdentifiers(_ completedIdentifiers: Set<String>) -> ContactUndoOperation? {
+    if isEmpty {
+      return nil
+    }
+
     guard !completedIdentifiers.isEmpty else {
       return self
     }

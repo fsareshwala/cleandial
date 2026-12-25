@@ -981,6 +981,17 @@ final class ContactListViewModel {
         shouldPopEntry = true
       } else if result.missingTargetCount > 0 {
         shouldPopEntry = true
+      } else if !result.succeededIdentifiers.isEmpty {
+        if let remainingEntry = undoStack[0].pruningCompletedIdentifiers(
+          result.succeededIdentifiers
+        ) {
+          undoStack[0] = remainingEntry
+          shouldPopEntry = false
+        } else {
+          shouldPopEntry = true
+        }
+      } else if latest.operation.isEmpty {
+        shouldPopEntry = true
       } else {
         shouldPopEntry = false
       }
@@ -1050,6 +1061,10 @@ final class ContactListViewModel {
     detail: String,
     operation: ContactUndoOperation
   ) {
+    guard !operation.isEmpty else {
+      return
+    }
+
     let entry = CleanupUndoEntry(
       title: title,
       detail: detail,

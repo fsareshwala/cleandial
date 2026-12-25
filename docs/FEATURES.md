@@ -330,8 +330,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   per-contact container-fallback recreation before reverting survivor fields/photo and stripping
   newly donated `CNGroup` memberships—immediately remapping recreated `activeContactIdentifier`s and
   target IDs across retained and queued entries, pruning completed items on partial undo failures so
-  retries never duplicate recreated cards or re-run finished groups, popping externally deleted
-  targets, and scoping pushes to succeeded IDs), surfaced via top-leading **Undo**, banner, and
+  retries never duplicate recreated cards or re-run finished groups, popping already-existing
+  recreated or externally deleted targets so satisfied entries never wedge older LIFO undo items,
+  and scoping pushes to non-empty succeeded IDs), surfaced via top-leading **Undo**, banner, and
   `UndoHistorySheet` (runs post-dismiss so alerts present cleanly).
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (enabled post-initial load) runs
   `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` off-thread (`AGENTS.md §3`) into

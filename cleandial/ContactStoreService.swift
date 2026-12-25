@@ -842,16 +842,16 @@ struct ContactStoreService: ContactStoreProviding {
     )
   }
 
-  private static func contactAlreadyExists(
+  private static func existingContactIdentifier(
     for item: DeletedContactUndoSnapshot,
     keysToFetch: [any CNKeyDescriptor],
     in backend: any UndoStoreBackend
-  ) -> Bool {
+  ) -> String? {
     if backend.fetchStoredContact(
       withIdentifier: item.activeContactIdentifier,
       keysToFetch: keysToFetch
     ) != nil {
-      return true
+      return item.activeContactIdentifier
     }
 
     if item.activeContactIdentifier != item.contact.identifier,
@@ -860,10 +860,22 @@ struct ContactStoreService: ContactStoreProviding {
         keysToFetch: keysToFetch
       ) != nil
     {
-      return true
+      return item.contact.identifier
     }
 
-    return false
+    return nil
+  }
+
+  private static func contactAlreadyExists(
+    for item: DeletedContactUndoSnapshot,
+    keysToFetch: [any CNKeyDescriptor],
+    in backend: any UndoStoreBackend
+  ) -> Bool {
+    if existingContactIdentifier(for: item, keysToFetch: keysToFetch, in: backend) != nil {
+      return true
+    } else {
+      return false
+    }
   }
 
   private static func recordRecreatedIdentifier(
@@ -896,9 +908,18 @@ struct ContactStoreService: ContactStoreProviding {
 
     for item in snapshots {
       // Never mint a duplicate copy if the original or previously recreated record already exists.
-      if contactAlreadyExists(for: item, keysToFetch: idOnlyKeys, in: backend) {
+      if let existingID = existingContactIdentifier(
+        for: item,
+        keysToFetch: idOnlyKeys,
+        in: backend
+      ) {
+        completedIdentifiers.insert(existingID)
         completedIdentifiers.insert(item.activeContactIdentifier)
         completedIdentifiers.insert(item.contact.identifier)
+        if existingID != item.activeContactIdentifier {
+          recreatedIdentifierMap[item.activeContactIdentifier] = existingID
+        }
+
         continue
       }
 
