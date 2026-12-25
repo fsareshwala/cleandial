@@ -122,6 +122,40 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     }
     return parts.sorted().joined(separator: "|")
   }
+
+  /// Returns a copy of `customization` whose exclusion sets match `mergedPreview`'s effective
+  /// `isIncluded` state so UI mutations never resurrect safeguard-cleared or stale exclusion keys.
+  func synchronizedCustomization() -> DuplicateMergeCustomization {
+    var synced = customization
+    synced.excludedPhoneKeys = Set(
+      mergedPreview.phones.compactMap { item in
+        if item.isIncluded {
+          return nil
+        } else {
+          return item.selectionKey
+        }
+      }
+    )
+    synced.excludedEmailKeys = Set(
+      mergedPreview.emails.compactMap { item in
+        if item.isIncluded {
+          return nil
+        } else {
+          return item.selectionKey
+        }
+      }
+    )
+    synced.excludedAddressKeys = Set(
+      mergedPreview.addresses.compactMap { item in
+        if item.isIncluded {
+          return nil
+        } else {
+          return item.selectionKey
+        }
+      }
+    )
+    return synced
+  }
 }
 
 // MARK: - Duplicate Detector & Non-Destructive Merger
@@ -1313,7 +1347,7 @@ enum ContactMerger {
     let survivor = ranked[0]
     let absorbed = Array(ranked.dropFirst())
 
-    let (mergedMutable, photoDonorID, preview) = synthesizeMergedContact(
+    let (mergedMutable, photoDonorID, preview, effectiveCustomization) = synthesizeMergedContact(
       survivor: survivor,
       absorbed: absorbed,
       customization: customization,
@@ -1352,7 +1386,7 @@ enum ContactMerger {
       confidence: confidence,
       mergedPreview: preview,
       mergeOperation: operation,
-      customization: customization,
+      customization: effectiveCustomization,
       isChecked: initiallyChecked
     )
   }
@@ -1645,7 +1679,12 @@ enum ContactMerger {
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
-  ) -> (mutable: CNMutableContact, photoDonorID: String?, preview: MergedContactPreview) {
+  ) -> (
+    mutable: CNMutableContact,
+    photoDonorID: String?,
+    preview: MergedContactPreview,
+    effectiveCustomization: DuplicateMergeCustomization
+  ) {
     let merged = (survivor.mutableCopy() as? CNMutableContact) ?? CNMutableContact()
     var newlyAddedFieldCount = 0
 
@@ -3170,9 +3209,15 @@ enum ContactMerger {
       canonicalPostalAddressSelectionKey($0.value)
     }
 
-    var effectiveExcludedPhones = customization.excludedPhoneKeys
-    var effectiveExcludedEmails = customization.excludedEmailKeys
-    let effectiveExcludedAddresses = customization.excludedAddressKeys
+    let validPhoneKeySet = Set(phoneSelectionKeys)
+    let validEmailKeySet = Set(emailSelectionKeys)
+    let validAddressKeySet = Set(addressSelectionKeys)
+
+    var effectiveExcludedPhones = customization.excludedPhoneKeys.intersection(validPhoneKeySet)
+    var effectiveExcludedEmails = customization.excludedEmailKeys.intersection(validEmailKeySet)
+    let effectiveExcludedAddresses = customization.excludedAddressKeys.intersection(
+      validAddressKeySet
+    )
 
     let totalContactPoints = mergedPhones.count + mergedEmails.count
     let remainingPhonesCount = phoneSelectionKeys.filter {
@@ -3197,6 +3242,11 @@ enum ContactMerger {
         effectiveExcludedEmails.remove(firstEmailKey)
       }
     }
+
+    var effectiveCustomization = customization
+    effectiveCustomization.excludedPhoneKeys = effectiveExcludedPhones
+    effectiveCustomization.excludedEmailKeys = effectiveExcludedEmails
+    effectiveCustomization.excludedAddressKeys = effectiveExcludedAddresses
 
     if survivor.isKeyAvailable(CNContactPhoneNumbersKey) {
       var includedPhones: [CNLabeledValue<CNPhoneNumber>] = []
@@ -3317,7 +3367,7 @@ enum ContactMerger {
       )
     )
 
-    return (merged, photoDonorID, preview)
+    return (merged, photoDonorID, preview, effectiveCustomization)
   }
 
   // MARK: - Formatting & Summary Helpers

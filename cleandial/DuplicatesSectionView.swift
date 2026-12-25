@@ -381,7 +381,7 @@ struct DuplicateGroupDetailSheet: View {
       if distinctNamedSourceCards.count >= 2 {
         Menu {
           Button("Automatic (\(defaultNameLabel))") {
-            var next = group.customization
+            var next = group.synchronizedCustomization()
             next.preferredNameSourceID = nil
             onUpdateCustomization(next)
           }
@@ -389,7 +389,7 @@ struct DuplicateGroupDetailSheet: View {
           ForEach(distinctNamedSourceCards) { card in
             if let selectableName = card.selectableName {
               Button(selectableName) {
-                var next = group.customization
+                var next = group.synchronizedCustomization()
                 next.preferredNameSourceID = card.id
                 onUpdateCustomization(next)
               }
@@ -414,7 +414,7 @@ struct DuplicateGroupDetailSheet: View {
       if photoBearingSourceCards.count >= 2 {
         Menu {
           Button {
-            var next = group.customization
+            var next = group.synchronizedCustomization()
             next.preferredPhotoSourceID = nil
             onUpdateCustomization(next)
           } label: {
@@ -427,7 +427,7 @@ struct DuplicateGroupDetailSheet: View {
 
           ForEach(photoBearingSourceCards) { entry in
             Button {
-              var next = group.customization
+              var next = group.synchronizedCustomization()
               next.preferredPhotoSourceID = entry.id
               onUpdateCustomization(next)
             } label: {
@@ -493,7 +493,7 @@ struct DuplicateGroupDetailSheet: View {
                 .background(Color.green.opacity(0.14), in: Capsule())
             } else {
               Button {
-                var next = group.customization
+                var next = group.synchronizedCustomization()
                 next.preferredSurvivorID = card.id
                 onUpdateCustomization(next)
               } label: {
@@ -557,11 +557,17 @@ struct DuplicateGroupDetailSheet: View {
     }
   }
 
-  private func togglePhoneInclusion(_ item: MergedPreviewValue) {
-    var next = group.customization
+  static func customizationAfterTogglingPhone(
+    _ item: MergedPreviewValue,
+    in group: DuplicateGroup
+  ) -> DuplicateMergeCustomization? {
+    var next = group.synchronizedCustomization()
+    let includedCount =
+      group.mergedPreview.phones.filter(\.isIncluded).count
+      + group.mergedPreview.emails.filter(\.isIncluded).count
     if item.isIncluded {
-      guard includedContactPointCount > 1 else {
-        return
+      guard includedCount > 1 else {
+        return nil
       }
 
       next.excludedPhoneKeys.insert(item.selectionKey)
@@ -569,14 +575,20 @@ struct DuplicateGroupDetailSheet: View {
       next.excludedPhoneKeys.remove(item.selectionKey)
     }
 
-    onUpdateCustomization(next)
+    return next
   }
 
-  private func toggleEmailInclusion(_ item: MergedPreviewValue) {
-    var next = group.customization
+  static func customizationAfterTogglingEmail(
+    _ item: MergedPreviewValue,
+    in group: DuplicateGroup
+  ) -> DuplicateMergeCustomization? {
+    var next = group.synchronizedCustomization()
+    let includedCount =
+      group.mergedPreview.phones.filter(\.isIncluded).count
+      + group.mergedPreview.emails.filter(\.isIncluded).count
     if item.isIncluded {
-      guard includedContactPointCount > 1 else {
-        return
+      guard includedCount > 1 else {
+        return nil
       }
 
       next.excludedEmailKeys.insert(item.selectionKey)
@@ -584,17 +596,41 @@ struct DuplicateGroupDetailSheet: View {
       next.excludedEmailKeys.remove(item.selectionKey)
     }
 
-    onUpdateCustomization(next)
+    return next
   }
 
-  private func toggleAddressInclusion(_ item: MergedPreviewValue) {
-    var next = group.customization
+  static func customizationAfterTogglingAddress(
+    _ item: MergedPreviewValue,
+    in group: DuplicateGroup
+  ) -> DuplicateMergeCustomization {
+    var next = group.synchronizedCustomization()
     if item.isIncluded {
       next.excludedAddressKeys.insert(item.selectionKey)
     } else {
       next.excludedAddressKeys.remove(item.selectionKey)
     }
 
+    return next
+  }
+
+  private func togglePhoneInclusion(_ item: MergedPreviewValue) {
+    guard let next = Self.customizationAfterTogglingPhone(item, in: group) else {
+      return
+    }
+
+    onUpdateCustomization(next)
+  }
+
+  private func toggleEmailInclusion(_ item: MergedPreviewValue) {
+    guard let next = Self.customizationAfterTogglingEmail(item, in: group) else {
+      return
+    }
+
+    onUpdateCustomization(next)
+  }
+
+  private func toggleAddressInclusion(_ item: MergedPreviewValue) {
+    let next = Self.customizationAfterTogglingAddress(item, in: group)
     onUpdateCustomization(next)
   }
 

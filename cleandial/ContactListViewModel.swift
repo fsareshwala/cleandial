@@ -1299,19 +1299,20 @@ final class ContactListViewModel {
       return
     }
 
-    if customization.isDefault {
-      duplicateCustomizationsByID.removeValue(forKey: groupID)
-    } else {
-      duplicateCustomizationsByID[groupID] = customization
-    }
-
-    duplicateGroups[index] = ContactMerger.rebuildDuplicateGroup(
+    let rebuilt = ContactMerger.rebuildDuplicateGroup(
       duplicateGroups[index],
       with: customization,
       defaultRegionCode: defaultCountryRegionCode,
       pinnedRegionCodes: pinnedCountryRegionCodes,
       countryProfile: countryProfile
     )
+    duplicateGroups[index] = rebuilt
+
+    if rebuilt.customization.isDefault {
+      duplicateCustomizationsByID.removeValue(forKey: groupID)
+    } else {
+      duplicateCustomizationsByID[groupID] = rebuilt.customization
+    }
   }
 
   var hasPendingBatchMergeConfirmation: Bool {
@@ -2375,6 +2376,7 @@ final class ContactListViewModel {
       countryProfile: resolved.profile,
       to: &detectedDuplicates
     )
+    reconcileSavedDuplicateCustomizations(with: detectedDuplicates)
     Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &detectedPolish)
     Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &detectedIncomplete)
 
@@ -2888,6 +2890,7 @@ final class ContactListViewModel {
         countryProfile: profile,
         to: &refreshedGroups
       )
+      reconcileSavedDuplicateCustomizations(with: refreshedGroups)
 
       var refreshedPolish = rawPolish
       Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &refreshedPolish)
@@ -2962,6 +2965,16 @@ final class ContactListViewModel {
     }
 
     unresolvedInvalids = remainingInvalids
+  }
+
+  private func reconcileSavedDuplicateCustomizations(with groups: [DuplicateGroup]) {
+    for group in groups {
+      if group.customization.isDefault {
+        duplicateCustomizationsByID.removeValue(forKey: group.id)
+      } else if duplicateCustomizationsByID[group.id] != nil {
+        duplicateCustomizationsByID[group.id] = group.customization
+      }
+    }
   }
 
   // MARK: - Nonisolated Resolution, Filtering & Sorting Helpers

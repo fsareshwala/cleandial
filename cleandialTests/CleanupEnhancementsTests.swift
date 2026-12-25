@@ -9704,4 +9704,259 @@ struct CleanupEnhancementsTests {
         .stringValue == "+14155550149"
     )
   }
+
+  @MainActor
+  @Test
+  func safeguardRestoredContactPointsSynchronizeDuplicateMergeCustomizationWithPreviewState()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    // 1. Multi-phone safeguard: [P1, P2, P3] where P2 and P3 are excluded, then P1 is deleted
+    // externally -> safeguard restores P2 in both mergedPreview and group.customization, so
+    // tapping P3 keeps BOTH P2 and P3 included and resets customization.isDefault to true.
+    let phoneCardAMutable = CNMutableContact()
+    phoneCardAMutable.givenName = "Liam"
+    phoneCardAMutable.familyName = "Mercer"
+    phoneCardAMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0161")
+      ),
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0162")
+      ),
+    ]
+    let phoneCardA = phoneCardAMutable.copy() as! CNContact
+
+    let phoneCardBMutable = CNMutableContact()
+    phoneCardBMutable.givenName = "Liam"
+    phoneCardBMutable.familyName = "Mercer"
+    phoneCardBMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0162")
+      ),
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0163")
+      ),
+    ]
+    let phoneCardB = phoneCardBMutable.copy() as! CNContact
+
+    store.allRecords =
+      makePhoneContacts(from: phoneCardA).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: phoneCardB).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    let initialPhoneGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(initialPhoneGroup.mergedPreview.phones.count == 3)
+    let p2Initial = try #require(
+      initialPhoneGroup.mergedPreview.phones.first(where: { item in
+        return item.value == "+1 415-555-0162"
+      })
+    )
+    let p3Initial = try #require(
+      initialPhoneGroup.mergedPreview.phones.first(where: { item in
+        return item.value == "+1 415-555-0163"
+      })
+    )
+
+    var excludeP2AndP3 = DuplicateMergeCustomization()
+    excludeP2AndP3.excludedPhoneKeys = [p2Initial.selectionKey, p3Initial.selectionKey]
+    viewModel.updateDuplicateGroupCustomization(excludeP2AndP3, for: initialPhoneGroup.id)
+
+    // Delete P1 externally on phoneCardA while keeping its CNContact.identifier intact so the
+    // duplicate group ID remains stable across refresh.
+    let phoneCardAAfterDeleteMutable = phoneCardA.mutableCopy() as! CNMutableContact
+    phoneCardAAfterDeleteMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0162")
+      )
+    ]
+    let phoneCardAAfterDelete = phoneCardAAfterDeleteMutable.copy() as! CNContact
+
+    store.allRecords =
+      makePhoneContacts(from: phoneCardAAfterDelete).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: phoneCardB).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    let refreshedPhoneGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(refreshedPhoneGroup.mergedPreview.phones.count == 2)
+    let p2AfterRefresh = try #require(
+      refreshedPhoneGroup.mergedPreview.phones.first(where: { item in
+        return item.value == "+1 415-555-0162"
+      })
+    )
+    let p3AfterRefresh = try #require(
+      refreshedPhoneGroup.mergedPreview.phones.first(where: { item in
+        return item.value == "+1 415-555-0163"
+      })
+    )
+    #expect(p2AfterRefresh.isIncluded)
+    #expect(!p3AfterRefresh.isIncluded)
+    #expect(refreshedPhoneGroup.customization.excludedPhoneKeys == [p3AfterRefresh.selectionKey])
+
+    // Tapping P3 in DuplicateGroupDetailSheet re-includes P3 while keeping P2 included!
+    let toggledP3Customization = try #require(
+      DuplicateGroupDetailSheet.customizationAfterTogglingPhone(
+        p3AfterRefresh,
+        in: refreshedPhoneGroup
+      )
+    )
+    viewModel.updateDuplicateGroupCustomization(
+      toggledP3Customization,
+      for: refreshedPhoneGroup.id
+    )
+
+    let reIncludedPhoneGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(
+      reIncludedPhoneGroup.mergedPreview.phones.allSatisfy { item in
+        return item.isIncluded
+      }
+    )
+    #expect(reIncludedPhoneGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
+    #expect(reIncludedPhoneGroup.customization.excludedPhoneKeys.isEmpty)
+    #expect(reIncludedPhoneGroup.customization.isDefault)
+
+    // 2. Multi-email 0-phone safeguard: [E1, E2, E3] where E2 and E3 are excluded, then E1 is
+    // deleted externally -> safeguard restores E2 in group.customization, and tapping E3 keeps
+    // both E2 and E3 included.
+    let emailCardA = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Oswald",
+      emails: [
+        (label: CNLabelWork, value: "clara1@example.com"),
+        (label: CNLabelHome, value: "clara2@example.com"),
+      ]
+    )
+    let emailCardB = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Oswald",
+      emails: [
+        (label: CNLabelHome, value: "clara2@example.com"),
+        (label: CNLabelOther, value: "clara3@example.com"),
+      ]
+    )
+
+    store.allRecords = [
+      .phonelessContact(emailCardA),
+      .phonelessContact(emailCardB),
+    ]
+    await viewModel.getContacts()
+
+    let initialEmailGroup = try #require(viewModel.duplicateGroups.first)
+    var excludeE2AndE3 = DuplicateMergeCustomization()
+    excludeE2AndE3.excludedEmailKeys = ["clara2@example.com", "clara3@example.com"]
+    viewModel.updateDuplicateGroupCustomization(excludeE2AndE3, for: initialEmailGroup.id)
+
+    let emailCardAAfterDeleteMutable = emailCardA.mutableCopy() as! CNMutableContact
+    emailCardAAfterDeleteMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "clara2@example.com" as NSString)
+    ]
+    let emailCardAAfterDelete = emailCardAAfterDeleteMutable.copy() as! CNContact
+
+    store.allRecords = [
+      .phonelessContact(emailCardAAfterDelete),
+      .phonelessContact(emailCardB),
+    ]
+    await viewModel.getContacts()
+
+    let refreshedEmailGroup = try #require(viewModel.duplicateGroups.first)
+    let e2AfterRefresh = try #require(
+      refreshedEmailGroup.mergedPreview.emails.first(where: { item in
+        return item.selectionKey == "clara2@example.com"
+      })
+    )
+    let e3AfterRefresh = try #require(
+      refreshedEmailGroup.mergedPreview.emails.first(where: { item in
+        return item.selectionKey == "clara3@example.com"
+      })
+    )
+    #expect(e2AfterRefresh.isIncluded)
+    #expect(!e3AfterRefresh.isIncluded)
+    #expect(refreshedEmailGroup.customization.excludedEmailKeys == ["clara3@example.com"])
+
+    let toggledE3Customization = try #require(
+      DuplicateGroupDetailSheet.customizationAfterTogglingEmail(
+        e3AfterRefresh,
+        in: refreshedEmailGroup
+      )
+    )
+    viewModel.updateDuplicateGroupCustomization(
+      toggledE3Customization,
+      for: refreshedEmailGroup.id
+    )
+
+    let reIncludedEmailGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(
+      reIncludedEmailGroup.mergedPreview.emails.allSatisfy { item in
+        return item.isIncluded
+      }
+    )
+    #expect(reIncludedEmailGroup.mergeOperation.survivorMutableContact.emailAddresses.count == 2)
+    #expect(reIncludedEmailGroup.customization.isDefault)
+
+    // 3. Cross-type phone + email safeguard & stale deleted exclusion pruning: excluding all
+    // phones, emails, and a deleted address normalizes excludedPhoneKeys to [] when the sole phone
+    // is safeguard-restored, so re-including the email keeps the phone checked too.
+    let mixedA = makeTestCNContact(
+      givenName: "Elena",
+      familyName: "Rostova",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0171")],
+      emails: [(label: CNLabelWork, value: "elena@example.com")]
+    )
+    let mixedB = makeTestCNContact(
+      givenName: "Elena",
+      familyName: "Rostova",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0171")]
+    )
+    let baseMixedGroup = try #require(
+      DuplicateDetector.detectGroups(from: [mixedA, mixedB], defaultRegionCode: "US").first
+    )
+    let solePhoneKey = try #require(baseMixedGroup.mergedPreview.phones.first?.selectionKey)
+
+    var overExcludedMixed = DuplicateMergeCustomization()
+    overExcludedMixed.excludedPhoneKeys = [solePhoneKey, "deleted-phone-key"]
+    overExcludedMixed.excludedEmailKeys = ["elena@example.com", "deleted-email@example.com"]
+    overExcludedMixed.excludedAddressKeys = ["deleted-address-key"]
+
+    let safeguardedMixed = ContactMerger.rebuildDuplicateGroup(
+      baseMixedGroup,
+      with: overExcludedMixed,
+      defaultRegionCode: "US"
+    )
+    #expect(safeguardedMixed.mergedPreview.phones[0].isIncluded)
+    #expect(!safeguardedMixed.mergedPreview.emails[0].isIncluded)
+    #expect(safeguardedMixed.customization.excludedPhoneKeys.isEmpty)
+    #expect(safeguardedMixed.customization.excludedEmailKeys == ["elena@example.com"])
+    #expect(safeguardedMixed.customization.excludedAddressKeys.isEmpty)
+
+    let reIncludeMixedEmail = try #require(
+      DuplicateGroupDetailSheet.customizationAfterTogglingEmail(
+        safeguardedMixed.mergedPreview.emails[0],
+        in: safeguardedMixed
+      )
+    )
+    let fullyIncludedMixed = ContactMerger.rebuildDuplicateGroup(
+      safeguardedMixed,
+      with: reIncludeMixedEmail,
+      defaultRegionCode: "US"
+    )
+    #expect(fullyIncludedMixed.mergedPreview.phones[0].isIncluded)
+    #expect(fullyIncludedMixed.mergedPreview.emails[0].isIncluded)
+    #expect(fullyIncludedMixed.customization.isDefault)
+  }
 }
