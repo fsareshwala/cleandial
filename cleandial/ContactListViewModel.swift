@@ -324,15 +324,7 @@ final class ContactListViewModel {
     }
 
     return base.filter { contact in
-      Self.matchesSearch(
-        query: searchText,
-        fields: [
-          contact.name,
-          contact.phoneNumber,
-          contact.formatPhoneNumber(),
-          contact.phoneNumberLabel,
-        ]
-      )
+      return Self.formatContactMatchesSearch(contact, query: searchText)
     }
   }
 
@@ -521,16 +513,7 @@ final class ContactListViewModel {
     }
 
     return base.filter { item in
-      Self.matchesSearch(
-        query: searchText,
-        fields: [
-          item.contact.name,
-          item.contact.phoneNumber,
-          item.contact.phoneNumberLabel,
-          item.diagnosis,
-          item.proposedPreview ?? "",
-        ]
-      )
+      return Self.invalidItemMatchesSearch(item, query: searchText)
     }
   }
 
@@ -3227,6 +3210,51 @@ final class ContactListViewModel {
     return false
   }
 
+  nonisolated private static func appendEmailSearchFields(
+    from deviceContact: CNContact,
+    to fields: inout [String]
+  ) {
+    guard deviceContact.isKeyAvailable(CNContactEmailAddressesKey) else {
+      return
+    }
+
+    for entry in deviceContact.emailAddresses {
+      let cleaned = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
+      if !cleaned.isEmpty {
+        fields.append(cleaned)
+      }
+    }
+  }
+
+  nonisolated private static func formatContactMatchesSearch(
+    _ contact: Contact,
+    query: String
+  ) -> Bool {
+    var fields: [String] = [
+      contact.name,
+      contact.phoneNumber,
+      contact.formatPhoneNumber(),
+      contact.phoneNumberLabel,
+    ]
+    appendEmailSearchFields(from: contact.deviceContact, to: &fields)
+    return matchesSearch(query: query, fields: fields)
+  }
+
+  nonisolated private static func invalidItemMatchesSearch(
+    _ item: InvalidNumberItem,
+    query: String
+  ) -> Bool {
+    var fields: [String] = [
+      item.contact.name,
+      item.contact.phoneNumber,
+      item.contact.phoneNumberLabel,
+      item.diagnosis,
+      item.proposedPreview ?? "",
+    ]
+    appendEmailSearchFields(from: item.contact.deviceContact, to: &fields)
+    return matchesSearch(query: query, fields: fields)
+  }
+
   nonisolated private static func countryItemMatchesSearch(
     _ item: CountryCodeItem,
     query: String
@@ -3249,6 +3277,7 @@ final class ContactListViewModel {
       fields.append("+\(candidate.callingCode)")
     }
 
+    appendEmailSearchFields(from: item.contact.deviceContact, to: &fields)
     return matchesSearch(query: query, fields: fields)
   }
 
@@ -3301,11 +3330,7 @@ final class ContactListViewModel {
       fields.append(change.afterSummary)
     }
 
-    if item.sourceContact.isKeyAvailable(CNContactEmailAddressesKey) {
-      for email in item.sourceContact.emailAddresses {
-        fields.append(String(email.value))
-      }
-    }
+    appendEmailSearchFields(from: item.sourceContact, to: &fields)
 
     if item.sourceContact.isKeyAvailable(CNContactPhoneNumbersKey) {
       for phone in item.sourceContact.phoneNumbers {
@@ -3325,11 +3350,7 @@ final class ContactListViewModel {
       item.detailSummary,
       item.kind.badgeTitle,
     ]
-    if item.contact.isKeyAvailable(CNContactEmailAddressesKey) {
-      for email in item.contact.emailAddresses {
-        fields.append(String(email.value))
-      }
-    }
+    appendEmailSearchFields(from: item.contact, to: &fields)
 
     if item.contact.isKeyAvailable(CNContactPhoneNumbersKey) {
       for phone in item.contact.phoneNumbers {

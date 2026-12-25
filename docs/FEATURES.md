@@ -34,7 +34,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`; 1-tile full-width span,
   0-count hidden).
 - At 0 items, `selectedCategory` auto-advances (or hides grid for `"All Clean"`) and clears search.
-  `.searchable` filters by name, email (ignoring invisible directional/zero-width marks),
+  `.searchable` filters across all 6 categories by name, email (ignoring invisible
+  directional/zero-width marks),
   raw/stripped digits (including phone extensions and `ext`/`x`
   queries across single and extension-preserving multi-number fields/previews, including `, ext.`,
   `, (ext. ...)`, ASCII/fullwidth `, [ext. ...]`, and `;ext=`), label, country/calling code,

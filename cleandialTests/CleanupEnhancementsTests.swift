@@ -8981,4 +8981,83 @@ struct CleanupEnhancementsTests {
     #expect(distinctErasGroup.mergeOperation.survivorMutableContact.dates.count == 7)
     #expect(distinctErasGroup.mergedPreview.extraFieldsCount == 5)
   }
+
+  @MainActor
+  @Test
+  func liveSearchMatchesContactEmailsAcrossFormatNumbersCountryCodesAndInvalidCategories() async {
+    let formatCard = makeTestCNContact(
+      givenName: "Nadia",
+      familyName: "Vance",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550171")],
+      emails: [(label: CNLabelWork, value: "nadia\u{200E}@orbit-labs.io")]
+    )
+    let countryCard = makeTestCNContact(
+      givenName: "Tariq",
+      familyName: "Malik",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "415-555-0172")],
+      emails: [(label: CNLabelHome, value: "tariq@pinecrest.org")]
+    )
+    let invalidCard = makeTestCNContact(
+      givenName: "Soren",
+      familyName: "Lind",
+      phones: [(label: CNLabelWork, value: "12345")],
+      emails: [(label: CNLabelWork, value: "soren@nordic-design.se")]
+    )
+
+    let mockStore = EnhancementMockStore()
+    mockStore.allRecords = [
+      .phoneEntry(
+        Contact(
+          deviceContact: formatCard,
+          devicePhoneNumber: formatCard.phoneNumbers[0],
+          defaultRegionCode: "US"
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: countryCard,
+          devicePhoneNumber: countryCard.phoneNumbers[0],
+          defaultRegionCode: "US"
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: invalidCard,
+          devicePhoneNumber: invalidCard.phoneNumbers[0],
+          defaultRegionCode: "US"
+        )
+      ),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      analytics: EnhancementMockAnalytics(),
+      preferences: preferences,
+      ignoredStore: ignoredStore
+    )
+    await viewModel.getContacts()
+
+    #expect(viewModel.contactsNeedingFormatting.count == 1)
+    #expect(viewModel.countryCodeItems.count == 1)
+    #expect(viewModel.invalidNumberItems.count == 1)
+
+    viewModel.searchText = "nadia@orbit-labs.io"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.name) == ["Nadia Vance"])
+    #expect(viewModel.filteredReadyCountryCodeItems.isEmpty)
+    #expect(viewModel.filteredInvalidNumberItems.isEmpty)
+
+    viewModel.searchText = "pinecrest.org"
+    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
+    #expect(viewModel.filteredReadyCountryCodeItems.map(\.contact.name) == ["Tariq Malik"])
+    #expect(viewModel.filteredInvalidNumberItems.isEmpty)
+
+    viewModel.searchText = "soren@nordic-design.se"
+    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
+    #expect(viewModel.filteredReadyCountryCodeItems.isEmpty)
+    #expect(viewModel.filteredInvalidNumberItems.map(\.contact.name) == ["Soren Lind"])
+  }
 }
