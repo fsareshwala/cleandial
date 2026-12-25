@@ -231,8 +231,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   labels +
   checkmarks), phone/email/address toggles (canonical invisible-cleaned email and address keys
   across primary switches, saving clean invisible-stripped survivor emails/URLs, keeping `>= 1`
-  contact point, and reconciling `DuplicateMergeCustomization` exclusion sets with the effective
-  `MergedContactPreview` inclusion state across safeguard restores and refreshes),
+  contact point, and reconciling `DuplicateMergeCustomization` winner IDs and exclusion sets with
+  the effective `MergedContactPreview` state across external contact edits, safeguard restores, and
+  refreshes),
   and **Reset**. Both `"Merge N Duplicate Groups"` and single-group
   `"Merge These N Cards"` CTAs (disabled during active scans) snapshot confirmed target
   IDs/signatures at confirmation-dialog presentation time (reconciling or auto-dismissing across

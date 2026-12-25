@@ -203,9 +203,15 @@ struct DuplicateGroupDetailSheet: View {
   }
 
   private var distinctNamedSourceCards: [DuplicateSourceCardSummary] {
+    return Self.makeDistinctNamedSourceCards(from: group.sourceSummaries)
+  }
+
+  static func makeDistinctNamedSourceCards(
+    from summaries: [DuplicateSourceCardSummary]
+  ) -> [DuplicateSourceCardSummary] {
     var seenNames: Set<String> = []
     var unique: [DuplicateSourceCardSummary] = []
-    for summary in group.sourceSummaries {
+    for summary in summaries {
       guard let candidateName = summary.selectableName else {
         continue
       }
@@ -218,6 +224,52 @@ struct DuplicateGroupDetailSheet: View {
     }
 
     return unique
+  }
+
+  static func resolvedPreferredNameCardID(
+    from summaries: [DuplicateSourceCardSummary],
+    preferredNameSourceID: String?
+  ) -> String? {
+    let distinctCards = makeDistinctNamedSourceCards(from: summaries)
+    guard distinctCards.count >= 2, let preferredID = preferredNameSourceID else {
+      return nil
+    }
+
+    if distinctCards.contains(where: { return $0.id == preferredID }) {
+      return preferredID
+    }
+
+    guard
+      let chosenSummary = summaries.first(where: { return $0.id == preferredID }),
+      let rawName = chosenSummary.selectableName
+    else {
+      return nil
+    }
+
+    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(rawName)
+    guard !trimmed.isEmpty else {
+      return nil
+    }
+
+    return distinctCards.first { card in
+      return CountryCodeResolver.trimInvisibleAndWhitespace(card.selectableName ?? "") == trimmed
+    }?.id
+  }
+
+  static func resolvedPreferredPhotoCardID(
+    from summaries: [DuplicateSourceCardSummary],
+    preferredPhotoSourceID: String?
+  ) -> String? {
+    let photoCards = makePhotoBearingSourceCards(from: summaries)
+    guard
+      photoCards.count >= 2,
+      let preferredID = preferredPhotoSourceID,
+      photoCards.contains(where: { return $0.id == preferredID })
+    else {
+      return nil
+    }
+
+    return preferredID
   }
 
   struct IndexedPhotoSourceCard: Identifiable, Equatable {
@@ -377,21 +429,42 @@ struct DuplicateGroupDetailSheet: View {
   }
 
   private var winnerCustomizationSection: some View {
-    Section("Customize Winning Details") {
+    let activeNameID = Self.resolvedPreferredNameCardID(
+      from: group.sourceSummaries,
+      preferredNameSourceID: group.customization.preferredNameSourceID
+    )
+    let activePhotoID = Self.resolvedPreferredPhotoCardID(
+      from: group.sourceSummaries,
+      preferredPhotoSourceID: group.customization.preferredPhotoSourceID
+    )
+
+    return Section("Customize Winning Details") {
       if distinctNamedSourceCards.count >= 2 {
         Menu {
-          Button("Automatic (\(defaultNameLabel))") {
+          Button {
             var next = group.synchronizedCustomization()
             next.preferredNameSourceID = nil
             onUpdateCustomization(next)
+          } label: {
+            if activeNameID == nil {
+              Label("Automatic (\(defaultNameLabel))", systemImage: "checkmark")
+            } else {
+              Text("Automatic (\(defaultNameLabel))")
+            }
           }
 
           ForEach(distinctNamedSourceCards) { card in
             if let selectableName = card.selectableName {
-              Button(selectableName) {
+              Button {
                 var next = group.synchronizedCustomization()
                 next.preferredNameSourceID = card.id
                 onUpdateCustomization(next)
+              } label: {
+                if activeNameID == card.id {
+                  Label(selectableName, systemImage: "checkmark")
+                } else {
+                  Text(selectableName)
+                }
               }
             }
           }
@@ -418,7 +491,7 @@ struct DuplicateGroupDetailSheet: View {
             next.preferredPhotoSourceID = nil
             onUpdateCustomization(next)
           } label: {
-            if group.customization.preferredPhotoSourceID == nil {
+            if activePhotoID == nil {
               Label("Automatic (\(defaultPhotoCardLabel))", systemImage: "checkmark")
             } else {
               Text("Automatic (\(defaultPhotoCardLabel))")
@@ -431,7 +504,7 @@ struct DuplicateGroupDetailSheet: View {
               next.preferredPhotoSourceID = entry.id
               onUpdateCustomization(next)
             } label: {
-              if group.customization.preferredPhotoSourceID == entry.id {
+              if activePhotoID == entry.id {
                 Label(entry.menuTitle, systemImage: "checkmark")
               } else {
                 Text(entry.menuTitle)

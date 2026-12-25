@@ -123,10 +123,55 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     return parts.sorted().joined(separator: "|")
   }
 
-  /// Returns a copy of `customization` whose exclusion sets match `mergedPreview`'s effective
-  /// `isIncluded` state so UI mutations never resurrect safeguard-cleared or stale exclusion keys.
+  /// Returns a copy of `customization` whose winner overrides and exclusion sets match the live
+  /// `sourceSummaries` and `mergedPreview` state so UI mutations never retain stale survivor,
+  /// name, or photo source IDs or resurrect safeguard-cleared exclusion keys.
   func synchronizedCustomization() -> DuplicateMergeCustomization {
     var synced = customization
+    let validCardIDs = Set(sourceSummaries.map(\.id)).union(sourceContacts.map(\.identifier))
+    if let preferredSurvivor = synced.preferredSurvivorID,
+      !validCardIDs.contains(preferredSurvivor)
+    {
+      synced.preferredSurvivorID = nil
+    }
+
+    var distinctNames: Set<String> = []
+    var namedCardIDs: Set<String> = []
+    for summary in sourceSummaries {
+      if let rawName = summary.selectableName {
+        let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(rawName)
+        if !trimmed.isEmpty {
+          distinctNames.insert(trimmed)
+          namedCardIDs.insert(summary.id)
+        }
+      }
+    }
+
+    if distinctNames.count < 2 {
+      synced.preferredNameSourceID = nil
+    } else if let preferredName = synced.preferredNameSourceID,
+      !namedCardIDs.contains(preferredName)
+    {
+      synced.preferredNameSourceID = nil
+    }
+
+    let photoCardIDs = Set(
+      sourceSummaries.compactMap { summary in
+        if summary.hasPhoto {
+          return summary.id
+        } else {
+          return nil
+        }
+      }
+    )
+    if photoCardIDs.count < 2 {
+      synced.preferredPhotoSourceID = nil
+    } else if let preferredPhoto = synced.preferredPhotoSourceID,
+      !photoCardIDs.contains(preferredPhoto)
+    {
+      synced.preferredPhotoSourceID = nil
+    }
+
     synced.excludedPhoneKeys = Set(
       mergedPreview.phones.compactMap { item in
         if item.isIncluded {
@@ -1351,12 +1396,16 @@ enum ContactMerger {
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> DuplicateGroup {
     var ranked = rankContactsForSurvivorship(contacts)
+    var reconciledCustomization = customization
     if let preferredID = customization.preferredSurvivorID,
-      let preferredIndex = ranked.firstIndex(where: { $0.identifier == preferredID }),
-      preferredIndex > 0
+      let preferredIndex = ranked.firstIndex(where: { $0.identifier == preferredID })
     {
-      let chosen = ranked.remove(at: preferredIndex)
-      ranked.insert(chosen, at: 0)
+      if preferredIndex > 0 {
+        let chosen = ranked.remove(at: preferredIndex)
+        ranked.insert(chosen, at: 0)
+      }
+    } else {
+      reconciledCustomization.preferredSurvivorID = nil
     }
 
     let survivor = ranked[0]
@@ -1365,7 +1414,7 @@ enum ContactMerger {
     let (mergedMutable, photoDonorID, preview, effectiveCustomization) = synthesizeMergedContact(
       survivor: survivor,
       absorbed: absorbed,
-      customization: customization,
+      customization: reconciledCustomization,
       defaultRegionCode: defaultRegionCode,
       pinnedRegionCodes: pinnedRegionCodes,
       countryProfile: countryProfile,
@@ -2399,12 +2448,43 @@ enum ContactMerger {
     let automaticDisplayName = displayTitle(for: automaticSnapshot)
 
     let allGroupCards = [survivor] + absorbed
+    let reconciledPreferredSurvivorID: String?
+    if let preferredSurvivor = customization.preferredSurvivorID,
+      allGroupCards.contains(where: { return $0.identifier == preferredSurvivor })
+    {
+      reconciledPreferredSurvivorID = preferredSurvivor
+    } else {
+      reconciledPreferredSurvivorID = nil
+    }
+
+    var distinctSelectableNames: Set<String> = []
+    for card in allGroupCards {
+      if let candidateName = selectableIdentityName(for: card) {
+        let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(candidateName)
+        if !trimmed.isEmpty {
+          distinctSelectableNames.insert(trimmed)
+        }
+      }
+    }
+
+    let reconciledPreferredNameSourceID: String?
+    if distinctSelectableNames.count >= 2,
+      let preferredNameID = customization.preferredNameSourceID,
+      let nameCard = allGroupCards.first(where: { return $0.identifier == preferredNameID }),
+      let candidateName = selectableIdentityName(for: nameCard),
+      !CountryCodeResolver.trimInvisibleAndWhitespace(candidateName).isEmpty
+    {
+      reconciledPreferredNameSourceID = preferredNameID
+    } else {
+      reconciledPreferredNameSourceID = nil
+    }
+
     var winningPersonNameCard = survivor
     var winningOrgNameCard = survivor
 
     // Override winning person or organization identity when explicitly chosen by the user, without
     // wiping populated person name fields when an organization or nameless card is selected.
-    if let preferredNameID = customization.preferredNameSourceID,
+    if let preferredNameID = reconciledPreferredNameSourceID,
       let nameSource = allGroupCards.first(where: { return $0.identifier == preferredNameID })
     {
       let sourcePrefix = safeString(nameSource, key: CNContactNamePrefixKey) { $0.namePrefix }
@@ -2721,11 +2801,24 @@ enum ContactMerger {
     }
 
     // 3. Photo preservation (honoring explicit preferredPhotoSourceID when customized, or automatic fallback)
+    let photoBearingGroupCards = allGroupCards.filter { card in
+      return hasPhotoAvailable(card)
+    }
+    let reconciledPreferredPhotoSourceID: String?
+    if photoBearingGroupCards.count >= 2,
+      let preferredPhotoID = customization.preferredPhotoSourceID,
+      photoBearingGroupCards.contains(where: { return $0.identifier == preferredPhotoID })
+    {
+      reconciledPreferredPhotoSourceID = preferredPhotoID
+    } else {
+      reconciledPreferredPhotoSourceID = nil
+    }
+
     var photoDonorID: String?
     var resultingHasPhoto = hasPhotoAvailable(survivor)
-    if let preferredPhotoID = customization.preferredPhotoSourceID,
-      let chosenPhotoCard = ([survivor] + absorbed).first(where: {
-        $0.identifier == preferredPhotoID && hasPhotoAvailable($0)
+    if let preferredPhotoID = reconciledPreferredPhotoSourceID,
+      let chosenPhotoCard = photoBearingGroupCards.first(where: {
+        return $0.identifier == preferredPhotoID
       })
     {
       resultingHasPhoto = true
@@ -3259,6 +3352,9 @@ enum ContactMerger {
     }
 
     var effectiveCustomization = customization
+    effectiveCustomization.preferredSurvivorID = reconciledPreferredSurvivorID
+    effectiveCustomization.preferredNameSourceID = reconciledPreferredNameSourceID
+    effectiveCustomization.preferredPhotoSourceID = reconciledPreferredPhotoSourceID
     effectiveCustomization.excludedPhoneKeys = effectiveExcludedPhones
     effectiveCustomization.excludedEmailKeys = effectiveExcludedEmails
     effectiveCustomization.excludedAddressKeys = effectiveExcludedAddresses
@@ -3736,6 +3832,11 @@ enum ContactMerger {
     let org = safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
     if !org.isEmpty {
       return org
+    }
+
+    let nickname = safeString(contact, key: CNContactNicknameKey) { $0.nickname }
+    if !nickname.isEmpty {
+      return nickname
     }
 
     return nil

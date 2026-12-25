@@ -11000,4 +11000,180 @@ struct CleanupEnhancementsTests {
     #expect(cityVsStreetGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2)
     #expect(Set(cityVsStreetGroup.mergedPreview.addresses.map(\.selectionKey)).count == 2)
   }
+
+  @Test
+  @MainActor
+  func staleDuplicateWinnerOverridesClearAcrossExternalEditsAndSynchronizePreviewCheckmarks()
+    async throws
+  {
+    func makeEditableCard(
+      identifierCard: CNContact? = nil,
+      givenName: String,
+      familyName: String,
+      organizationName: String = "",
+      nickname: String = "",
+      phone: String = "+1 415-555-0192",
+      email: String? = nil,
+      photoBytes: [UInt8]? = nil
+    ) -> CNContact {
+      let mutable: CNMutableContact
+      if let identifierCard {
+        mutable = identifierCard.mutableCopy() as! CNMutableContact
+      } else {
+        mutable = CNMutableContact()
+      }
+
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.organizationName = organizationName
+      mutable.nickname = nickname
+      mutable.phoneNumbers = [
+        CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: phone))
+      ]
+      if let email {
+        mutable.emailAddresses = [
+          CNLabeledValue(label: CNLabelWork, value: email as NSString)
+        ]
+      } else {
+        mutable.emailAddresses = []
+      }
+
+      if let photoBytes {
+        mutable.imageData = Data(photoBytes)
+      } else {
+        mutable.imageData = nil
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. 3-card duplicate group: pick Card 3 for Winning Photo & Winning Name, then simulate an
+    // external iOS Contacts edit removing Card 3's photo and clearing Card 3's name/org/nickname
+    // while Cards 1 & 2 still have 2 photos and 2 distinct names. Both overrides clear to nil,
+    // checkmarks return to Automatic, and no phantom "Customized" / "Reset" state remains.
+    let card1 = makeEditableCard(
+      givenName: "Robert",
+      familyName: "Mercer",
+      email: "robert@mercer.io",
+      photoBytes: [0x01, 0x02]
+    )
+    let card2 = makeEditableCard(
+      givenName: "Rob",
+      familyName: "Mercer",
+      photoBytes: [0x03, 0x04]
+    )
+    let card3 = makeEditableCard(
+      givenName: "Bobby",
+      familyName: "Mercer",
+      nickname: "Bob",
+      photoBytes: [0x05, 0x06]
+    )
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+    store.allRecords =
+      makePhoneContacts(from: card1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: card2).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: card3).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let initialGroup = try #require(viewModel.duplicateGroups.first)
+    var custom = DuplicateMergeCustomization()
+    custom.preferredNameSourceID = card3.identifier
+    custom.preferredPhotoSourceID = card3.identifier
+    viewModel.updateDuplicateGroupCustomization(custom, for: initialGroup.id)
+
+    let customizedGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(!customizedGroup.customization.isDefault)
+    #expect(customizedGroup.customization.preferredNameSourceID == card3.identifier)
+    #expect(customizedGroup.customization.preferredPhotoSourceID == card3.identifier)
+    #expect(
+      DuplicateGroupDetailSheet.resolvedPreferredNameCardID(
+        from: customizedGroup.sourceSummaries,
+        preferredNameSourceID: customizedGroup.customization.preferredNameSourceID
+      ) == card3.identifier
+    )
+    #expect(
+      DuplicateGroupDetailSheet.resolvedPreferredPhotoCardID(
+        from: customizedGroup.sourceSummaries,
+        preferredPhotoSourceID: customizedGroup.customization.preferredPhotoSourceID
+      ) == card3.identifier
+    )
+
+    // External edit clears Card 3's photo, person name, org name, and nickname.
+    let editedCard3 = makeEditableCard(
+      identifierCard: card3,
+      givenName: "",
+      familyName: "",
+      organizationName: "",
+      nickname: "",
+      photoBytes: nil
+    )
+    store.allRecords =
+      makePhoneContacts(from: card1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: card2).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: editedCard3).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    let refreshedGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(refreshedGroup.customization.preferredNameSourceID == nil)
+    #expect(refreshedGroup.customization.preferredPhotoSourceID == nil)
+    #expect(refreshedGroup.customization.isDefault)
+    #expect(refreshedGroup.synchronizedCustomization().isDefault)
+    #expect(
+      DuplicateGroupDetailSheet.resolvedPreferredNameCardID(
+        from: refreshedGroup.sourceSummaries,
+        preferredNameSourceID: refreshedGroup.customization.preferredNameSourceID
+      ) == nil
+    )
+    #expect(
+      DuplicateGroupDetailSheet.resolvedPreferredPhotoCardID(
+        from: refreshedGroup.sourceSummaries,
+        preferredPhotoSourceID: refreshedGroup.customization.preferredPhotoSourceID
+      ) == nil
+    )
+
+    // 2. Also verify stale missing preferredSurvivorID and < 2 remaining photo/name cards clear to
+    // nil cleanly in ContactMerger and synchronizedCustomization().
+    let singlePhotoCardB = makeEditableCard(
+      identifierCard: card2,
+      givenName: "Robert",
+      familyName: "Mercer",
+      photoBytes: nil
+    )
+    let twoCardGroup = try #require(
+      DuplicateDetector.detectGroups(from: [card1, singlePhotoCardB], defaultRegionCode: "US").first
+    )
+
+    var staleAllThree = DuplicateMergeCustomization()
+    staleAllThree.preferredSurvivorID = "missing-contact-id"
+    staleAllThree.preferredNameSourceID = singlePhotoCardB.identifier
+    staleAllThree.preferredPhotoSourceID = card1.identifier
+
+    let reconciledTwoCard = ContactMerger.rebuildDuplicateGroup(
+      twoCardGroup,
+      with: staleAllThree,
+      defaultRegionCode: "US"
+    )
+    #expect(reconciledTwoCard.customization.preferredSurvivorID == nil)
+    #expect(reconciledTwoCard.customization.preferredNameSourceID == nil)
+    #expect(reconciledTwoCard.customization.preferredPhotoSourceID == nil)
+    #expect(reconciledTwoCard.customization.isDefault)
+
+    var directMutatedGroup = twoCardGroup
+    directMutatedGroup.customization = staleAllThree
+    #expect(directMutatedGroup.synchronizedCustomization().isDefault)
+  }
 }
