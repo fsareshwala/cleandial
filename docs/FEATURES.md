@@ -254,7 +254,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   across vCard round-trips while preserving BCE era `0` and non-Gregorian eras, recognizing official
   ISO 3166-1 / CLDR postal
   territories outside `PhoneNumberKit`, normalizing `"UK"` → `"GB"`, falling back to `country` on
-  unrecognized placeholder codes like `"ZZ"`, and treating whitespace- or invisible-format-only
+  unrecognized placeholder codes like `"ZZ"`, deduplicating identical partial postal addresses
+  while rejecting `subAdministrativeArea` conflicts so preview rows keep unique `selectionKey`s, and
+  treating whitespace- or invisible-format-only
   postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],
   `.organization` → `.person`
   normalization, distinct field unions, and `AGENTS.md §3` lazy full-res photos), atomically

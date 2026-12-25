@@ -3552,12 +3552,18 @@ enum ContactMerger {
     _ a: CNPostalAddress,
     _ b: CNPostalAddress
   ) -> Bool {
+    if isPostalAddressCompletelyEmpty(a) || isPostalAddressCompletelyEmpty(b) {
+      return false
+    }
+
     let streetA = foldToken(a.street)
     let streetB = foldToken(b.street)
     let subLocalityA = foldToken(a.subLocality)
     let subLocalityB = foldToken(b.subLocality)
     let cityA = foldToken(a.city)
     let cityB = foldToken(b.city)
+    let subAdminA = foldToken(a.subAdministrativeArea)
+    let subAdminB = foldToken(b.subAdministrativeArea)
     let stateA = foldToken(a.state)
     let stateB = foldToken(b.state)
     let zipA = foldToken(a.postalCode)
@@ -3565,7 +3571,8 @@ enum ContactMerger {
     let countryA = canonicalPostalCountryKey(a)
     let countryB = canonicalPostalCountryKey(b)
 
-    // Conflicting non-empty state, postal code, country, or city always represent distinct locations.
+    // Conflicting non-empty state, postal code, country, city, sub-administrative area, or
+    // sub-locality always represent distinct locations.
     if !stateA.isEmpty && !stateB.isEmpty && stateA != stateB {
       return false
     }
@@ -3582,8 +3589,18 @@ enum ContactMerger {
       return false
     }
 
+    if !subAdminA.isEmpty && !subAdminB.isEmpty && subAdminA != subAdminB {
+      return false
+    }
+
     if !subLocalityA.isEmpty && !subLocalityB.isEmpty && subLocalityA != subLocalityB {
       return false
+    }
+
+    // Identical non-empty canonical address tuples always represent the same location and must
+    // collapse so MergedContactPreview never emits duplicate selectionKey rows.
+    if canonicalPostalAddressSelectionKey(a) == canonicalPostalAddressSelectionKey(b) {
+      return true
     }
 
     if !streetA.isEmpty && streetA == streetB {
@@ -3601,11 +3618,14 @@ enum ContactMerger {
         if (!stateA.isEmpty && stateA == stateB)
           || (!zipA.isEmpty && zipA == zipB)
           || (!countryA.isEmpty && countryA == countryB)
+          || (!subAdminA.isEmpty && subAdminA == subAdminB)
+          || (!subLocalityA.isEmpty && subLocalityA == subLocalityB)
         {
           return true
         }
       } else if cityA.isEmpty && cityB.isEmpty && !countryA.isEmpty && countryA == countryB
-        && stateA == stateB && subLocalityA == subLocalityB && zipA == zipB
+        && stateA == stateB && subAdminA == subAdminB && subLocalityA == subLocalityB
+        && zipA == zipB
       {
         return true
       }
@@ -3688,6 +3708,11 @@ enum ContactMerger {
   }
 
   static func canonicalPostalAddressSelectionKey(_ address: CNPostalAddress) -> String {
+    var countrySlot = canonicalPostalCountryKey(address)
+    if countrySlot.isEmpty {
+      countrySlot = foldToken(address.isoCountryCode)
+    }
+
     let components = [
       foldToken(address.street),
       foldToken(address.subLocality),
@@ -3695,7 +3720,7 @@ enum ContactMerger {
       foldToken(address.subAdministrativeArea),
       foldToken(address.state),
       foldToken(address.postalCode),
-      canonicalPostalCountryKey(address),
+      countrySlot,
     ]
     return components.joined(separator: "|")
   }

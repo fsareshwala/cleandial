@@ -10843,4 +10843,161 @@ struct CleanupEnhancementsTests {
       #expect(noVsSGResolution.confidence == .needsReview)
     }
   }
+
+  @Test
+  func postalAddressMergeDeduplicatesIdenticalPartialsAndRejectsSubAdministrativeAreaConflicts()
+    throws
+  {
+    func makeAddressCard(
+      givenName: String = "Jordan",
+      familyName: String = "Taylor",
+      phone: String = "+1 415-555-0188",
+      label: String? = CNLabelHome,
+      configure: (CNMutablePostalAddress) -> Void
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.phoneNumbers = [
+        CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: phone))
+      ]
+      let address = CNMutablePostalAddress()
+      configure(address)
+      mutable.postalAddresses = [
+        CNLabeledValue(label: label, value: address.copy() as! CNPostalAddress)
+      ]
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Conflicting subAdministrativeArea values ("Santa Clara" vs "San Mateo") never merge and
+    // drop the absorbed card's subAdministrativeArea—across street-bearing, city+state, and
+    // country-level addresses—and remain independently toggleable in MergedContactPreview.
+    let santaClaraStreet = makeAddressCard(label: CNLabelHome) { addr in
+      addr.street = "100 El Camino Real"
+      addr.subAdministrativeArea = "Santa Clara County"
+      addr.state = "CA"
+      addr.country = "USA"
+      addr.isoCountryCode = "US"
+    }
+    let sanMateoStreet = makeAddressCard(label: CNLabelWork) { addr in
+      addr.street = "100 El Camino Real"
+      addr.subAdministrativeArea = "San Mateo County"
+      addr.state = "CA"
+      addr.country = "USA"
+      addr.isoCountryCode = "US"
+    }
+    let countyConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [santaClaraStreet, sanMateoStreet],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let countyMergedAddresses = countyConflictGroup.mergeOperation.survivorMutableContact
+      .postalAddresses
+    #expect(countyMergedAddresses.count == 2)
+    let subAdmins = Set(countyMergedAddresses.map { $0.value.subAdministrativeArea })
+    #expect(subAdmins == ["Santa Clara County", "San Mateo County"])
+    let countyPreviewKeys = countyConflictGroup.mergedPreview.addresses.map(\.selectionKey)
+    #expect(Set(countyPreviewKeys).count == 2)
+
+    // Toggling one county address off leaves the other county address included.
+    var excludeFirstCounty = countyConflictGroup.synchronizedCustomization()
+    excludeFirstCounty.excludedAddressKeys = [countyPreviewKeys[0]]
+    let toggledCountyGroup = ContactMerger.rebuildDuplicateGroup(
+      countyConflictGroup,
+      with: excludeFirstCounty,
+      defaultRegionCode: "US"
+    )
+    #expect(!toggledCountyGroup.mergedPreview.addresses[0].isIncluded)
+    #expect(toggledCountyGroup.mergedPreview.addresses[1].isIncluded)
+    #expect(toggledCountyGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 1)
+
+    // Streetless city+state with conflicting subAdministrativeArea also stays separate.
+    let countyCityA = makeAddressCard { addr in
+      addr.city = "Palo Alto"
+      addr.subAdministrativeArea = "Santa Clara"
+      addr.state = "CA"
+    }
+    let countyCityB = makeAddressCard { addr in
+      addr.city = "Palo Alto"
+      addr.subAdministrativeArea = "San Mateo"
+      addr.state = "CA"
+    }
+    let streetlessCountyGroup = try #require(
+      DuplicateDetector.detectGroups(from: [countyCityA, countyCityB], defaultRegionCode: "US")
+        .first
+    )
+    #expect(
+      streetlessCountyGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2
+    )
+
+    // 2. Identical partial postal addresses without street and country (city-only, ZIP-only,
+    // state-only, subLocality-only, subAdministrativeArea-only, and city+state) deduplicate into a
+    // single merged address (preserving richer labels) with unique selectionKeys.
+    let identicalPartialConfigurators: [(CNMutablePostalAddress) -> Void] = [
+      { addr in
+        addr.city = "San Francisco"
+      },
+      { addr in
+        addr.postalCode = "94107"
+      },
+      { addr in
+        addr.state = "CA"
+      },
+      { addr in
+        addr.subLocality = "SoMa"
+      },
+      { addr in
+        addr.subAdministrativeArea = "Santa Clara County"
+      },
+      { addr in
+        addr.city = "San Francisco"
+        addr.state = "CA"
+      },
+    ]
+
+    for configure in identicalPartialConfigurators {
+      let cardA = makeAddressCard(label: nil, configure: configure)
+      let cardB = makeAddressCard(label: CNLabelWork, configure: configure)
+      let group = try #require(
+        DuplicateDetector.detectGroups(from: [cardA, cardB], defaultRegionCode: "US").first
+      )
+      #expect(group.mergeOperation.survivorMutableContact.postalAddresses.count == 1)
+      #expect(group.mergeOperation.survivorMutableContact.postalAddresses[0].label == CNLabelWork)
+      #expect(group.mergedPreview.addresses.count == 1)
+    }
+
+    // 3. Genuinely distinct partial addresses and uncorroborated single-field partials vs
+    // street-bearing addresses remain separate with distinct selectionKeys.
+    let distinctCityA = makeAddressCard { addr in
+      addr.city = "San Francisco"
+    }
+    let distinctCityB = makeAddressCard { addr in
+      addr.city = "Oakland"
+    }
+    let distinctCitiesGroup = try #require(
+      DuplicateDetector.detectGroups(from: [distinctCityA, distinctCityB], defaultRegionCode: "US")
+        .first
+    )
+    #expect(distinctCitiesGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2)
+    #expect(Set(distinctCitiesGroup.mergedPreview.addresses.map(\.selectionKey)).count == 2)
+
+    let cityOnlyCard = makeAddressCard(label: CNLabelWork) { addr in
+      addr.city = "San Francisco"
+    }
+    let streetAndCityCard = makeAddressCard(label: CNLabelHome) { addr in
+      addr.street = "500 Howard St"
+      addr.city = "San Francisco"
+      addr.state = "CA"
+      addr.postalCode = "94105"
+    }
+    let cityVsStreetGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [cityOnlyCard, streetAndCityCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(cityVsStreetGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2)
+    #expect(Set(cityVsStreetGroup.mergedPreview.addresses.map(\.selectionKey)).count == 2)
+  }
 }
