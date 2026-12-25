@@ -2504,7 +2504,7 @@ enum ContactMerger {
         nameSource.isKeyAvailable(CNContactTypeKey) && nameSource.contactType == .organization
 
       if (sourceIsOrgCard && !sourceOrg.isEmpty)
-        || (!sourceHasStructuredPersonName && !sourceOrg.isEmpty)
+        || (!sourceHasStructuredPersonName && sourceNickname.isEmpty && !sourceOrg.isEmpty)
       {
         winningOrgNameCard = nameSource
         if survivor.isKeyAvailable(CNContactOrganizationNameKey) {
@@ -2606,6 +2606,11 @@ enum ContactMerger {
         }
 
         merged.nickname = sourceNickname
+
+        if !sourceOrg.isEmpty && survivor.isKeyAvailable(CNContactOrganizationNameKey) {
+          winningOrgNameCard = nameSource
+          merged.organizationName = sourceOrg
+        }
 
         if survivor.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .person
@@ -3856,38 +3861,43 @@ enum ContactMerger {
     return components.joined(separator: "|")
   }
 
-  private static func selectableIdentityName(for contact: CNContact) -> String? {
-    if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
+  static func selectableIdentityName(for contact: CNContact) -> String? {
+    let cleaned = CNMutableContact()
+    if contact.isKeyAvailable(CNContactTypeKey) {
+      cleaned.contactType = contact.contactType
+    }
+
+    cleaned.namePrefix = safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
+    cleaned.givenName = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
+    cleaned.middleName = safeString(contact, key: CNContactMiddleNameKey) { $0.middleName }
+    cleaned.familyName = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
+    cleaned.nameSuffix = safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
+    cleaned.nickname = safeString(contact, key: CNContactNicknameKey) { $0.nickname }
+    cleaned.organizationName = safeString(contact, key: CNContactOrganizationNameKey) {
+      $0.organizationName
+    }
+
+    if let formatted = CNContactFormatter.string(from: cleaned, style: .fullName) {
       let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(formatted)
       if !trimmed.isEmpty {
         return trimmed
       }
     }
 
-    let org = safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
-    if !org.isEmpty {
-      return org
+    if !cleaned.organizationName.isEmpty {
+      return cleaned.organizationName
     }
 
-    let nickname = safeString(contact, key: CNContactNicknameKey) { $0.nickname }
-    if !nickname.isEmpty {
-      return nickname
+    if !cleaned.nickname.isEmpty {
+      return cleaned.nickname
     }
 
     return nil
   }
 
   private static func displayTitle(for contact: CNContact) -> String {
-    if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
-      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(formatted)
-      if !trimmed.isEmpty {
-        return trimmed
-      }
-    }
-
-    let org = safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
-    if !org.isEmpty {
-      return org
+    if let identity = selectableIdentityName(for: contact) {
+      return identity
     }
 
     if contact.isKeyAvailable(CNContactEmailAddressesKey) {

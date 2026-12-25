@@ -1568,7 +1568,7 @@ struct CleanupEnhancementsTests {
     #expect(!surnameNicknameGroup.isChecked)
   }
 
-  @Test func winningNameOnPersonTypedBusinessCardWithNicknameAppliesOrganizationWithoutWipingName() {
+  @Test func winningNameOnPersonTypedBusinessCardWithNicknameMatchesSelectableIdentityAndOrgCardPreservesPersonFields() {
     let personSurvivor = makeTestCNContact(
       givenName: "Sarah",
       familyName: "Connor",
@@ -1586,6 +1586,7 @@ struct CleanupEnhancementsTests {
       )
     ]
     let nicknamedBusinessCard = nicknamedBusinessMutable.copy() as! CNContact
+    #expect(ContactMerger.selectableIdentityName(for: nicknamedBusinessCard) == "Plumber")
 
     let group = try! #require(
       DuplicateDetector.detectGroups(
@@ -1601,12 +1602,42 @@ struct CleanupEnhancementsTests {
       defaultRegionCode: "US"
     )
 
-    #expect(customized.mergedPreview.displayName == "Acme Plumbing")
-    #expect(customized.mergeOperation.survivorMutableContact.contactType == .organization)
+    #expect(customized.mergedPreview.displayName == "Plumber")
+    #expect(customized.mergeOperation.survivorMutableContact.contactType == .person)
     #expect(customized.mergeOperation.survivorMutableContact.organizationName == "Acme Plumbing")
-    #expect(customized.mergeOperation.survivorMutableContact.givenName == "Sarah")
-    #expect(customized.mergeOperation.survivorMutableContact.familyName == "Connor")
+    #expect(customized.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(customized.mergeOperation.survivorMutableContact.familyName.isEmpty)
     #expect(customized.mergeOperation.survivorMutableContact.nickname == "Plumber")
+
+    // Conversely, an .organization card with both nickname and organizationName formats as
+    // "Acme Plumbing" and preserves person fields when chosen as Winning Name.
+    let orgTypedBusinessMutable = nicknamedBusinessMutable.mutableCopy() as! CNMutableContact
+    orgTypedBusinessMutable.contactType = .organization
+    let orgTypedBusinessCard = orgTypedBusinessMutable.copy() as! CNContact
+    #expect(ContactMerger.selectableIdentityName(for: orgTypedBusinessCard) == "Acme Plumbing")
+
+    let orgGroup = try! #require(
+      DuplicateDetector.detectGroups(
+        from: [personSurvivor, orgTypedBusinessCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    var orgCustom = DuplicateMergeCustomization()
+    orgCustom.preferredNameSourceID = orgTypedBusinessCard.identifier
+    let orgCustomized = ContactMerger.rebuildDuplicateGroup(
+      orgGroup,
+      with: orgCustom,
+      defaultRegionCode: "US"
+    )
+
+    #expect(orgCustomized.mergedPreview.displayName == "Acme Plumbing")
+    #expect(orgCustomized.mergeOperation.survivorMutableContact.contactType == .organization)
+    #expect(
+      orgCustomized.mergeOperation.survivorMutableContact.organizationName == "Acme Plumbing"
+    )
+    #expect(orgCustomized.mergeOperation.survivorMutableContact.givenName == "Sarah")
+    #expect(orgCustomized.mergeOperation.survivorMutableContact.familyName == "Connor")
+    #expect(orgCustomized.mergeOperation.survivorMutableContact.nickname == "Plumber")
   }
 
   @Test func contactMergerPreservesUnresolvedLocalLandlinesBesideForeignNumbersSharingDigits() {
@@ -12002,5 +12033,222 @@ struct CleanupEnhancementsTests {
     #expect(mergedOrgCopy.nickname == "Mom")
     #expect(mergedOrgCopy.organizationName == "Connor Security")
     #expect(customizedOrgGroup.mergedPreview.organizationSummary == "Connor Security")
+  }
+
+  @Test
+  func winningNameMaintainsOneToOneParityWithSelectableIdentityAcrossAllSixteenCardCombinations()
+    throws
+  {
+    let sharedPhone = "+1 415-555-0188"
+
+    // 1. Direct regression check: .person-typed business card with nickname = "Plumber" and
+    // organizationName = "Acme Plumbing" lists "Plumber" in Winning Name and produces "Plumber"
+    // (keeping contactType == .person and preserving organizationName = "Acme Plumbing") when
+    // chosen over either a named person card or an .organization card.
+    let plumberPersonMutable = CNMutableContact()
+    plumberPersonMutable.contactType = .person
+    plumberPersonMutable.nickname = "Plumber"
+    plumberPersonMutable.organizationName = "Acme Plumbing"
+    plumberPersonMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: sharedPhone))
+    ]
+    let plumberPersonCard = plumberPersonMutable.copy() as! CNContact
+    #expect(ContactMerger.selectableIdentityName(for: plumberPersonCard) == "Plumber")
+
+    let acmeOrgMutable = CNMutableContact()
+    acmeOrgMutable.contactType = .organization
+    acmeOrgMutable.nickname = "Plumber"
+    acmeOrgMutable.organizationName = "Acme Plumbing"
+    acmeOrgMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMain, value: CNPhoneNumber(stringValue: sharedPhone))
+    ]
+    acmeOrgMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "dispatch@acme.example" as NSString)
+    ]
+    let acmeOrgCard = acmeOrgMutable.copy() as! CNContact
+    #expect(ContactMerger.selectableIdentityName(for: acmeOrgCard) == "Acme Plumbing")
+
+    let businessGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeOrgCard, plumberPersonCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let distinctBusinessCards = DuplicateGroupDetailSheet.makeDistinctNamedSourceCards(
+      from: businessGroup.sourceSummaries
+    )
+    #expect(distinctBusinessCards.count == 2)
+    #expect(
+      Set(distinctBusinessCards.compactMap(\.selectableName)) == Set(["Acme Plumbing", "Plumber"])
+    )
+
+    var pickPlumberCustomization = DuplicateMergeCustomization()
+    pickPlumberCustomization.preferredNameSourceID = plumberPersonCard.identifier
+    let plumberWonGroup = ContactMerger.rebuildDuplicateGroup(
+      businessGroup,
+      with: pickPlumberCustomization,
+      defaultRegionCode: "US"
+    )
+    #expect(plumberWonGroup.mergedPreview.displayName == "Plumber")
+    #expect(
+      plumberWonGroup.synchronizedCustomization().preferredNameSourceID
+        == plumberPersonCard.identifier
+    )
+    #expect(
+      DuplicateGroupDetailSheet.resolvedPreferredNameCardID(
+        from: plumberWonGroup.sourceSummaries,
+        preferredNameSourceID: plumberWonGroup.customization.preferredNameSourceID
+      ) == plumberPersonCard.identifier
+    )
+    let plumberWonContact =
+      plumberWonGroup.mergeOperation.survivorMutableContact.copy() as! CNContact
+    #expect(CNContactFormatter.string(from: plumberWonContact, style: .fullName) == "Plumber")
+    #expect(plumberWonContact.contactType == .person)
+    #expect(plumberWonContact.nickname == "Plumber")
+    #expect(plumberWonContact.organizationName == "Acme Plumbing")
+
+    // 2. Exhaustive 16-combination matrix:
+    // (contactType: .person / .organization) x (structuredPersonName: false / true) x
+    // (nickname: false / true) x (organizationName: false / true), tested against BOTH a named
+    // .person reference card ("John Doe") and an .organization reference card ("Reference Corp"),
+    // plus invisible/whitespace-padded structured fields.
+    let personRefMutable = CNMutableContact()
+    personRefMutable.contactType = .person
+    personRefMutable.givenName = "John"
+    personRefMutable.familyName = "Doe"
+    personRefMutable.nickname = "JD"
+    personRefMutable.organizationName = "Reference Corp"
+    personRefMutable.phoneticGivenName = "ジョン"
+    personRefMutable.phoneticFamilyName = "ドウ"
+    personRefMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+    personRefMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "john@ref.example" as NSString)
+    ]
+    let personRefCard = personRefMutable.copy() as! CNContact
+
+    let orgRefMutable = CNMutableContact()
+    orgRefMutable.contactType = .organization
+    orgRefMutable.organizationName = "Reference Corp"
+    orgRefMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+    orgRefMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "hq@ref.example" as NSString)
+    ]
+    let orgRefCard = orgRefMutable.copy() as! CNContact
+
+    let contactTypes: [CNContactType] = [.person, .organization]
+    for contactType in contactTypes {
+      for hasStructuredPerson in [false, true] {
+        for hasNickname in [false, true] {
+          for hasOrganization in [false, true] {
+            let candidateMutable = CNMutableContact()
+            candidateMutable.contactType = contactType
+            if hasStructuredPerson {
+              candidateMutable.givenName = "Sarah"
+              candidateMutable.familyName = "Connor"
+            } else {
+              // Populate whitespace + invisible directional scalar when empty to verify cleaned
+              // parity between selectableIdentityName and synthesizeMergedContact.
+              candidateMutable.givenName = " \u{200E} "
+            }
+
+            if hasNickname {
+              candidateMutable.nickname = "Plumber"
+            }
+
+            if hasOrganization {
+              candidateMutable.organizationName = "Acme Plumbing"
+            }
+
+            candidateMutable.phoneNumbers = [
+              CNLabeledValue(
+                label: CNLabelWork,
+                value: CNPhoneNumber(stringValue: sharedPhone)
+              )
+            ]
+            let candidateCard = candidateMutable.copy() as! CNContact
+
+            let expectedIdentity: String?
+            if contactType == .organization {
+              if hasOrganization {
+                expectedIdentity = "Acme Plumbing"
+              } else if hasStructuredPerson {
+                expectedIdentity = "Sarah Connor"
+              } else if hasNickname {
+                expectedIdentity = "Plumber"
+              } else {
+                expectedIdentity = nil
+              }
+            } else {
+              if hasStructuredPerson {
+                expectedIdentity = "Sarah Connor"
+              } else if hasNickname {
+                expectedIdentity = "Plumber"
+              } else if hasOrganization {
+                expectedIdentity = "Acme Plumbing"
+              } else {
+                expectedIdentity = nil
+              }
+            }
+
+            let actualSelectable = ContactMerger.selectableIdentityName(for: candidateCard)
+            #expect(actualSelectable == expectedIdentity)
+
+            for referenceCard in [personRefCard, orgRefCard] {
+              let detectedGroup = try #require(
+                DuplicateDetector.detectGroups(
+                  from: [referenceCard, candidateCard],
+                  defaultRegionCode: "US"
+                ).first
+              )
+              var customization = DuplicateMergeCustomization()
+              customization.preferredNameSourceID = candidateCard.identifier
+              let rebuilt = ContactMerger.rebuildDuplicateGroup(
+                detectedGroup,
+                with: customization,
+                defaultRegionCode: "US"
+              )
+
+              if let expectedIdentity {
+                #expect(rebuilt.mergedPreview.displayName == expectedIdentity)
+                let mergedCopy =
+                  rebuilt.mergeOperation.survivorMutableContact.copy() as! CNContact
+                #expect(
+                  CNContactFormatter.string(from: mergedCopy, style: .fullName) == expectedIdentity
+                )
+                #expect(
+                  rebuilt.synchronizedCustomization().preferredNameSourceID
+                    == candidateCard.identifier
+                )
+                #expect(
+                  DuplicateGroupDetailSheet.resolvedPreferredNameCardID(
+                    from: rebuilt.sourceSummaries,
+                    preferredNameSourceID: rebuilt.customization.preferredNameSourceID
+                  ) == candidateCard.identifier
+                )
+              } else {
+                #expect(rebuilt.customization.preferredNameSourceID == nil)
+                #expect(rebuilt.synchronizedCustomization().preferredNameSourceID == nil)
+                #expect(
+                  DuplicateGroupDetailSheet.resolvedPreferredNameCardID(
+                    from: rebuilt.sourceSummaries,
+                    preferredNameSourceID: candidateCard.identifier
+                  ) == nil
+                )
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
