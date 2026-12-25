@@ -582,11 +582,18 @@ enum DuplicateDetector {
     if CountryCodeResolver.hasExplicitPlusPrefix(sanitized),
       !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
       let parsed = try? phoneNumberUtility.parse(
-        CountryCodeResolver.normalizeExtensionForParsing(sanitized),
+        CountryCodeResolver.normalizeExtensionForParsing(
+          sanitized,
+          phoneNumberUtility: phoneNumberUtility
+        ),
         withRegion: safeRegion,
         ignoreType: true
       ),
-      CountryCodeResolver.isValidExplicitPlusParse(parsed, forSanitized: sanitized)
+      CountryCodeResolver.isValidExplicitPlusParse(
+        parsed,
+        forSanitized: sanitized,
+        phoneNumberUtility: phoneNumberUtility
+      )
     {
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
       let ext = parsed.numberExtension ?? explicitExt

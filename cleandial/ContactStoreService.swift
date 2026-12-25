@@ -1518,7 +1518,10 @@ struct ContactStoreService: ContactStoreProviding {
         CountryCodeResolver.hasExplicitPlusPrefix(sanitized),
         !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
         let parsed = try? phoneNumberUtility.parse(
-          CountryCodeResolver.normalizeExtensionForParsing(sanitized),
+          CountryCodeResolver.normalizeExtensionForParsing(
+            sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          ),
           withRegion: safeRegion,
           ignoreType: true
         ),

@@ -65,11 +65,14 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `+0...` / `(+0)...` / `[+0]...`, non-CC `+(areaCode)` / `(+areaCode)` / `+[areaCode]` /
   `[+areaCode]` or cross-mismatched prefixes, unsplit ASCII/Unicode tilde (`~`, `⁓`, `∼`, `～`,
   `˜`, `〜`, `〰`) line or extension ranges, domestic-only `"NA"`
-  international formats, multi-leading-zero truncations (stripping unparenthesized/unbracketed
-  dialed IDD exit prefixes, calling codes, and optional territory trunk prefixes across both
-  explicit-`+` and non-`+` parses before checking leading national zeros, while rejecting
-  IDD-stripped non-`+` parses on parenthesized or square-bracketed leading groups), and
-  DTMF/vanity/non-decimal text.
+  international formats, `nationalPrefixTransformRule` area-code fabrications that lengthen
+  post-prefix or bare subscriber digits (`adjustedNationalNumber().count > postPrefixDigits.count`
+  across `+CC`, `00`/`011` IDD, embedded-CC, and bare local numbers while preserving non-lengthening
+  trunk/carrier normalizations), multi-leading-zero truncations (stripping
+  unparenthesized/unbracketed dialed IDD exit prefixes, calling codes, and optional territory trunk
+  prefixes across both explicit-`+` and non-`+` parses before checking leading national zeros,
+  while rejecting IDD-stripped non-`+` parses on parenthesized or square-bracketed leading groups),
+  and DTMF/vanity/non-decimal text.
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
   (`§5`), `duplicateGroups` (`§10`), `cardPolishItems` (`§11`), and `incompleteCardItems` (`§12`)

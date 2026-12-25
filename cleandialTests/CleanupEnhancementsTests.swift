@@ -9959,4 +9959,442 @@ struct CleanupEnhancementsTests {
     #expect(fullyIncludedMixed.mergedPreview.emails[0].isIncluded)
     #expect(fullyIncludedMixed.customization.isDefault)
   }
+
+  @Test
+  func nationalPrefixTransformRuleNeverFabricatesAreaCodesAcrossAllEngines() throws {
+    // Build a PhoneNumberUtility whose raw JSON replaces `\d` with `[0-9]` so PhoneNumberKit's
+    // backslash-doubling in `MetadataTerritory.init(from:)` cannot mask `nationalPrefixTransformRule`
+    // area-code-lengthening rules at runtime, and test both utilities end-to-end.
+    let transformActiveUtility = PhoneNumberUtility {
+      guard
+        let rawData = try PhoneNumberUtility.defaultMetadataCallback(),
+        let jsonText = String(data: rawData, encoding: .utf8)
+      else {
+        return nil
+      }
+
+      let activePatternJSON = jsonText.replacingOccurrences(of: #"\\d"#, with: "[0-9]")
+      return activePatternJSON.data(using: .utf8)
+    }
+
+    // Confirm transformActiveUtility genuinely triggers PhoneNumberKit's lengthening transformRule.
+    let rawFabricatedMG = try #require(
+      try? transformActiveUtility.parse("+261 212 3456", withRegion: "US", ignoreType: true)
+    )
+    #expect(rawFabricatedMG.adjustedNationalNumber() == "202123456")
+
+    let rawFabricatedJE = try #require(
+      try? transformActiveUtility.parse("+44 456789", withRegion: "US", ignoreType: true)
+    )
+    #expect(rawFabricatedJE.adjustedNationalNumber() == "1534456789")
+
+    let rawFabricatedBM = try #require(
+      try? transformActiveUtility.parse("+1 555-0199", withRegion: "BM", ignoreType: true)
+    )
+    #expect(rawFabricatedBM.adjustedNationalNumber() == "4415550199")
+
+    let utilities = [Contact.sharedPhoneNumberUtility, transformActiveUtility]
+
+    // 1. Explicit-`+` truncated / area-code-less inputs are rejected across all engines and
+    // default regions (including island defaults like BM/JE/CX), eliminating engine divergence.
+    let explicitPlusTruncatedCases:
+      [(raw: String, regions: [String], fullCounterpart: String)] = [
+        ("+261 212 3456", ["US", "MG"], "+261 20 21 234 56"),
+        ("+378 886377", ["US", "SM", "IT"], "+378 0549 886377"),
+        ("+672 81234", ["US", "AU", "NF"], "+672 3 81234"),
+        ("+1 555-0199", ["US", "BM", "GU", "VI", "BB", "KY"], "+1 441-555-0199"),
+        ("+44 456789", ["US", "GB", "JE", "GG", "IM"], "+44 1534 456789"),
+        ("+61 9123 4567", ["US", "AU", "CX", "CC"], "+61 8 9123 4567"),
+      ]
+
+    for utility in utilities {
+      for testCase in explicitPlusTruncatedCases {
+        let card = makeTestCNContact(
+          givenName: "Truncated",
+          familyName: "International",
+          phones: [
+            (label: CNLabelPhoneNumberMain, value: testCase.raw),
+            (label: CNLabelWork, value: testCase.fullCounterpart),
+          ]
+        )
+
+        let defaultNilContact = Contact(
+          deviceContact: card,
+          devicePhoneNumber: card.phoneNumbers[0],
+          defaultRegionCode: nil,
+          phoneNumberUtility: utility
+        )
+        #expect(!defaultNilContact.hasValidPhoneNumber)
+        #expect(
+          CountryCodeResolver.compatibleOverrideRegionCodes(
+            for: defaultNilContact,
+            phoneNumberUtility: utility
+          ).isEmpty
+        )
+
+        for region in testCase.regions {
+          if let candidate = try? utility.parse(
+            CountryCodeResolver.normalizeExtensionForParsing(
+              testCase.raw,
+              phoneNumberUtility: utility
+            ),
+            withRegion: region,
+            ignoreType: true
+          ) {
+            #expect(
+              !CountryCodeResolver.isValidExplicitPlusParse(
+                candidate,
+                forSanitized: testCase.raw,
+                phoneNumberUtility: utility
+              )
+            )
+          }
+
+          let contact = Contact(
+            deviceContact: card,
+            devicePhoneNumber: card.phoneNumbers[0],
+            defaultRegionCode: region,
+            phoneNumberUtility: utility
+          )
+          #expect(!contact.hasValidPhoneNumber)
+          #expect(
+            CountryCodeResolver.makeOverrideCandidate(
+              for: contact,
+              regionCode: region,
+              phoneNumberUtility: utility
+            ) == nil
+          )
+
+          // CardPolishEngine must not collapse the truncated number into the full area-coded number.
+          let polishItems = CardPolishEngine.detectItems(
+            from: [card],
+            defaultRegionCode: region,
+            pinnedRegionCodes: testCase.regions,
+            phoneNumberUtility: utility
+          )
+          for item in polishItems {
+            #expect(item.updatedMutableContact.phoneNumbers.count == 2)
+          }
+
+          // DuplicateDetector must not canonicalize the truncated number into the full E.164 card.
+          let cardTruncatedOnly = makeTestCNContact(
+            givenName: "Alice",
+            familyName: "Island",
+            phones: [(label: CNLabelPhoneNumberMain, value: testCase.raw)]
+          )
+          let cardFullOnly = makeTestCNContact(
+            givenName: "Bob",
+            familyName: "Island",
+            phones: [(label: CNLabelPhoneNumberMain, value: testCase.fullCounterpart)]
+          )
+          let groups = DuplicateDetector.detectGroups(
+            from: [cardTruncatedOnly, cardFullOnly],
+            defaultRegionCode: region,
+            pinnedRegionCodes: testCase.regions,
+            phoneNumberUtility: utility
+          )
+          #expect(groups.isEmpty)
+
+          // InvalidNumberAnalyzer must not fabricate an area code on annotated invalid repairs.
+          let annotatedCard = makeTestCNContact(
+            givenName: "Annotated",
+            familyName: "Truncated",
+            phones: [(label: CNLabelWork, value: "Work: \(testCase.raw)")]
+          )
+          let annotatedContact = Contact(
+            deviceContact: annotatedCard,
+            devicePhoneNumber: annotatedCard.phoneNumbers[0],
+            defaultRegionCode: region,
+            phoneNumberUtility: utility
+          )
+          let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+            contact: annotatedContact,
+            defaultRegionCode: region,
+            pinnedRegionCodes: testCase.regions,
+            countryProfile: .empty,
+            phoneNumberUtility: utility
+          )
+          #expect(analyzed.proposedPreview == nil)
+        }
+
+        // ContactStoreService same-card duplicate collapse must keep both entries distinct.
+        let collapsed = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
+          in: card.phoneNumbers,
+          touchedIndices: [0, 1],
+          phoneNumberUtility: utility
+        )
+        #expect(collapsed.count == 2)
+      }
+
+      // 2. IDD-prefixed ("00", "011") and embedded-CC area-code-less international inputs are
+      // rejected for their truncated target calling codes without fabricating area codes.
+      struct TruncatedInternationalCase {
+        let raw: String
+        let defaultRegions: [String]
+        let targetOverrideRegions: [String]
+        let forbiddenCallingCode: UInt64
+        let expectsNilResolve: Bool
+      }
+
+      let iddAndEmbeddedCases: [TruncatedInternationalCase] = [
+        TruncatedInternationalCase(
+          raw: "00 261 212 3456",
+          defaultRegions: ["GB", "MG", "US"],
+          targetOverrideRegions: ["MG"],
+          forbiddenCallingCode: 261,
+          expectsNilResolve: true
+        ),
+        TruncatedInternationalCase(
+          raw: "00 378 886377",
+          defaultRegions: ["GB", "SM", "IT"],
+          targetOverrideRegions: ["SM"],
+          forbiddenCallingCode: 378,
+          expectsNilResolve: true
+        ),
+        TruncatedInternationalCase(
+          raw: "00 672 81234",
+          defaultRegions: ["GB", "AU", "NF"],
+          targetOverrideRegions: ["NF"],
+          forbiddenCallingCode: 672,
+          expectsNilResolve: true
+        ),
+        TruncatedInternationalCase(
+          raw: "00 44 456789",
+          defaultRegions: ["GB", "JE", "GG", "IM", "US"],
+          targetOverrideRegions: ["GB", "JE", "GG", "IM"],
+          forbiddenCallingCode: 44,
+          expectsNilResolve: true
+        ),
+        TruncatedInternationalCase(
+          raw: "011 1 555-0199",
+          defaultRegions: ["US", "CA", "BM", "GU"],
+          targetOverrideRegions: ["US", "CA", "BM", "GU", "VI"],
+          forbiddenCallingCode: 1,
+          expectsNilResolve: false
+        ),
+        TruncatedInternationalCase(
+          raw: "011 44 456789",
+          defaultRegions: ["US", "CA"],
+          targetOverrideRegions: ["JE", "GG", "IM"],
+          forbiddenCallingCode: 44,
+          expectsNilResolve: false
+        ),
+        TruncatedInternationalCase(
+          raw: "261 212 3456",
+          defaultRegions: ["MG"],
+          targetOverrideRegions: ["MG"],
+          forbiddenCallingCode: 261,
+          expectsNilResolve: false
+        ),
+        TruncatedInternationalCase(
+          raw: "378 886377",
+          defaultRegions: ["SM"],
+          targetOverrideRegions: ["SM"],
+          forbiddenCallingCode: 378,
+          expectsNilResolve: true
+        ),
+        TruncatedInternationalCase(
+          raw: "61 9123 4567",
+          defaultRegions: ["CX", "CC", "AU"],
+          targetOverrideRegions: ["CX", "CC", "AU"],
+          forbiddenCallingCode: 61,
+          expectsNilResolve: false
+        ),
+      ]
+
+      for iddCase in iddAndEmbeddedCases {
+        let card = makeTestCNContact(
+          givenName: "Dialed",
+          familyName: "Truncated",
+          phones: [(label: CNLabelPhoneNumberMain, value: iddCase.raw)]
+        )
+        for region in iddCase.defaultRegions {
+          let contact = Contact(
+            deviceContact: card,
+            devicePhoneNumber: card.phoneNumbers[0],
+            defaultRegionCode: region,
+            phoneNumberUtility: utility
+          )
+          #expect(!contact.hasValidPhoneNumber)
+          let resolution = CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: region,
+            pinnedRegionCodes: iddCase.targetOverrideRegions,
+            phoneNumberUtility: utility
+          )
+          if iddCase.expectsNilResolve {
+            #expect(resolution == nil)
+          } else if let resolution {
+            #expect(resolution.confidence == .needsReview)
+            #expect(
+              !resolution.candidates.contains { candidate in
+                return candidate.callingCode == iddCase.forbiddenCallingCode
+              }
+            )
+          }
+
+          for overrideRegion in iddCase.targetOverrideRegions {
+            #expect(
+              CountryCodeResolver.makeOverrideCandidate(
+                for: contact,
+                regionCode: overrideRegion,
+                phoneNumberUtility: utility
+              ) == nil
+            )
+          }
+        }
+      }
+
+      // 3. Bare non-`+` / non-IDD area-code-less numbers never fabricate island/capital area codes
+      // across BM/GU/VI/BB/KY/JE/GG/IM/MG/SM/NF/CX/CC.
+      let bareLocalCases:
+        [(raw: String, islandRegions: [String], fullCounterpart: String)] = [
+          ("555-0199", ["BM", "GU", "VI", "BB", "KY"], "+1 441-555-0199"),
+          ("456789", ["GB", "JE", "GG", "IM"], "+44 1534 456789"),
+          ("212 3456", ["MG"], "+261 20 21 234 56"),
+          ("886377", ["SM"], "+378 0549 886377"),
+          ("81234", ["NF"], "+672 3 81234"),
+          ("9123 4567", ["CX", "CC"], "+61 8 9123 4567"),
+        ]
+
+      for bareCase in bareLocalCases {
+        let card = makeTestCNContact(
+          givenName: "Local",
+          familyName: "Number",
+          phones: [
+            (label: CNLabelPhoneNumberMain, value: bareCase.raw),
+            (label: CNLabelWork, value: bareCase.fullCounterpart),
+          ]
+        )
+        for region in bareCase.islandRegions {
+          let contact = Contact(
+            deviceContact: card,
+            devicePhoneNumber: card.phoneNumbers[0],
+            defaultRegionCode: region,
+            phoneNumberUtility: utility
+          )
+          #expect(!contact.hasValidPhoneNumber)
+          #expect(
+            CountryCodeResolver.resolve(
+              for: contact,
+              defaultRegionCode: region,
+              pinnedRegionCodes: bareCase.islandRegions,
+              phoneNumberUtility: utility
+            ) == nil
+          )
+          #expect(
+            CountryCodeResolver.makeOverrideCandidate(
+              for: contact,
+              regionCode: region,
+              phoneNumberUtility: utility
+            ) == nil
+          )
+
+          let polishItems = CardPolishEngine.detectItems(
+            from: [card],
+            defaultRegionCode: region,
+            pinnedRegionCodes: bareCase.islandRegions,
+            phoneNumberUtility: utility
+          )
+          for item in polishItems {
+            #expect(item.updatedMutableContact.phoneNumbers.count == 2)
+          }
+
+          let annotatedCard = makeTestCNContact(
+            givenName: "Local",
+            familyName: "Annotated",
+            phones: [(label: CNLabelHome, value: "Home: \(bareCase.raw)")]
+          )
+          let annotatedContact = Contact(
+            deviceContact: annotatedCard,
+            devicePhoneNumber: annotatedCard.phoneNumbers[0],
+            defaultRegionCode: region,
+            phoneNumberUtility: utility
+          )
+          let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+            contact: annotatedContact,
+            defaultRegionCode: region,
+            pinnedRegionCodes: bareCase.islandRegions,
+            countryProfile: .empty,
+            phoneNumberUtility: utility
+          )
+          #expect(analyzed.proposedPreview == nil)
+        }
+      }
+
+      // 4. Complete area-coded numbers in those territories and legitimate non-lengthening
+      // trunk/carrier-prefix normalizations (e.g., AR 011 15 -> +54 9 11, BY 8 029 -> +375 29)
+      // continue to parse and resolve cleanly.
+      let validFullCases: [(raw: String, region: String, expectedE164: String)] = [
+        ("+261 20 21 234 56", "MG", "+261202123456"),
+        ("+378 0549 886377", "SM", "+3780549886377"),
+        ("+672 3 81234", "NF", "+672381234"),
+        ("+1 441-555-0199", "BM", "+14415550199"),
+        ("+44 1534 456789", "JE", "+441534456789"),
+        ("+61 8 9164 1234", "CX", "+61891641234"),
+        ("+54 011 15-2345-6789", "AR", "+5491123456789"),
+      ]
+
+      for validCase in validFullCases {
+        let card = makeTestCNContact(
+          givenName: "Valid",
+          familyName: "Complete",
+          phones: [(label: CNLabelPhoneNumberMobile, value: validCase.raw)]
+        )
+        let contact = Contact(
+          deviceContact: card,
+          devicePhoneNumber: card.phoneNumbers[0],
+          defaultRegionCode: validCase.region,
+          phoneNumberUtility: utility
+        )
+        #expect(contact.hasValidPhoneNumber)
+        #expect(
+          utility.format(contact.parsedPhoneNumber, toType: .e164) == validCase.expectedE164
+        )
+      }
+
+      let arDomesticCard = makeTestCNContact(
+        givenName: "Mateo",
+        familyName: "Gomez",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "011 15-2345-6789")]
+      )
+      let arDomesticContact = Contact(
+        deviceContact: arDomesticCard,
+        devicePhoneNumber: arDomesticCard.phoneNumbers[0],
+        defaultRegionCode: "AR",
+        phoneNumberUtility: utility
+      )
+      #expect(arDomesticContact.hasValidPhoneNumber)
+      let arResolution = try #require(
+        CountryCodeResolver.resolve(
+          for: arDomesticContact,
+          defaultRegionCode: "AR",
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(arResolution.selectedCandidate.e164 == "+5491123456789")
+    }
+
+    // Also verify BR carrier-selection normalization under transformActiveUtility.
+    let brCard = makeTestCNContact(
+      givenName: "Lucas",
+      familyName: "Silva",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "021 31 98765-4321")]
+    )
+    let brContact = Contact(
+      deviceContact: brCard,
+      devicePhoneNumber: brCard.phoneNumbers[0],
+      defaultRegionCode: "BR",
+      phoneNumberUtility: transformActiveUtility
+    )
+    #expect(brContact.hasValidPhoneNumber)
+    let brResolution = try #require(
+      CountryCodeResolver.resolve(
+        for: brContact,
+        defaultRegionCode: "BR",
+        phoneNumberUtility: transformActiveUtility
+      )
+    )
+    #expect(brResolution.selectedCandidate.e164 == "+5531987654321")
+  }
 }

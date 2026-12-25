@@ -484,7 +484,10 @@ enum CardPolishEngine {
     let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
     let explicitExt = split.extensionDigits ?? ""
 
-    let normalizedParseInput = CountryCodeResolver.normalizeExtensionForParsing(sanitized)
+    let normalizedParseInput = CountryCodeResolver.normalizeExtensionForParsing(
+      sanitized,
+      phoneNumberUtility: phoneNumberUtility
+    )
     let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized)
     if hasExplicitPlus,
       !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
@@ -499,12 +502,22 @@ enum CardPolishEngine {
         phoneNumberUtility: phoneNumberUtility
       )
     {
-      let typedParsed = try? phoneNumberUtility.parse(
+      let effectiveParsed: PhoneNumber
+      if let typedParsed = try? phoneNumberUtility.parse(
         normalizedParseInput,
         withRegion: safeRegion,
         ignoreType: false
-      )
-      let effectiveParsed = typedParsed ?? parsed
+      ),
+        CountryCodeResolver.isValidExplicitPlusParse(
+          typedParsed,
+          forSanitized: sanitized,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      {
+        effectiveParsed = typedParsed
+      } else {
+        effectiveParsed = parsed
+      }
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
       let intl = phoneNumberUtility.format(parsed, toType: .international)
       let ext = parsed.numberExtension ?? explicitExt

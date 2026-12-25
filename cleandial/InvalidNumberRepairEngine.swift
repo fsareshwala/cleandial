@@ -1096,7 +1096,10 @@ enum InvalidNumberAnalyzer {
       }
 
       let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
-      let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(sanitizedCandidate)
+      let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(
+        sanitizedCandidate,
+        phoneNumberUtility: phoneNumberUtility
+      )
       guard
         let strictParsed = try? phoneNumberUtility.parse(
           normalizedInput,

@@ -112,13 +112,6 @@ struct Contact: Identifiable, @unchecked Sendable {
           parsed = PhoneNumber.notPhoneNumber()
         } else {
           let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: split.body)
-          let subscriberDigits = CountryCodeResolver.extractSubscriberDigits(
-            from: rawBodyDigits,
-            for: candidate,
-            parseRegionCode: safeRegion,
-            rawBody: split.body,
-            phoneNumberUtility: phoneNumberUtility
-          )
           if CountryCodeResolver.isNonPlusParseDisallowedIDD(
             candidate,
             rawBody: split.body,
@@ -127,11 +120,20 @@ struct Contact: Identifiable, @unchecked Sendable {
             phoneNumberUtility: phoneNumberUtility
           ) {
             parsed = PhoneNumber.notPhoneNumber()
-          } else if CountryCodeResolver.isInternationallyFormattable(
-            candidate,
-            rawSubscriberDigits: subscriberDigits,
-            phoneNumberUtility: phoneNumberUtility
-          ) {
+          } else if let subscriberDigits =
+            CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
+              from: rawBodyDigits,
+              for: candidate,
+              parseRegionCode: safeRegion,
+              rawBody: split.body,
+              phoneNumberUtility: phoneNumberUtility
+            ),
+            CountryCodeResolver.isInternationallyFormattable(
+              candidate,
+              rawSubscriberDigits: subscriberDigits,
+              phoneNumberUtility: phoneNumberUtility
+            )
+          {
             parsed = candidate
           } else {
             parsed = PhoneNumber.notPhoneNumber()
