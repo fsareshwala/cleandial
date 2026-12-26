@@ -18121,6 +18121,254 @@ struct CleanupEnhancementsTests {
     #expect(dakutenMergeCheck.mergeOperation.survivorMutableContact.nickname.isEmpty)
     #expect(dakutenMergeCheck.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty)
   }
+
+  @Test
+  func previousFamilyNicknameAndAffixOnlyPhoneticReadingsSurviveNamelessSurvivorMergesAndWinningNameWithParity()
+    throws
+  {
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+81 3-5555-0183")
+      )
+    ]
+
+    func makePhoneticPartialCard(
+      contactType: CNContactType = .person,
+      namePrefix: String = "",
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      previousFamilyName: String = "",
+      nameSuffix: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticMiddleName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      emails: [String] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.namePrefix = namePrefix
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.previousFamilyName = previousFamilyName
+      mutable.nameSuffix = nameSuffix
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticMiddleName = phoneticMiddleName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = jpPhone
+      mutable.emailAddresses = emails.map { addr in
+        CNLabeledValue(label: CNLabelWork, value: addr as NSString)
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    let namelessWithPhoto = makePhoneticPartialCard(hasPhoto: true)
+    let namelessPlain = makePhoneticPartialCard()
+
+    let satoPrevPhonetic = makePhoneticPartialCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ"
+    )
+    let mamaNickPhonetic = makePhoneticPartialCard(
+      nickname: "ママ",
+      phoneticGivenName: "ハナコ",
+      phoneticFamilyName: "サトウ"
+    )
+    let drPrefixPhonetic = makePhoneticPartialCard(
+      namePrefix: "Dr.",
+      phoneticFamilyName: "サトウ"
+    )
+    let jrSuffixPhonetic = makePhoneticPartialCard(
+      nameSuffix: "Jr.",
+      phoneticGivenName: "タロウ",
+      phoneticMiddleName: "ケイ"
+    )
+
+    // 1. Automatic merge preserves phonetic readings identically across both survivorship orders
+    // (nameless survivor with photo absorbing partial-person donor vs. partial-person survivor
+    // absorbing nameless donor) for previousFamilyName-, nickname-, prefix-, and suffix-only cards.
+    for partialDonor in [satoPrevPhonetic, mamaNickPhonetic, drPrefixPhonetic, jrSuffixPhonetic] {
+      let namelessSurvivorGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: [namelessWithPhoto, partialDonor],
+          defaultRegionCode: "JP"
+        ).first
+      )
+      let donorSurvivorGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: [partialDonor, namelessPlain],
+          defaultRegionCode: "JP"
+        ).first
+      )
+
+      #expect(namelessSurvivorGroup.confidence == .high)
+      #expect(
+        namelessSurvivorGroup.mergeOperation.survivorIdentifier == namelessWithPhoto.identifier
+      )
+      #expect(donorSurvivorGroup.mergeOperation.survivorIdentifier == partialDonor.identifier)
+
+      let mergedFromNameless = namelessSurvivorGroup.mergeOperation.survivorMutableContact
+      let mergedFromDonor = donorSurvivorGroup.mergeOperation.survivorMutableContact
+
+      #expect(mergedFromNameless.contactType == .person)
+      #expect(mergedFromDonor.contactType == .person)
+      #expect(namelessSurvivorGroup.mergedPreview.displayName == donorSurvivorGroup.mergedPreview.displayName)
+      #expect(mergedFromNameless.namePrefix == mergedFromDonor.namePrefix)
+      #expect(mergedFromNameless.previousFamilyName == mergedFromDonor.previousFamilyName)
+      #expect(mergedFromNameless.nameSuffix == mergedFromDonor.nameSuffix)
+      #expect(mergedFromNameless.nickname == mergedFromDonor.nickname)
+      #expect(mergedFromNameless.phoneticGivenName == mergedFromDonor.phoneticGivenName)
+      #expect(mergedFromNameless.phoneticMiddleName == mergedFromDonor.phoneticMiddleName)
+      #expect(mergedFromNameless.phoneticFamilyName == mergedFromDonor.phoneticFamilyName)
+      #expect(mergedFromNameless.phoneticOrganizationName.isEmpty)
+    }
+
+    // 2. Unrelated orphan phonetics on phonetic-only survivors ("タナカ" / "ソニー") are still
+    // replaced by the absorbed person donor's own phonetic reading ("サトウ") without leaking.
+    let unrelatedTanakaPhoto = makePhoneticPartialCard(
+      phoneticGivenName: "イチロウ",
+      phoneticFamilyName: "タナカ",
+      hasPhoto: true
+    )
+    let unrelatedSonyPhoto = makePhoneticPartialCard(
+      contactType: .organization,
+      phoneticOrganizationName: "ソニー",
+      hasPhoto: true
+    )
+
+    for orphanSurvivor in [unrelatedTanakaPhoto, unrelatedSonyPhoto] {
+      let group = try #require(
+        DuplicateDetector.detectGroups(
+          from: [orphanSurvivor, satoPrevPhonetic],
+          defaultRegionCode: "JP"
+        ).first
+      )
+      let merged = group.mergeOperation.survivorMutableContact
+      #expect(merged.contactType == .person)
+      #expect(merged.previousFamilyName == "佐藤")
+      #expect(merged.phoneticGivenName.isEmpty)
+      #expect(merged.phoneticMiddleName.isEmpty)
+      #expect(merged.phoneticFamilyName == "サトウ")
+      #expect(merged.phoneticOrganizationName.isEmpty)
+      #expect(group.mergedPreview.displayName == "佐藤")
+    }
+
+    // 3. Winning Name selection of previousFamilyName-, nickname-, and affix-only cards preserves
+    // nameSource's own phonetic person fields (and compatible same-identity donor phonetics),
+    // clears phoneticOrganizationName and conflicting person phonetics, and maintains 1:1 parity
+    // with Automatic merge.
+    let richConflictingSurvivor = makePhoneticPartialCard(
+      namePrefix: "Prof.",
+      givenName: "太郎",
+      middleName: "健",
+      familyName: "山田",
+      previousFamilyName: "鈴木",
+      nameSuffix: "PhD",
+      nickname: "タロ",
+      organizationName: "ソニー株式会社",
+      phoneticGivenName: "タロウ",
+      phoneticMiddleName: "ケン",
+      phoneticFamilyName: "ヤマダ",
+      phoneticOrganizationName: "ソニー",
+      emails: ["yamada@sony.example.jp", "taro@example.jp"],
+      hasPhoto: true
+    )
+
+    for partialWinner in [satoPrevPhonetic, mamaNickPhonetic, drPrefixPhonetic, jrSuffixPhonetic] {
+      let autoBaseline = try #require(
+        DuplicateDetector.detectGroups(
+          from: [namelessWithPhoto, partialWinner],
+          defaultRegionCode: "JP"
+        ).first
+      )
+      let conflictGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: [richConflictingSurvivor, partialWinner],
+          defaultRegionCode: "JP"
+        ).first
+      )
+      #expect(conflictGroup.mergeOperation.survivorIdentifier == richConflictingSurvivor.identifier)
+
+      var pickPartial = DuplicateMergeCustomization()
+      pickPartial.preferredNameSourceID = partialWinner.identifier
+      let explicitWonGroup = ContactMerger.rebuildDuplicateGroup(
+        conflictGroup,
+        with: pickPartial,
+        defaultRegionCode: "JP"
+      )
+      let explicitMerged = explicitWonGroup.mergeOperation.survivorMutableContact
+      let autoMerged = autoBaseline.mergeOperation.survivorMutableContact
+
+      #expect(explicitMerged.contactType == .person)
+      #expect(explicitWonGroup.mergedPreview.displayName == autoBaseline.mergedPreview.displayName)
+      #expect(explicitMerged.namePrefix == autoMerged.namePrefix)
+      #expect(explicitMerged.givenName.isEmpty)
+      #expect(explicitMerged.middleName.isEmpty)
+      #expect(explicitMerged.familyName.isEmpty)
+      #expect(explicitMerged.previousFamilyName == autoMerged.previousFamilyName)
+      #expect(explicitMerged.nameSuffix == autoMerged.nameSuffix)
+      #expect(explicitMerged.nickname == autoMerged.nickname)
+      #expect(explicitMerged.phoneticGivenName == autoMerged.phoneticGivenName)
+      #expect(explicitMerged.phoneticMiddleName == autoMerged.phoneticMiddleName)
+      #expect(explicitMerged.phoneticFamilyName == autoMerged.phoneticFamilyName)
+      if partialWinner.identifier == satoPrevPhonetic.identifier {
+        #expect(explicitMerged.organizationName.isEmpty)
+        #expect(explicitMerged.phoneticOrganizationName.isEmpty)
+      }
+    }
+
+    // 4. Two same-identity previousFamilyName-only cards ("佐藤" with photo vs "佐藤" + "サトウ")
+    // reconcile "サトウ" across both survivorship orders AND when the Furigana-less "佐藤" card is
+    // chosen as Winning Name in a 3-card group with a conflicting person card.
+    let satoPrevNoPhoneticPhoto = makePhoneticPartialCard(
+      previousFamilyName: "佐藤",
+      hasPhoto: true
+    )
+    let twinSatoGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoPrevNoPhoneticPhoto, satoPrevPhonetic],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(twinSatoGroup.confidence == .high)
+    #expect(twinSatoGroup.mergeOperation.survivorMutableContact.previousFamilyName == "佐藤")
+    #expect(twinSatoGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "サトウ")
+
+    let threeCardGroup = ContactMerger.makeDuplicateGroup(
+      from: [richConflictingSurvivor, satoPrevNoPhoneticPhoto, satoPrevPhonetic],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var pickSatoWithoutPhonetic = DuplicateMergeCustomization()
+    pickSatoWithoutPhonetic.preferredNameSourceID = satoPrevNoPhoneticPhoto.identifier
+    let threeCardSatoWon = ContactMerger.rebuildDuplicateGroup(
+      threeCardGroup,
+      with: pickSatoWithoutPhonetic,
+      defaultRegionCode: "JP"
+    )
+    let threeCardMerged = threeCardSatoWon.mergeOperation.survivorMutableContact
+    #expect(threeCardMerged.contactType == .person)
+    #expect(threeCardMerged.previousFamilyName == "佐藤")
+    #expect(threeCardMerged.phoneticFamilyName == "サトウ")
+    #expect(threeCardMerged.phoneticGivenName.isEmpty)
+    #expect(threeCardMerged.phoneticMiddleName.isEmpty)
+    #expect(threeCardMerged.phoneticOrganizationName.isEmpty)
+    #expect(threeCardSatoWon.mergedPreview.displayName == "佐藤")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

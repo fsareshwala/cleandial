@@ -272,8 +272,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   fields when a `previousFamilyName`-only or
   phonetic-only person or organization card wins, resetting `nickname`/`previousFamilyName` to the
   winning person card before
-  compatible-donor backfill, clearing orphan phonetic-only survivor fields when an absorbed donor
-  supplies a primary identity on Automatic merges, capturing `automaticDisplayName` after default
+  compatible-donor backfill, anchoring `winningPersonNameCard` to the absorbed primary-person
+  donor when a nameless or phonetic-only survivor absorbs a primary person identity and preserving
+  compatible phonetic readings on `previousFamilyName`-, `nickname`-, and affix-only person cards
+  across both survivorship orders and **Winning Name** while clearing orphan phonetic-only
+  survivor fields, capturing `automaticDisplayName` after default
   phonetic and `contactType`
   reconciliation, and reconciling phonetic/Furigana fields per matching name component—or
   backfilling compatible phonetic-only person/organization donors when the merged card has no
