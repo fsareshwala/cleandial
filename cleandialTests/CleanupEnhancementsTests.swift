@@ -12584,4 +12584,392 @@ struct CleanupEnhancementsTests {
     await viewModel.reevaluationTask?.value
     #expect(viewModel.duplicateGroups.isEmpty)
   }
+
+  @MainActor
+  @Test
+  func cleanedIdentityFormatterAndFallbacksEliminateUnknownNamePreserveScriptHintsAndPreventSignatureCollisions()
+    async throws
+  {
+    // 1. Invisible-polluted name slots that cause raw CNContactFormatter(.fullName) to return nil
+    // or blank strings resolve cleanly across Contact, CardPolishEngine, IncompleteCardsEngine,
+    // ContactMerger, live search, and CountryCodeResolver script hints.
+    let momGivenPollutedMutable = CNMutableContact()
+    momGivenPollutedMutable.contactType = .person
+    momGivenPollutedMutable.givenName = "\u{200E}"
+    momGivenPollutedMutable.nickname = "Mom"
+    let momGivenPollutedPhoneless = momGivenPollutedMutable.copy() as! CNContact
+    #expect(
+      CountryCodeResolver.trimInvisibleAndWhitespace(
+        CNContactFormatter.string(from: momGivenPollutedPhoneless, style: .fullName) ?? ""
+      ).isEmpty
+    )
+
+    let momPrefixPollutedMutable = CNMutableContact()
+    momPrefixPollutedMutable.contactType = .person
+    momPrefixPollutedMutable.namePrefix = "\u{200E}"
+    momPrefixPollutedMutable.familyName = "   "
+    momPrefixPollutedMutable.nickname = "Mom"
+    momPrefixPollutedMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: " \u{200E} " as NSString)
+    ]
+    momPrefixPollutedMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+14155550161")
+      )
+    ]
+    let momPrefixPollutedCard = momPrefixPollutedMutable.copy() as! CNContact
+    #expect(
+      CountryCodeResolver.trimInvisibleAndWhitespace(
+        CNContactFormatter.string(from: momPrefixPollutedCard, style: .fullName) ?? ""
+      ).isEmpty
+    )
+
+    let momContact = Contact(
+      deviceContact: momPrefixPollutedCard,
+      devicePhoneNumber: momPrefixPollutedCard.phoneNumbers[0]
+    )
+    #expect(momContact.name == "Mom")
+    #expect(momContact.initials == "M")
+    #expect(ContactMerger.selectableIdentityName(for: momPrefixPollutedCard) == "Mom")
+
+    let orgBlankCompanyPersonMutable = CNMutableContact()
+    orgBlankCompanyPersonMutable.contactType = .organization
+    orgBlankCompanyPersonMutable.organizationName = " \u{200E} "
+    orgBlankCompanyPersonMutable.givenName = "Sarah"
+    orgBlankCompanyPersonMutable.familyName = "Connor"
+    orgBlankCompanyPersonMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: " \u{200E} " as NSString)
+    ]
+    orgBlankCompanyPersonMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNPhoneNumber(stringValue: "+14155550162")
+      )
+    ]
+    let orgBlankCompanyPersonCard = orgBlankCompanyPersonMutable.copy() as! CNContact
+
+    let sarahOrgContact = Contact(
+      deviceContact: orgBlankCompanyPersonCard,
+      devicePhoneNumber: orgBlankCompanyPersonCard.phoneNumbers[0]
+    )
+    #expect(sarahOrgContact.name == "Sarah Connor")
+    #expect(sarahOrgContact.initials == "SC")
+    #expect(ContactMerger.selectableIdentityName(for: orgBlankCompanyPersonCard) == "Sarah Connor")
+
+    let orgBlankCompanyNicknameMutable = CNMutableContact()
+    orgBlankCompanyNicknameMutable.contactType = .organization
+    orgBlankCompanyNicknameMutable.organizationName = " \u{200E} "
+    orgBlankCompanyNicknameMutable.givenName = "\u{200B}"
+    orgBlankCompanyNicknameMutable.nickname = "Boss"
+    let orgBlankCompanyNicknamePhoneless = orgBlankCompanyNicknameMutable.copy() as! CNContact
+    #expect(ContactMerger.selectableIdentityName(for: orgBlankCompanyNicknamePhoneless) == "Boss")
+
+    let polishCleanedTitles = CardPolishEngine.detectItems(
+      from: [momPrefixPollutedCard, orgBlankCompanyPersonCard],
+      defaultRegionCode: "US"
+    )
+    #expect(polishCleanedTitles.count == 2)
+    let momPolish = try #require(
+      polishCleanedTitles.first { item in
+        return item.id == momPrefixPollutedCard.identifier
+      }
+    )
+    #expect(momPolish.displayName == "Mom")
+    #expect(momPolish.proposedDisplayName == "Mom")
+    #expect(momPolish.initials == "M")
+
+    let sarahPolish = try #require(
+      polishCleanedTitles.first { item in
+        return item.id == orgBlankCompanyPersonCard.identifier
+      }
+    )
+    #expect(sarahPolish.displayName == "Sarah Connor")
+    #expect(sarahPolish.proposedDisplayName == "Sarah Connor")
+    #expect(sarahPolish.initials == "SC")
+
+    // 2. Unicode script hints (Hebrew, Japanese Kana, Korean Hangul, plus Cyrillic/Arabic names
+    // and monograms) survive invisible-polluted structured slots and blank .organization fields.
+    let hebrewNickMutable = CNMutableContact()
+    hebrewNickMutable.givenName = "\u{200E}"
+    hebrewNickMutable.nickname = "אמא"
+    hebrewNickMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "054-234-5678")
+      )
+    ]
+    let hebrewNickCard = hebrewNickMutable.copy() as! CNContact
+    let hebrewContact = Contact(
+      deviceContact: hebrewNickCard,
+      devicePhoneNumber: hebrewNickCard.phoneNumbers[0],
+      defaultRegionCode: "US"
+    )
+    #expect(hebrewContact.name == "אמא")
+    #expect(hebrewContact.initials == "א")
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(
+        from: hebrewContact.name,
+        deviceContact: hebrewNickCard
+      ) == ["IL"]
+    )
+    let hebrewResolved = try #require(
+      CountryCodeResolver.resolve(for: hebrewContact, defaultRegionCode: "US")
+    )
+    #expect(hebrewResolved.selectedCandidate.regionCode == "IL")
+
+    let kanaNickMutable = CNMutableContact()
+    kanaNickMutable.namePrefix = "\u{200E}"
+    kanaNickMutable.nickname = "お母さん"
+    kanaNickMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "090-1234-5678"))
+    ]
+    let kanaNickCard = kanaNickMutable.copy() as! CNContact
+    let kanaContact = Contact(
+      deviceContact: kanaNickCard,
+      devicePhoneNumber: kanaNickCard.phoneNumbers[0],
+      defaultRegionCode: "US"
+    )
+    #expect(kanaContact.name == "お母さん")
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(
+        from: kanaContact.name,
+        deviceContact: kanaNickCard
+      ) == ["JP"]
+    )
+    let kanaResolved = try #require(
+      CountryCodeResolver.resolve(for: kanaContact, defaultRegionCode: "US")
+    )
+    #expect(kanaResolved.selectedCandidate.regionCode == "JP")
+
+    let hangulOrgMutable = CNMutableContact()
+    hangulOrgMutable.contactType = .organization
+    hangulOrgMutable.organizationName = " \u{200E} "
+    hangulOrgMutable.familyName = "김"
+    hangulOrgMutable.givenName = "민수"
+    hangulOrgMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "010-1234-5678"))
+    ]
+    let hangulOrgCard = hangulOrgMutable.copy() as! CNContact
+    let hangulContact = Contact(
+      deviceContact: hangulOrgCard,
+      devicePhoneNumber: hangulOrgCard.phoneNumbers[0],
+      defaultRegionCode: "US"
+    )
+    #expect(hangulContact.name != "Unknown name")
+    #expect(hangulContact.name.contains("김"))
+    #expect(hangulContact.name.contains("민수"))
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(
+        from: hangulContact.name,
+        deviceContact: hangulOrgCard
+      ) == ["KR"]
+    )
+    let hangulResolved = try #require(
+      CountryCodeResolver.resolve(for: hangulContact, defaultRegionCode: "US")
+    )
+    #expect(hangulResolved.selectedCandidate.regionCode == "KR")
+
+    let cyrillicNickMutable = CNMutableContact()
+    cyrillicNickMutable.givenName = "\u{200E}"
+    cyrillicNickMutable.nickname = "Мама"
+    cyrillicNickMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "+14155550163"))
+    ]
+    let cyrillicNickCard = cyrillicNickMutable.copy() as! CNContact
+    let cyrillicContact = Contact(
+      deviceContact: cyrillicNickCard,
+      devicePhoneNumber: cyrillicNickCard.phoneNumbers[0]
+    )
+    #expect(cyrillicContact.name == "Мама")
+    #expect(cyrillicContact.initials == "М")
+
+    let arabicNickMutable = CNMutableContact()
+    arabicNickMutable.givenName = "\u{200E}"
+    arabicNickMutable.nickname = "أمي"
+    arabicNickMutable.phoneNumbers = [
+      CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "+14155550164"))
+    ]
+    let arabicNickCard = arabicNickMutable.copy() as! CNContact
+    let arabicContact = Contact(
+      deviceContact: arabicNickCard,
+      devicePhoneNumber: arabicNickCard.phoneNumbers[0]
+    )
+    #expect(arabicContact.name == "أمي")
+    #expect(arabicContact.initials == "أ")
+
+    // 3. Fallback identity resolution across previousFamilyName, phonetic person/org names,
+    // departmentName, jobTitle, and standalone affixes eliminates "Unknown name" and colliding
+    // IncompleteCardsEngine stateSignatures across distinct .unreachableNameOnly cards.
+    func buildSecondaryCard(configure: (CNMutableContact) -> Void) -> CNContact {
+      let mutable = CNMutableContact()
+      configure(mutable)
+      return mutable.copy() as! CNContact
+    }
+
+    let prevFamilyCard = buildSecondaryCard { $0.previousFamilyName = "Bouvier" }
+    let phoneticPersonCard = buildSecondaryCard {
+      $0.phoneticFamilyName = "ヤマダ"
+      $0.phoneticGivenName = "タロウ"
+    }
+    let phoneticOrgCard = buildSecondaryCard { $0.phoneticOrganizationName = "カブシキガイシャ" }
+    let deptOnlyCard = buildSecondaryCard { $0.departmentName = "Cardiology" }
+    let jobOnlyCard = buildSecondaryCard { $0.jobTitle = "On-Call Plumber" }
+    let sameWordInJobCard = buildSecondaryCard { $0.jobTitle = "Cardiology" }
+    let directorSalesCard = buildSecondaryCard {
+      $0.jobTitle = "Director"
+      $0.departmentName = "Sales"
+    }
+    let directorLegalCard = buildSecondaryCard {
+      $0.jobTitle = "Director"
+      $0.departmentName = "Legal"
+    }
+    let prefixOnlyCard = buildSecondaryCard { $0.namePrefix = "Dr." }
+    let suffixOnlyCard = buildSecondaryCard { $0.nameSuffix = "Jr." }
+
+    let unreachableCards = [
+      momGivenPollutedPhoneless,
+      orgBlankCompanyNicknamePhoneless,
+      prevFamilyCard,
+      phoneticPersonCard,
+      phoneticOrgCard,
+      deptOnlyCard,
+      jobOnlyCard,
+      sameWordInJobCard,
+      directorSalesCard,
+      directorLegalCard,
+      prefixOnlyCard,
+      suffixOnlyCard,
+    ]
+
+    let detectedIncomplete = IncompleteCardsEngine.detectItems(from: unreachableCards)
+    #expect(detectedIncomplete.count == unreachableCards.count)
+
+    for item in detectedIncomplete {
+      #expect(item.kind == .unreachableNameOnly)
+      #expect(item.displayTitle != "Unknown name")
+      #expect(!item.displayTitle.isEmpty)
+      #expect(item.initials != "#")
+      #expect(!item.stateSignature.contains("Unknown name"))
+    }
+
+    let uniqueSignatures = Set(detectedIncomplete.map(\.stateSignature))
+    #expect(uniqueSignatures.count == unreachableCards.count)
+
+    // Verify exact fallback titles and Contact / CardPolishEngine / ContactMerger parity.
+    #expect(Contact.resolvedIdentityName(for: prevFamilyCard) == "Bouvier")
+    #expect(Contact.resolvedIdentityName(for: phoneticOrgCard) == "カブシキガイシャ")
+    #expect(Contact.resolvedIdentityName(for: deptOnlyCard) == "Cardiology")
+    #expect(Contact.resolvedIdentityName(for: jobOnlyCard) == "On-Call Plumber")
+    #expect(Contact.resolvedIdentityName(for: directorSalesCard) == "Director • Sales")
+    #expect(Contact.resolvedIdentityName(for: directorLegalCard) == "Director • Legal")
+    #expect(Contact.resolvedIdentityName(for: prefixOnlyCard) == "Dr.")
+    #expect(Contact.resolvedIdentityName(for: suffixOnlyCard) == "Jr.")
+
+    let phoneticTitle = try #require(Contact.resolvedIdentityName(for: phoneticPersonCard))
+    #expect(phoneticTitle.contains("ヤマダ"))
+    #expect(phoneticTitle.contains("タロウ"))
+
+    // Adding phones + blank emails to secondary-identity cards never produces "Unknown name" in
+    // Contact.init or CardPolishEngine, and ContactMerger uses the fallback displayTitle while
+    // keeping selectableIdentityName nil for non-.fullName fields.
+    for (idx, baseCard) in [prevFamilyCard, phoneticPersonCard, phoneticOrgCard, deptOnlyCard, jobOnlyCard]
+      .enumerated()
+    {
+      let withPhoneMutable = baseCard.mutableCopy() as! CNMutableContact
+      withPhoneMutable.emailAddresses = [
+        CNLabeledValue(label: CNLabelWork, value: " \u{200E} " as NSString)
+      ]
+      withPhoneMutable.phoneNumbers = [
+        CNLabeledValue(
+          label: CNLabelWork,
+          value: CNPhoneNumber(stringValue: String(format: "+1415555017%d", idx))
+        )
+      ]
+      let withPhoneCard = withPhoneMutable.copy() as! CNContact
+      let phoneEntry = Contact(
+        deviceContact: withPhoneCard,
+        devicePhoneNumber: withPhoneCard.phoneNumbers[0]
+      )
+      #expect(phoneEntry.name != "Unknown name")
+      #expect(phoneEntry.initials != "#")
+
+      let polishItem = try #require(
+        CardPolishEngine.detectItems(from: [withPhoneCard], defaultRegionCode: "US").first
+      )
+      #expect(polishItem.displayName == phoneEntry.name)
+      #expect(polishItem.proposedDisplayName == phoneEntry.name)
+      #expect(polishItem.initials != "#")
+    }
+
+    let jobDupA = buildSecondaryCard {
+      $0.jobTitle = "On-Call Plumber"
+      $0.phoneNumbers = [
+        CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0190"))
+      ]
+    }
+    let jobDupB = buildSecondaryCard {
+      $0.jobTitle = "On-Call Plumber"
+      $0.phoneNumbers = [
+        CNLabeledValue(
+          label: CNLabelPhoneNumberMain,
+          value: CNPhoneNumber(stringValue: "+1 415-555-0190")
+        )
+      ]
+    }
+    let jobDupGroup = try #require(
+      DuplicateDetector.detectGroups(from: [jobDupA, jobDupB], defaultRegionCode: "US").first
+    )
+    #expect(jobDupGroup.mergedPreview.displayName == "On-Call Plumber")
+    #expect(ContactMerger.selectableIdentityName(for: jobDupA) == nil)
+
+    // 4. End-to-end ViewModel check: live search finds cleaned nickname/org-person/fallback cards,
+    // and editing a secondary identity field on a checked .unreachableNameOnly card invalidates
+    // a pending batch-removal confirmation via its per-field stateSignature.
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      .phoneEntry(momContact),
+      .phoneEntry(sarahOrgContact),
+      .phonelessContact(jobOnlyCard),
+    ]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: EnhancementMockAnalytics(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    viewModel.searchText = "Mom"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.name) == ["Mom"])
+    viewModel.searchText = "Sarah Connor"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.name) == ["Sarah Connor"])
+    viewModel.searchText = "On-Call Plumber"
+    #expect(viewModel.filteredNeedsReviewIncompleteCardItems.map(\.displayTitle) == ["On-Call Plumber"])
+    viewModel.searchText = ""
+
+    viewModel.toggleIncompleteCardSelection(for: jobOnlyCard.identifier)
+    #expect(viewModel.selectedIncompleteCardCount == 1)
+    let removalSnapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
+    #expect(removalSnapshot.count == 1)
+
+    let editedJobMutable = jobOnlyCard.mutableCopy() as! CNMutableContact
+    editedJobMutable.departmentName = "Facilities"
+    let editedJobCard = editedJobMutable.copy() as! CNContact
+    store.allRecords = [
+      .phoneEntry(momContact),
+      .phoneEntry(sarahOrgContact),
+      .phonelessContact(editedJobCard),
+    ]
+    await viewModel.getContacts()
+
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(store.deletedBatches.isEmpty)
+  }
 }

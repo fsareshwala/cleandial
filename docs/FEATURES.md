@@ -286,9 +286,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   → `ContactStoreService.saveModifiedContacts(_:)` (`.polishCards`):
   - **Same-card duplicates & blank slots:** Collapses identical unambiguous E.164+ext phones
     (preferring `+` international strings + richer labels, skipping blank or directional-mark-only
-    phone/email/name slots during label upgrades, count summaries, and fallback row titles across
-    `CardPolishEngine`, `IncompleteCardsEngine`, `ContactMerger`, `InvalidNumberAnalyzer`, and
-    `Contact`) and case-insensitive duplicate, blank/whitespace/invisible-format-only,
+    phone/email/name slots during label upgrades, count summaries, and shared cleaned
+    `CNContactFormatter(.fullName)` + `previousFamilyName`/phonetic/`departmentName`/`jobTitle`
+    fallback row titles across `CardPolishEngine`, `IncompleteCardsEngine`, `ContactMerger`,
+    `InvalidNumberAnalyzer`, and `Contact`—formatting `.organization` cards as `.person` when
+    cleaned `organizationName` is empty so structured person names or nicknames still render and
+    preserving Unicode script cues across all identity fields) and case-insensitive duplicate,
+    blank/whitespace/invisible-format-only,
     whitespace- or internal/edge invisible-bidi-polluted, or `ALL CAPS` emails (preserving
     `U+200C`/`U+200D` joiners while tracking blank email removal
     separately from duplicate collapsing with singular/plural count summaries).
@@ -334,7 +338,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     URLs or social/IM handles/URLs/IDs after stripping invisible format scalars), or rich metadata
     (birthday/date/non-blank relation/photo).
   - **Needs Review (unchecked, inline Edit Contact):** **Missing Name** (contact points without
-    name/org) and **No Phone or Email** (name/org without non-blank
+    name/org) and **No Phone or Email** (name/org—including `previousFamilyName`, phonetic/Furigana
+    person or org names, `departmentName`, `jobTitle`, and standalone affixes, each with a distinct
+    per-field `stateSignature`—without non-blank
     phones/emails/addresses/URLs/social/IM or those rich metadata fields).
 - **Rationale:** Removes blank sync ghosts while protecting birthday cards and requiring opt-in on
   partial cards.

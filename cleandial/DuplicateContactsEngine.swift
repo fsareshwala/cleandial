@@ -3935,63 +3935,11 @@ enum ContactMerger {
   }
 
   static func selectableIdentityName(for contact: CNContact) -> String? {
-    let cleaned = CNMutableContact()
-    if contact.isKeyAvailable(CNContactTypeKey) {
-      cleaned.contactType = contact.contactType
-    }
-
-    cleaned.namePrefix = safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
-    cleaned.givenName = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
-    cleaned.middleName = safeString(contact, key: CNContactMiddleNameKey) { $0.middleName }
-    cleaned.familyName = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
-    cleaned.nameSuffix = safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
-    cleaned.nickname = safeString(contact, key: CNContactNicknameKey) { $0.nickname }
-    cleaned.organizationName = safeString(contact, key: CNContactOrganizationNameKey) {
-      $0.organizationName
-    }
-
-    if let formatted = CNContactFormatter.string(from: cleaned, style: .fullName) {
-      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(formatted)
-      if !trimmed.isEmpty {
-        return trimmed
-      }
-    }
-
-    if !cleaned.organizationName.isEmpty {
-      return cleaned.organizationName
-    }
-
-    if !cleaned.nickname.isEmpty {
-      return cleaned.nickname
-    }
-
-    return nil
+    return Contact.primaryFormattedIdentityName(for: contact)
   }
 
   private static func displayTitle(for contact: CNContact) -> String {
-    if let identity = selectableIdentityName(for: contact) {
-      return identity
-    }
-
-    if contact.isKeyAvailable(CNContactEmailAddressesKey) {
-      for entry in contact.emailAddresses {
-        let email = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
-        if !email.isEmpty {
-          return email
-        }
-      }
-    }
-
-    if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
-      for entry in contact.phoneNumbers {
-        let phone = CountryCodeResolver.sanitizeRawPhoneString(entry.value.stringValue)
-        if !phone.isEmpty {
-          return phone
-        }
-      }
-    }
-
-    return "Unknown name"
+    return Contact.resolvedCardDisplayTitle(for: contact)
   }
 
   private static func formatOrganizationSummary(for contact: CNContact) -> String? {
@@ -4189,7 +4137,7 @@ private func safeString(
     return ""
   }
 
-  return CountryCodeResolver.trimInvisibleAndWhitespace(extractor(contact))
+  return CountryCodeResolver.cleanEmailOrURLString(extractor(contact))
 }
 
 private func foldToken(_ raw: String) -> String {

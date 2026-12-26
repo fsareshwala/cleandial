@@ -1601,39 +1601,7 @@ enum CardPolishEngine {
   }
 
   fileprivate static func displayTitle(for contact: CNContact) -> String {
-    if let formatted = CNContactFormatter.string(from: contact, style: .fullName) {
-      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(formatted)
-      if !trimmed.isEmpty {
-        return trimmed
-      }
-    }
-
-    if contact.isKeyAvailable(CNContactOrganizationNameKey) {
-      let org = CountryCodeResolver.trimInvisibleAndWhitespace(contact.organizationName)
-      if !org.isEmpty {
-        return org
-      }
-    }
-
-    if contact.isKeyAvailable(CNContactEmailAddressesKey) {
-      for email in contact.emailAddresses {
-        let val = CountryCodeResolver.cleanEmailOrURLString(String(email.value))
-        if !val.isEmpty {
-          return val
-        }
-      }
-    }
-
-    if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
-      for phone in contact.phoneNumbers {
-        let val = CountryCodeResolver.sanitizeRawPhoneString(phone.value.stringValue)
-        if !val.isEmpty {
-          return val
-        }
-      }
-    }
-
-    return "Unknown name"
+    return Contact.resolvedCardDisplayTitle(for: contact)
   }
 }
 
@@ -1741,6 +1709,7 @@ enum IncompleteCardsEngine {
     // and no birthday/anniversary/family relation metadata that users intentionally keep for Calendar).
     if hasAnyIdentity && !hasAnyReachability && !hasPersonalMetadata {
       let title = CardPolishEngine.displayTitle(for: contact)
+      let signature = makeUnreachableStateSignature(for: contact, displayTitle: title)
       return IncompleteCardItem(
         id: contact.identifier,
         contact: contact,
@@ -1749,12 +1718,48 @@ enum IncompleteCardsEngine {
         detailSummary: "Name only — no phone, email, or address",
         initials: Contact.makeInitials(from: title),
         avatarColorIndex: Contact.makeAvatarColorIndex(for: title),
-        stateSignature: "unreachable|\(title)",
+        stateSignature: signature,
         isChecked: false
       )
     }
 
     return nil
+  }
+
+  private static func makeUnreachableStateSignature(
+    for contact: CNContact,
+    displayTitle: String
+  ) -> String {
+    let labeledFields: [(label: String, key: String, extractor: (CNContact) -> String)] = [
+      ("prefix", CNContactNamePrefixKey, { $0.namePrefix }),
+      ("given", CNContactGivenNameKey, { $0.givenName }),
+      ("middle", CNContactMiddleNameKey, { $0.middleName }),
+      ("family", CNContactFamilyNameKey, { $0.familyName }),
+      ("prevFamily", CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
+      ("suffix", CNContactNameSuffixKey, { $0.nameSuffix }),
+      ("nickname", CNContactNicknameKey, { $0.nickname }),
+      ("phoneticGiven", CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
+      ("phoneticMiddle", CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
+      ("phoneticFamily", CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
+      ("org", CNContactOrganizationNameKey, { $0.organizationName }),
+      ("phoneticOrg", CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
+      ("dept", CNContactDepartmentNameKey, { $0.departmentName }),
+      ("title", CNContactJobTitleKey, { $0.jobTitle }),
+    ]
+
+    var tokens: [String] = ["unreachable", displayTitle]
+    if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
+      tokens.append("type=org")
+    }
+
+    for entry in labeledFields where contact.isKeyAvailable(entry.key) {
+      let cleaned = CountryCodeResolver.cleanEmailOrURLString(entry.extractor(contact))
+      if !cleaned.isEmpty {
+        tokens.append("\(entry.label)=\(cleaned)")
+      }
+    }
+
+    return tokens.joined(separator: "|")
   }
 
   private static func hasAnyPersonName(_ contact: CNContact) -> Bool {
@@ -1773,7 +1778,7 @@ enum IncompleteCardsEngine {
 
     for (key, extractor) in keysAndExtractors {
       if contact.isKeyAvailable(key) {
-        if !CountryCodeResolver.trimInvisibleAndWhitespace(extractor(contact)).isEmpty {
+        if !CountryCodeResolver.cleanEmailOrURLString(extractor(contact)).isEmpty {
           return true
         }
       }
@@ -1792,7 +1797,7 @@ enum IncompleteCardsEngine {
 
     for (key, extractor) in keysAndExtractors {
       if contact.isKeyAvailable(key) {
-        if !CountryCodeResolver.trimInvisibleAndWhitespace(extractor(contact)).isEmpty {
+        if !CountryCodeResolver.cleanEmailOrURLString(extractor(contact)).isEmpty {
           return true
         }
       }

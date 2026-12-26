@@ -231,14 +231,23 @@ struct AddressBookCountryProfile: Sendable {
   static func extractScriptRegions(from fullName: String, deviceContact: CNContact) -> Set<String> {
     var combinedText = fullName
     let extraKeysAndExtractors: [(String, (CNContact) -> String)] = [
+      (CNContactNamePrefixKey, { $0.namePrefix }),
+      (CNContactGivenNameKey, { $0.givenName }),
+      (CNContactMiddleNameKey, { $0.middleName }),
+      (CNContactFamilyNameKey, { $0.familyName }),
+      (CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
+      (CNContactNameSuffixKey, { $0.nameSuffix }),
+      (CNContactNicknameKey, { $0.nickname }),
       (CNContactOrganizationNameKey, { $0.organizationName }),
+      (CNContactDepartmentNameKey, { $0.departmentName }),
+      (CNContactJobTitleKey, { $0.jobTitle }),
       (CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
       (CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
       (CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
       (CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
     ]
     for (key, extractor) in extraKeysAndExtractors where deviceContact.isKeyAvailable(key) {
-      let value = extractor(deviceContact)
+      let value = CountryCodeResolver.cleanEmailOrURLString(extractor(deviceContact))
       if !value.isEmpty {
         combinedText += " " + value
       }
@@ -325,7 +334,7 @@ struct AddressBookCountryProfile: Sendable {
       return nil
     }
 
-    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(deviceContact.organizationName)
+    let trimmed = CountryCodeResolver.cleanEmailOrURLString(deviceContact.organizationName)
       .lowercased()
     if trimmed.count < 2 {
       return nil
@@ -339,7 +348,7 @@ struct AddressBookCountryProfile: Sendable {
       return nil
     }
 
-    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(deviceContact.familyName)
+    let trimmed = CountryCodeResolver.cleanEmailOrURLString(deviceContact.familyName)
       .lowercased()
     if trimmed.count < 3 {
       return nil
