@@ -284,10 +284,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   across both survivorship orders and **Winning Name** while clearing orphan phonetic-only
   survivor fields, capturing `automaticDisplayName` after default
   phonetic and `contactType`
-  reconciliation, and reconciling phonetic/Furigana fields per matching name component—or
+  reconciliation, and reconciling phonetic/Furigana fields per matching name component from
+  person- or organization-compatible donors only—or
   backfilling compatible phonetic-only person/organization donors when the merged card has no
   primary identity, including **Make Primary** on a nameless card—so
-  stale attributes never carry across different names),
+  stale or conflicting Furigana attributes never carry across different names),
   **Winning Photo** (source-card-indexed
   labels +
   checkmarks), phone/email/address toggles (canonical invisible-cleaned email and address keys

@@ -4973,6 +4973,116 @@ enum ContactMerger {
       return false
     }
 
+    func isFallbackPhoneticDonorCompatible(
+      _ card: CNContact,
+      forNameKey nameKey: String,
+      primarySource: CNContact
+    ) -> Bool {
+      if card.identifier == primarySource.identifier {
+        return true
+      }
+
+      if nameKey == CNContactOrganizationNameKey {
+        if isMergedOrganizationPrimaryIdentity() {
+          guard cardHasOrganizationIdentity(card) else {
+            return false
+          }
+
+          if hasMergedPrimaryPersonIdentity() {
+            if cardHasPrimaryPersonIdentity(card) {
+              return isDonorPersonNameCompatible(card)
+            }
+
+            if cardHasAnyPhoneticPersonIdentity(card) {
+              let dPGiven = foldPhoneticToken(
+                safeString(card, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+              )
+              let dPMiddle = foldPhoneticToken(
+                safeString(card, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+              )
+              let dPFamily = foldPhoneticToken(
+                safeString(card, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+              )
+              if !acceptedPhoneticGiven.isEmpty
+                && !dPGiven.isEmpty
+                && acceptedPhoneticGiven != dPGiven
+              {
+                return false
+              }
+
+              if !acceptedPhoneticMiddle.isEmpty
+                && !dPMiddle.isEmpty
+                && acceptedPhoneticMiddle != dPMiddle
+              {
+                return false
+              }
+
+              if !acceptedPhoneticFamily.isEmpty
+                && !dPFamily.isEmpty
+                && acceptedPhoneticFamily != dPFamily
+              {
+                return false
+              }
+            }
+
+            return true
+          }
+
+          let hasAcceptedPhoneticPerson =
+            !acceptedPhoneticGiven.isEmpty
+            || !acceptedPhoneticMiddle.isEmpty
+            || !acceptedPhoneticFamily.isEmpty
+          if hasAcceptedPhoneticPerson {
+            if cardHasPrimaryPersonIdentity(card) {
+              return isDonorPersonNameCompatible(card)
+            }
+
+            if cardHasAnyPhoneticPersonIdentity(card) {
+              let dPGiven = safeString(card, key: CNContactPhoneticGivenNameKey) {
+                $0.phoneticGivenName
+              }
+              let dPMiddle = safeString(card, key: CNContactPhoneticMiddleNameKey) {
+                $0.phoneticMiddleName
+              }
+              let dPFamily = safeString(card, key: CNContactPhoneticFamilyNameKey) {
+                $0.phoneticFamilyName
+              }
+              return arePhoneticPersonTuplesCompatible(
+                targetGiven: acceptedPhoneticGiven,
+                targetMiddle: acceptedPhoneticMiddle,
+                targetFamily: acceptedPhoneticFamily,
+                donorGiven: dPGiven,
+                donorMiddle: dPMiddle,
+                donorFamily: dPFamily
+              )
+            }
+          }
+
+          return true
+        }
+
+        if cardHasOrganizationIdentity(card) {
+          return false
+        }
+
+        if hasMergedPrimaryPersonIdentity() {
+          return isDonorPersonNameCompatible(card)
+        }
+
+        return false
+      }
+
+      if isMergedOrganizationPrimaryIdentity() {
+        guard isCardCompatibleWithMergedOrganization(card) else {
+          return false
+        }
+      } else if cardHasOrganizationIdentity(card) {
+        return false
+      }
+
+      return isDonorPersonNameCompatible(card)
+    }
+
     func reconcilePhoneticComponent(
       nameKey: String,
       phoneticKey: String,
@@ -5026,12 +5136,21 @@ enum ContactMerger {
       {
         resolvedPhonetic = primarySourcePhonetic
       } else {
-        for card in allGroupCards {
+        for card in allGroupCards
+        where isFallbackPhoneticDonorCompatible(
+          card,
+          forNameKey: nameKey,
+          primarySource: primarySource
+        ) {
           let cardName = safeString(card, key: nameKey, extractor: nameGetter)
           if nameComponentsMatch(trimmedMergedName, cardName) {
             let candidatePhonetic = safeString(card, key: phoneticKey, extractor: phoneticGetter)
             if !candidatePhonetic.isEmpty {
               resolvedPhonetic = candidatePhonetic
+              if nameKey != CNContactOrganizationNameKey && cardHasPrimaryPersonIdentity(card) {
+                recordAcceptedPersonDonor(card)
+              }
+
               break
             }
           }
@@ -5072,6 +5191,10 @@ enum ContactMerger {
       personSource: CNContact,
       orgSource: CNContact
     ) {
+      if cardHasPrimaryPersonIdentity(personSource) {
+        recordAcceptedPersonDonor(personSource)
+      }
+
       reconcilePhoneticComponent(
         nameKey: CNContactOrganizationNameKey,
         phoneticKey: CNContactPhoneticOrganizationNameKey,
@@ -5080,6 +5203,15 @@ enum ContactMerger {
         nameGetter: { $0.organizationName },
         phoneticGetter: { $0.phoneticOrganizationName },
         phoneticSetter: { $0.phoneticOrganizationName = $1 }
+      )
+      reconcilePhoneticComponent(
+        nameKey: CNContactFamilyNameKey,
+        phoneticKey: CNContactPhoneticFamilyNameKey,
+        mergedNameGetter: { $0.familyName },
+        primarySource: personSource,
+        nameGetter: { $0.familyName },
+        phoneticGetter: { $0.phoneticFamilyName },
+        phoneticSetter: { $0.phoneticFamilyName = $1 }
       )
       reconcilePhoneticComponent(
         nameKey: CNContactGivenNameKey,
@@ -5098,15 +5230,6 @@ enum ContactMerger {
         nameGetter: { $0.middleName },
         phoneticGetter: { $0.phoneticMiddleName },
         phoneticSetter: { $0.phoneticMiddleName = $1 }
-      )
-      reconcilePhoneticComponent(
-        nameKey: CNContactFamilyNameKey,
-        phoneticKey: CNContactPhoneticFamilyNameKey,
-        mergedNameGetter: { $0.familyName },
-        primarySource: personSource,
-        nameGetter: { $0.familyName },
-        phoneticGetter: { $0.phoneticFamilyName },
-        phoneticSetter: { $0.phoneticFamilyName = $1 }
       )
     }
 

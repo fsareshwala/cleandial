@@ -2280,8 +2280,9 @@ struct CleanupEnhancementsTests {
     #expect(group.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ")
 
     // 1. Selecting Hanako as Winning Name uses Hanako's phoneticGivenName ("ハナコ"), clears Taro's
-    // stale phoneticMiddleName ("ケン"), and backfills phoneticFamilyName ("ヤマダ") because both
-    // cards share familyName "山田".
+    // stale phoneticMiddleName ("ケン"), and does not graft phoneticFamilyName from conflicting
+    // person Taro—while backfilling "ヤマダ" when a compatible surname-only "山田 [ヤマダ]" donor is
+    // present.
     var hanakoWinsName = DuplicateMergeCustomization()
     hanakoWinsName.preferredNameSourceID = hanakoCard.identifier
     let customizedHanako = ContactMerger.rebuildDuplicateGroup(
@@ -2294,7 +2295,33 @@ struct CleanupEnhancementsTests {
     #expect(customizedHanako.mergeOperation.survivorMutableContact.familyName == "山田")
     #expect(customizedHanako.mergeOperation.survivorMutableContact.phoneticGivenName == "ハナコ")
     #expect(customizedHanako.mergeOperation.survivorMutableContact.phoneticMiddleName.isEmpty)
-    #expect(customizedHanako.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ")
+    #expect(customizedHanako.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty)
+
+    let compatibleSurnameFuriganaMutable = CNMutableContact()
+    compatibleSurnameFuriganaMutable.familyName = "山田"
+    compatibleSurnameFuriganaMutable.phoneticFamilyName = "ヤマダ"
+    compatibleSurnameFuriganaMutable.phoneNumbers = sharedHomePhone
+    let compatibleSurnameFuriganaCard = compatibleSurnameFuriganaMutable.copy() as! CNContact
+
+    let threeCardFamilyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [taroCard, hanakoCard, compatibleSurnameFuriganaCard],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    let customizedHanakoWithCompatibleDonor = ContactMerger.rebuildDuplicateGroup(
+      threeCardFamilyGroup,
+      with: hanakoWinsName,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      customizedHanakoWithCompatibleDonor.mergeOperation.survivorMutableContact.phoneticGivenName
+        == "ハナコ"
+    )
+    #expect(
+      customizedHanakoWithCompatibleDonor.mergeOperation.survivorMutableContact.phoneticFamilyName
+        == "ヤマダ"
+    )
 
     // 2. Selecting a Winning Name card that has NO phoneticGivenName must clear Taro's stale
     // "タロウ" rather than retaining Furigana for a different person's given name.
@@ -2323,9 +2350,9 @@ struct CleanupEnhancementsTests {
     #expect(customizedJiro.mergeOperation.survivorMutableContact.phoneticMiddleName.isEmpty)
     #expect(customizedJiro.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty)
 
-    // 3. Default primary-survivor merge never backfills Card B's phoneticGivenName ("ハナコ") onto
-    // Card A's different givenName ("太郎") when Card A lacks Furigana, while still backfilling
-    // matching familyName Furigana ("ヤマダ").
+    // 3. Default primary-survivor merge never grafts Furigana from a conflicting person card
+    // ("山田 花子 [ヤマダ ハナコ]") onto "山田 太郎" when Taro lacks Furigana, while still
+    // backfilling matching familyName Furigana ("ヤマダ") from a compatible donor.
     let taroNoFuriganaMutable = CNMutableContact()
     taroNoFuriganaMutable.familyName = "山田"
     taroNoFuriganaMutable.givenName = "太郎"
@@ -2358,7 +2385,19 @@ struct CleanupEnhancementsTests {
     )
     #expect(defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.familyName == "山田")
     #expect(
-      defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ"
+      defaultDifferentGivenGroup.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty
+    )
+
+    let defaultCompatibleSurnameGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [taroNoFuriganaCard, compatibleSurnameFuriganaCard],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(defaultCompatibleSurnameGroup.confidence == .high)
+    #expect(
+      defaultCompatibleSurnameGroup.mergeOperation.survivorMutableContact.phoneticFamilyName
+        == "ヤマダ"
     )
   }
 
@@ -20435,6 +20474,228 @@ struct CleanupEnhancementsTests {
       #expect(mergedSonyVsPanasonic.givenName.isEmpty)
       #expect(mergedSonyVsPanasonic.familyName.isEmpty)
     }
+  }
+
+  @Test
+  func reconcilePhoneticComponentFallbackRejectsIncompatibleDonorsWhileBackfillingCompatibleFurigana()
+    throws
+  {
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+81 90-5555-0200")
+      )
+    ]
+
+    func makePhoneticFallbackCard(
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticMiddleName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      emails: [String] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticMiddleName = phoneticMiddleName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = jpPhone
+      mutable.emailAddresses = emails.map { addr in
+        CNLabeledValue(label: CNLabelWork, value: addr as NSString)
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Homograph surname across different given names ("角田 花子 [ハナコ]" + "角田 太郎 [カクダ タロウ]")
+    // or conflicting given-name Furigana ("角田 太郎 [タロウ]" + "角田 太郎 [カクダ ジロウ]") never
+    // grafts "カクダ" from the rejected donor onto the survivor.
+    let tsunodaHanakoNoSurnameFuriganaPhoto = makePhoneticFallbackCard(
+      givenName: "花子",
+      familyName: "角田",
+      phoneticGivenName: "ハナコ",
+      hasPhoto: true
+    )
+    let kakudaTaroDonor = makePhoneticFallbackCard(
+      givenName: "太郎",
+      familyName: "角田",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "カクダ"
+    )
+    let differentGivenHomographGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [tsunodaHanakoNoSurnameFuriganaPhoto, kakudaTaroDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(differentGivenHomographGroup.confidence == .needsReview)
+    let mergedHanako = differentGivenHomographGroup.mergeOperation.survivorMutableContact
+    #expect(mergedHanako.familyName == "角田")
+    #expect(mergedHanako.givenName == "花子")
+    #expect(mergedHanako.phoneticGivenName == "ハナコ")
+    #expect(mergedHanako.phoneticFamilyName.isEmpty)
+
+    let taroGivenFuriganaOnlyPhoto = makePhoneticFallbackCard(
+      givenName: "太郎",
+      familyName: "角田",
+      phoneticGivenName: "タロウ",
+      hasPhoto: true
+    )
+    let kakudaJiroPhoneticConflictDonor = makePhoneticFallbackCard(
+      givenName: "太郎",
+      familyName: "角田",
+      phoneticGivenName: "ジロウ",
+      phoneticFamilyName: "カクダ"
+    )
+    let conflictingGivenFuriganaGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [taroGivenFuriganaOnlyPhoto, kakudaJiroPhoneticConflictDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(conflictingGivenFuriganaGroup.confidence == .needsReview)
+    let mergedTaroConflict = conflictingGivenFuriganaGroup.mergeOperation.survivorMutableContact
+    #expect(mergedTaroConflict.familyName == "角田")
+    #expect(mergedTaroConflict.givenName == "太郎")
+    #expect(mergedTaroConflict.phoneticGivenName == "タロウ")
+    #expect(mergedTaroConflict.phoneticFamilyName.isEmpty)
+
+    // 3-card homograph group: survivor "角田 太郎" (no Furigana, photo) + higher-ranked
+    // "角田 太郎 [ツノダ]" + lower-ranked conflicting "角田 太郎 [カクダ タロウ]" adopts "ツノダ"
+    // without mixing "タロウ" from the conflicting "カクダ" donor.
+    let taroNoFuriganaPhoto = makePhoneticFallbackCard(
+      givenName: "太郎",
+      familyName: "角田",
+      emails: ["p1@example.jp", "p2@example.jp"],
+      hasPhoto: true
+    )
+    let tsunodaHigherRanked = makePhoneticFallbackCard(
+      givenName: "太郎",
+      familyName: "角田",
+      phoneticFamilyName: "ツノダ",
+      emails: ["t1@example.jp", "t2@example.jp"]
+    )
+    let threeCardHomographGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [taroNoFuriganaPhoto, tsunodaHigherRanked, kakudaTaroDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(threeCardHomographGroup.confidence == .needsReview)
+    let mergedThreeCard = threeCardHomographGroup.mergeOperation.survivorMutableContact
+    #expect(mergedThreeCard.phoneticFamilyName == "ツノダ")
+    #expect(mergedThreeCard.phoneticGivenName.isEmpty)
+
+    // 2. Homograph organization with conflicting contact persons ("角田商事" rep "山田 花子" vs
+    // "角田商事 [カクダショウジ]" rep "鈴木 太郎") or conflicting .person employer cards never graft
+    // "カクダショウジ".
+    let tsunodaShojiHanakoPhoto = makePhoneticFallbackCard(
+      contactType: .organization,
+      givenName: "花子",
+      familyName: "山田",
+      organizationName: "角田商事",
+      hasPhoto: true
+    )
+    let kakudaShojiSuzukiDonor = makePhoneticFallbackCard(
+      contactType: .organization,
+      givenName: "太郎",
+      familyName: "鈴木",
+      organizationName: "角田商事",
+      phoneticOrganizationName: "カクダショウジ"
+    )
+    let conflictingOrgRepGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [tsunodaShojiHanakoPhoto, kakudaShojiSuzukiDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(conflictingOrgRepGroup.confidence == .needsReview)
+    #expect(
+      conflictingOrgRepGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName.isEmpty
+    )
+
+    // 3. Compatible same-person and same-organization donors ("山田 太郎" [no Furigana] +
+    // "山田 太郎 [ヤマダ タロウ]", "ソニー株式会社" + "ソニー株式会社 [ソニー]", and "M." upgraded to
+    // "Marie" from compatible "[マリー]") still backfill missing Furigana losslessly.
+    let yamadaTaroNoFuriganaPhoto = makePhoneticFallbackCard(
+      givenName: "太郎",
+      familyName: "山田",
+      hasPhoto: true
+    )
+    let yamadaTaroWithFurigana = makePhoneticFallbackCard(
+      givenName: "太郎",
+      familyName: "山田",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ"
+    )
+    let compatiblePersonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [yamadaTaroNoFuriganaPhoto, yamadaTaroWithFurigana],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(compatiblePersonGroup.confidence == .high)
+    let mergedCompatiblePerson = compatiblePersonGroup.mergeOperation.survivorMutableContact
+    #expect(mergedCompatiblePerson.phoneticFamilyName == "ヤマダ")
+    #expect(mergedCompatiblePerson.phoneticGivenName == "タロウ")
+
+    let sonyOrgNoFuriganaPhoto = makePhoneticFallbackCard(
+      contactType: .organization,
+      organizationName: "ソニー株式会社",
+      hasPhoto: true
+    )
+    let sonyOrgWithFurigana = makePhoneticFallbackCard(
+      contactType: .organization,
+      organizationName: "ソニー株式会社",
+      phoneticOrganizationName: "ソニー"
+    )
+    let compatibleOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sonyOrgNoFuriganaPhoto, sonyOrgWithFurigana],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(compatibleOrgGroup.confidence == .high)
+    #expect(
+      compatibleOrgGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName == "ソニー"
+    )
+
+    let mInitialPersonPhoto = makePhoneticFallbackCard(
+      givenName: "Alice",
+      middleName: "M.",
+      familyName: "Smith",
+      hasPhoto: true
+    )
+    let marieExpandedWithFurigana = makePhoneticFallbackCard(
+      givenName: "Alice",
+      middleName: "Marie",
+      familyName: "Smith",
+      phoneticMiddleName: "マリー"
+    )
+    let compatibleMiddleExpandGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [mInitialPersonPhoto, marieExpandedWithFurigana],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(compatibleMiddleExpandGroup.confidence == .high)
+    let mergedMiddleExpand = compatibleMiddleExpandGroup.mergeOperation.survivorMutableContact
+    #expect(mergedMiddleExpand.middleName == "Marie")
+    #expect(mergedMiddleExpand.phoneticMiddleName == "マリー")
   }
 }
 
