@@ -3266,27 +3266,110 @@ enum ContactMerger {
       return false
     }
 
+    func areOrganizationCardsCompatible(
+      _ orgCardA: CNContact,
+      _ orgCardB: CNContact
+    ) -> Bool {
+      guard cardHasOrganizationIdentity(orgCardA) && cardHasOrganizationIdentity(orgCardB) else {
+        return false
+      }
+
+      let orgA = safeString(orgCardA, key: CNContactOrganizationNameKey) { $0.organizationName }
+      let pOrgA = safeString(orgCardA, key: CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
+      let orgB = safeString(orgCardB, key: CNContactOrganizationNameKey) { $0.organizationName }
+      let pOrgB = safeString(orgCardB, key: CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
+
+      if !orgA.isEmpty && !orgB.isEmpty {
+        if !nameComponentsMatch(orgA, orgB) {
+          return false
+        }
+
+        if !pOrgA.isEmpty
+          && !pOrgB.isEmpty
+          && foldPhoneticToken(pOrgA) != foldPhoneticToken(pOrgB)
+        {
+          return false
+        }
+
+        return true
+      }
+
+      if !pOrgA.isEmpty
+        && !pOrgB.isEmpty
+        && foldPhoneticToken(pOrgA) == foldPhoneticToken(pOrgB)
+      {
+        return true
+      }
+
+      return false
+    }
+
+    var organizationIdentityAnchorCard: CNContact?
+    if cardHasOrganizationIdentity(survivor) {
+      organizationIdentityAnchorCard = survivor
+    } else if !cardHasPrimaryPersonOrOrgIdentity(survivor) {
+      if let topIdentityDonor = absorbed.first(where: { card in
+        if cardHasPrimaryPersonOrOrgIdentity(card) || cardHasOrganizationIdentity(card) {
+          return true
+        } else {
+          return false
+        }
+      }) {
+        if cardHasOrganizationIdentity(topIdentityDonor) {
+          organizationIdentityAnchorCard = topIdentityDonor
+        }
+      } else if !cardHasAnyPhoneticIdentity(survivor),
+        let topPhoneticDonor = absorbed.first(where: { card in
+          return cardHasAnyPhoneticIdentity(card)
+        }),
+        cardHasOrganizationIdentity(topPhoneticDonor)
+      {
+        organizationIdentityAnchorCard = topPhoneticDonor
+      }
+    }
+
     var primaryPersonAnchorCard: CNContact?
     var acceptedPhoneticGiven = ""
     var acceptedPhoneticMiddle = ""
     var acceptedPhoneticFamily = ""
 
-    func resetPersonCompatibilityAnchor(to anchor: CNContact?) {
-      primaryPersonAnchorCard = anchor
-      if let anchor {
+    func seedPhoneticPersonCompatibility(from card: CNContact?) {
+      if let card {
         acceptedPhoneticGiven = foldPhoneticToken(
-          safeString(anchor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+          safeString(card, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
         )
         acceptedPhoneticMiddle = foldPhoneticToken(
-          safeString(anchor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+          safeString(card, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
         )
         acceptedPhoneticFamily = foldPhoneticToken(
-          safeString(anchor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+          safeString(card, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
         )
       } else {
         acceptedPhoneticGiven = ""
         acceptedPhoneticMiddle = ""
         acceptedPhoneticFamily = ""
+      }
+    }
+
+    func resetPersonCompatibilityAnchor(
+      to anchor: CNContact?,
+      phoneticSource: CNContact? = nil
+    ) {
+      primaryPersonAnchorCard = anchor
+      if let anchor {
+        if cardHasOrganizationIdentity(anchor) {
+          organizationIdentityAnchorCard = anchor
+        } else {
+          organizationIdentityAnchorCard = nil
+        }
+
+        seedPhoneticPersonCompatibility(from: anchor)
+      } else {
+        seedPhoneticPersonCompatibility(from: phoneticSource)
       }
     }
 
@@ -3320,6 +3403,16 @@ enum ContactMerger {
 
     if cardHasPrimaryPersonIdentity(survivor) {
       resetPersonCompatibilityAnchor(to: survivor)
+    } else if let orgAnchor = organizationIdentityAnchorCard {
+      if !cardHasPrimaryPersonIdentity(orgAnchor) && cardHasAnyPhoneticPersonIdentity(orgAnchor) {
+        resetPersonCompatibilityAnchor(to: nil, phoneticSource: orgAnchor)
+      } else {
+        resetPersonCompatibilityAnchor(to: nil)
+      }
+    } else if cardHasPrimaryPersonOrOrgIdentity(survivor)
+      && cardHasAnyPhoneticPersonIdentity(survivor)
+    {
+      resetPersonCompatibilityAnchor(to: nil, phoneticSource: survivor)
     } else {
       resetPersonCompatibilityAnchor(to: nil)
     }
@@ -3371,6 +3464,39 @@ enum ContactMerger {
         !tPrefix.isEmpty || !tGiven.isEmpty || !tMiddle.isEmpty || !tFamily.isEmpty
         || !tSuffix.isEmpty || !tPrevFamily.isEmpty || !tNickname.isEmpty
       if !targetHasAnyPersonField {
+        guard cardHasPrimaryPersonIdentity(donor) else {
+          return false
+        }
+
+        if let orgAnchor = organizationIdentityAnchorCard {
+          guard areOrganizationCardsCompatible(orgAnchor, donor) else {
+            return false
+          }
+
+          let dPGiven = foldPhoneticToken(
+            safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+          )
+          let dPMiddle = foldPhoneticToken(
+            safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+          )
+          let dPFamily = foldPhoneticToken(
+            safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+          )
+          if !acceptedPhoneticGiven.isEmpty && dPGiven != acceptedPhoneticGiven {
+            return false
+          }
+
+          if !acceptedPhoneticMiddle.isEmpty && dPMiddle != acceptedPhoneticMiddle {
+            return false
+          }
+
+          if !acceptedPhoneticFamily.isEmpty && dPFamily != acceptedPhoneticFamily {
+            return false
+          }
+
+          return true
+        }
+
         if cardIsPhoneticOrganizationIdentity(survivor)
           && cardHasAnyPhoneticPersonIdentity(survivor)
           && !cardHasOrganizationIdentity(donor)
@@ -3378,15 +3504,7 @@ enum ContactMerger {
           return false
         }
 
-        if !cardHasPrimaryPersonOrOrgIdentity(survivor),
-          let topPrimaryDonor = absorbed.first(where: { card in
-            return cardHasPrimaryPersonOrOrgIdentity(card)
-          }),
-          cardHasOrganizationIdentity(topPrimaryDonor),
-          !cardHasPrimaryPersonIdentity(topPrimaryDonor),
-          cardHasAnyPhoneticPersonIdentity(topPrimaryDonor),
-          !cardHasOrganizationIdentity(donor)
-        {
+        if cardHasOrganizationIdentity(donor) {
           return false
         }
 
@@ -3397,30 +3515,22 @@ enum ContactMerger {
         return false
       }
 
-      let anchorIsOrg: Bool
-      if let anchor = primaryPersonAnchorCard {
-        anchorIsOrg = cardHasOrganizationIdentity(anchor)
+      let effectiveOrgAnchor: CNContact?
+      if let orgAnchor = organizationIdentityAnchorCard {
+        effectiveOrgAnchor = orgAnchor
+      } else if let anchor = primaryPersonAnchorCard, cardHasOrganizationIdentity(anchor) {
+        effectiveOrgAnchor = anchor
       } else {
-        anchorIsOrg = cardHasOrganizationIdentity(survivor)
+        effectiveOrgAnchor = nil
       }
 
       let donorIsOrg = cardHasOrganizationIdentity(donor)
-      if anchorIsOrg != donorIsOrg {
-        return false
-      }
-
-      if anchorIsOrg && donorIsOrg {
-        if let anchor = primaryPersonAnchorCard {
-          let anchorOrg = safeString(anchor, key: CNContactOrganizationNameKey) {
-            $0.organizationName
-          }
-          let donorOrg = safeString(donor, key: CNContactOrganizationNameKey) {
-            $0.organizationName
-          }
-          if !anchorOrg.isEmpty && !donorOrg.isEmpty && !nameComponentsMatch(anchorOrg, donorOrg) {
-            return false
-          }
+      if let effectiveOrgAnchor {
+        if !areOrganizationCardsCompatible(effectiveOrgAnchor, donor) {
+          return false
         }
+      } else if donorIsOrg {
+        return false
       }
 
       if !tPrefix.isEmpty && !dPrefix.isEmpty && tPrefix != dPrefix {
@@ -4499,12 +4609,37 @@ enum ContactMerger {
       mutableGetter: { $0.nickname },
       setter: { $0.nickname = $1 }
     )
-    fillScalarIfEmpty(
-      key: CNContactOrganizationNameKey,
-      getter: { $0.organizationName },
-      mutableGetter: { $0.organizationName },
-      setter: { $0.organizationName = $1 }
-    )
+    if let orgAnchor = organizationIdentityAnchorCard {
+      if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+        && merged.isKeyAvailable(CNContactOrganizationNameKey)
+      {
+        let currentOrg = merged.organizationName
+        if CountryCodeResolver.trimInvisibleAndWhitespace(currentOrg).isEmpty {
+          if !currentOrg.isEmpty {
+            merged.organizationName = ""
+          }
+
+          for donor in absorbed
+          where donor.isKeyAvailable(CNContactOrganizationNameKey)
+            && areOrganizationCardsCompatible(orgAnchor, donor)
+          {
+            let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(donor.organizationName)
+            if !candidate.isEmpty {
+              merged.organizationName = candidate
+              newlyAddedFieldCount += 1
+              break
+            }
+          }
+        }
+      }
+    } else {
+      fillScalarIfEmpty(
+        key: CNContactOrganizationNameKey,
+        getter: { $0.organizationName },
+        mutableGetter: { $0.organizationName },
+        setter: { $0.organizationName = $1 }
+      )
+    }
     fillScalarIfEmpty(
       key: CNContactDepartmentNameKey,
       getter: { $0.departmentName },
@@ -4707,7 +4842,9 @@ enum ContactMerger {
     // phonetic identity), preserving .organization across org-only .person survivors and primary/
     // phonetic .organization cards that carry their own contact-person fields.
     if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
-      if !cardHasPrimaryPersonOrOrgIdentity(survivor) {
+      if cardHasOrganizationIdentity(survivor) {
+        merged.contactType = .organization
+      } else if !cardHasPrimaryPersonOrOrgIdentity(survivor) {
         if hasMergedPrimaryPersonOrOrgIdentity() {
           if let topPrimaryDonor = absorbed.first(where: { card in
             return cardHasPrimaryPersonOrOrgIdentity(card)
@@ -5611,6 +5748,7 @@ enum ContactMerger {
         || (!sourceHasStructuredPersonName && sourceNickname.isEmpty && !sourceOrg.isEmpty)
       {
         winningOrgNameCard = nameSource
+        organizationIdentityAnchorCard = nameSource
         let currentMergedGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
         let currentMergedMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
         let currentMergedFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }

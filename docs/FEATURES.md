@@ -334,7 +334,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `previousFamilyName`/`nickname`/affix/middle-name-only initial-or-prefix/employer-`organizationName`
   donor compatibility (expanding non-core initial/prefix `middleName` values and preserving
   `phoneticMiddleName` across expansions),
-  phonetic-reading and unverified-orphan-phonetic conflict guards, one-sided generational suffix
+  phonetic-reading and unverified-orphan-phonetic conflict guards (seeding survivor/anchor
+  phonetic contact-person readings even when primary person fields are empty and requiring
+  matching organization and non-conflicting phonetic-organization identity before organization
+  survivors absorb contact-person or company fields), one-sided generational suffix
   guards, single-component prefix/nickname guards, detachable-word-boundary unstructured
   `givenName`/`familyName` decomposition (never slicing internal apostrophes, hyphens, or non-Kana
   middle dots such as `"O'Neill"`, `"Jean-Luc"`, or `"Col·legi"`), period-delimited initial/surname
