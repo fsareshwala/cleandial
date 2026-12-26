@@ -374,8 +374,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `contactType` normalization [normalizing nameless survivors to match absorbed
   person or organization identities in 1:1 parity with **Winning Name** while keeping
   phonetic-only `.person` survivors and `AbsorbedRank1` phonetic-only `.person` anchors as
-  `.person`, normalizing org-only
-  `.person`-typed survivors to `.organization` so backfilled contact-person fields never hijack
+  `.person`, normalizing org-only and phonetic-only-organization
+  `.person`-typed survivors (and `AbsorbedRank1` anchors behind nameless survivors) to
+  `.organization` while anchoring `organizationIdentityAnchorCard` so incompatible `.person` or
+  `.organization` donors never erase `phoneticOrganizationName` and backfilled contact-person
+  fields never hijack
   the organization title, and preserving `contactType == .organization` on primary and
   phonetic-only `.organization` survivors—including those with contact-person or phonetic
   contact-person fields—across nameless, duplicate, and `.person`-donor merges], distinct field

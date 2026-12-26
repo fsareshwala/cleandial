@@ -3253,6 +3253,10 @@ enum ContactMerger {
         return true
       }
 
+      if cardIsPhoneticOrganizationIdentity(card) {
+        return true
+      }
+
       let pOrg = safeString(card, key: CNContactPhoneticOrganizationNameKey) {
         $0.phoneticOrganizationName
       }
@@ -3583,13 +3587,6 @@ enum ContactMerger {
           }
 
           return true
-        }
-
-        if cardIsPhoneticOrganizationIdentity(survivor)
-          && cardHasAnyPhoneticPersonIdentity(survivor)
-          && !cardHasOrganizationIdentity(donor)
-        {
-          return false
         }
 
         if cardHasOrganizationIdentity(donor) {
@@ -5463,8 +5460,7 @@ enum ContactMerger {
         if nameKey == CNContactOrganizationNameKey {
           let keepPhoneticOnlyOrg = !hasMergedPrimaryPersonOrOrgIdentity()
           let keepOrgCardPhoneticIdentity =
-            primarySource.isKeyAvailable(CNContactTypeKey)
-            && primarySource.contactType == .organization
+            cardHasOrganizationIdentity(primarySource)
             && (!merged.isKeyAvailable(CNContactTypeKey) || merged.contactType == .organization)
           if primarySourceName.isEmpty && (keepPhoneticOnlyOrg || keepOrgCardPhoneticIdentity) {
             resolvedPhonetic = primarySourcePhonetic
@@ -5839,8 +5835,8 @@ enum ContactMerger {
         winningOrgNameCard = topOrgDonor
       } else if mergedOrg.isEmpty
         && !cardHasOrganizationIdentity(survivor)
-        && merged.isKeyAvailable(CNContactTypeKey)
-        && merged.contactType == .organization,
+        && organizationIdentityAnchorCard != nil
+        && (!merged.isKeyAvailable(CNContactTypeKey) || merged.contactType == .organization),
         let topPhoneticOrgDonor = absorbed.first(where: { card in
           return cardHasOrganizationIdentity(card)
         })
