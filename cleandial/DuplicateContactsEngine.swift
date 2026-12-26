@@ -3881,26 +3881,91 @@ enum ContactMerger {
       }
     }
 
-    func trimTrailingMatchingWords(
-      _ words: [String],
+    struct PersonWordSegment {
+      let range: Range<String.Index>
+      let word: String
+    }
+
+    func isPersonNameWordDelimiter(_ ch: Character, hasKanaContext: Bool) -> Bool {
+      if ch.isWhitespace {
+        return true
+      }
+
+      for scalar in ch.unicodeScalars {
+        let v = scalar.value
+        if v == 0x30FB || v == 0xFF65 {
+          return true
+        }
+
+        if hasKanaContext && (v == 0x00B7 || v == 0x2027) {
+          return true
+        }
+      }
+
+      return false
+    }
+
+    func splitPersonWordSegments(in text: String) -> [PersonWordSegment] {
+      let hasKana = containsKanaScalar(text)
+      var segments: [PersonWordSegment] = []
+      var segmentStart: String.Index?
+      var index = text.startIndex
+      while index < text.endIndex {
+        let ch = text[index]
+        if isPersonNameWordDelimiter(ch, hasKanaContext: hasKana) {
+          if let start = segmentStart {
+            segments.append(
+              PersonWordSegment(range: start..<index, word: String(text[start..<index]))
+            )
+            segmentStart = nil
+          }
+        } else if segmentStart == nil {
+          segmentStart = index
+        }
+
+        index = text.index(after: index)
+      }
+
+      if let start = segmentStart {
+        segments.append(
+          PersonWordSegment(
+            range: start..<text.endIndex,
+            word: String(text[start..<text.endIndex])
+          )
+        )
+      }
+
+      return segments
+    }
+
+    func trimTrailingMatchingPersonWords(
+      from rawText: String,
       matchingSuffixTokens suffixTokens: [String]
-    ) -> [String] {
-      guard !suffixTokens.isEmpty && words.count > 1 else {
-        return words
+    ) -> String {
+      let segments = splitPersonWordSegments(in: rawText)
+      guard !suffixTokens.isEmpty && segments.count > 1 else {
+        return rawText
       }
 
       let suffixContainsPunctuationOnly = suffixTokens.contains { token in
         return extractFoldedPrimaryTokens(fromNormalizedVisible: token).isEmpty
       }
       var collectedTokens: [String] = []
-      var cutIndex = words.count
+      var cutIndex = segments.count
       while cutIndex > 1 && collectedTokens.count < suffixTokens.count {
+        let segmentWord = segments[cutIndex - 1].word
         let wordTokens: [String]
         if suffixContainsPunctuationOnly {
-          wordTokens = foldToken(words[cutIndex - 1]).split(separator: " ").map(String.init)
+          wordTokens = foldPersonComparisonToken(segmentWord).split(separator: " ").map(String.init)
         } else {
-          let strippedWord = normalizeVisibleTextForTokenFolding(words[cutIndex - 1])
-          wordTokens = extractFoldedPrimaryTokens(fromNormalizedVisible: strippedWord)
+          let strippedWord = normalizeVisibleTextForTokenFolding(segmentWord)
+          if extractFoldedPrimaryTokens(fromNormalizedVisible: strippedWord).isEmpty {
+            wordTokens = []
+          } else {
+            wordTokens = foldPersonComparisonToken(segmentWord)
+              .split(separator: " ")
+              .map(String.init)
+          }
         }
 
         if wordTokens.isEmpty {
@@ -3912,11 +3977,11 @@ enum ContactMerger {
         cutIndex -= 1
       }
 
-      if collectedTokens == suffixTokens {
-        return Array(words.prefix(cutIndex))
+      if collectedTokens == suffixTokens && cutIndex >= 1 {
+        return String(rawText[..<segments[cutIndex - 1].range.upperBound])
       }
 
-      return words
+      return rawText
     }
 
     if survivor.isKeyAvailable(CNContactGivenNameKey)
@@ -3925,7 +3990,9 @@ enum ContactMerger {
     {
       let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
       let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
-      let existingFamilyTokens = foldToken(currentFamily).split(separator: " ").map(String.init)
+      let existingFamilyTokens = foldPersonComparisonToken(currentFamily)
+        .split(separator: " ")
+        .map(String.init)
       let existingTokens = personNameTokens(
         given: merged.givenName,
         middle: currentMiddle,
@@ -3934,10 +4001,13 @@ enum ContactMerger {
       for donor in absorbed
       where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
         let rawCandidate = normalizeInvisiblePersonToken(donor.givenName)
-        var words = rawCandidate.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
-        let candidate = words.joined(separator: " ")
-        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
+        let candidate = trimTrailingMatchingPersonWords(
+          from: rawCandidate,
+          matchingSuffixTokens: existingFamilyTokens
+        )
+        let candidateTokens = foldPersonComparisonToken(candidate)
+          .split(separator: " ")
+          .map(String.init)
         if !candidateTokens.isEmpty && !existingTokens.starts(with: candidateTokens) {
           merged.givenName = candidate
           recordAcceptedPersonDonor(donor)
@@ -3961,7 +4031,9 @@ enum ContactMerger {
       for donor in absorbed
       where donor.isKeyAvailable(CNContactFamilyNameKey) && isDonorPersonNameCompatible(donor) {
         let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(donor.familyName)
-        let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
+        let candidateTokens = foldPersonComparisonToken(candidate)
+          .split(separator: " ")
+          .map(String.init)
         if !candidateTokens.isEmpty
           && Array(existingTokens.suffix(candidateTokens.count)) != candidateTokens
         {
@@ -3979,15 +4051,30 @@ enum ContactMerger {
     {
       let currentGiven = mergedRawString(key: CNContactGivenNameKey) { $0.givenName }
       let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
-      let givenTokens = foldToken(currentGiven).split(separator: " ").map(String.init)
-      let familyTokens = foldToken(currentFamily).split(separator: " ").map(String.init)
+      let givenTokens = foldPersonComparisonToken(currentGiven)
+        .split(separator: " ")
+        .map(String.init)
+      let familyTokens = foldPersonComparisonToken(currentFamily)
+        .split(separator: " ")
+        .map(String.init)
       let exactBoundaryTokens = Set(givenTokens).union(familyTokens)
       let interiorTokens = Set(givenTokens.dropFirst()).union(familyTokens.dropLast())
       for donor in absorbed
       where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
         let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(donor.middleName)
-        let candidateFolded = foldToken(candidate)
-        let duplicatesBoundary = exactBoundaryTokens.contains(candidateFolded)
+        let candidateFolded = foldPersonComparisonToken(candidate)
+        let candidateTokens = candidateFolded.split(separator: " ").map(String.init)
+        let allCandidateTokensOnBoundary: Bool
+        if candidateTokens.isEmpty {
+          allCandidateTokensOnBoundary = false
+        } else {
+          allCandidateTokensOnBoundary = candidateTokens.allSatisfy { token in
+            return exactBoundaryTokens.contains(token)
+          }
+        }
+
+        let duplicatesBoundary =
+          exactBoundaryTokens.contains(candidateFolded) || allCandidateTokensOnBoundary
         let overlapsInterior = interiorTokens.contains { token in
           return tokensOverlapInitialOrExact(token, candidateFolded)
         }
@@ -4007,23 +4094,27 @@ enum ContactMerger {
     if survivor.isKeyAvailable(CNContactGivenNameKey)
       && merged.isKeyAvailable(CNContactGivenNameKey)
     {
-      let currentGivenFolded = foldToken(merged.givenName)
+      let currentGivenFolded = foldPersonComparisonToken(merged.givenName)
       if isSingleLetterInitial(currentGivenFolded) {
         let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
-        let existingFamilyTokens = foldToken(currentFamily).split(separator: " ")
+        let existingFamilyTokens = foldPersonComparisonToken(currentFamily)
+          .split(separator: " ")
           .map(String.init)
         for donor in absorbed
         where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
           let donorGiven = normalizeInvisiblePersonToken(donor.givenName)
-          var words = donorGiven.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-          words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
+          var cleanedDonorGiven = trimTrailingMatchingPersonWords(
+            from: donorGiven,
+            matchingSuffixTokens: existingFamilyTokens
+          )
 
           let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
-          let existingMiddleFolded = foldToken(currentMiddle)
+          let existingMiddleFolded = foldPersonComparisonToken(currentMiddle)
           var upgradedMiddleFromGiven: String?
-          if !existingMiddleFolded.isEmpty && words.count > 1 {
-            let trailingWord = words[words.count - 1]
-            let trailingFolded = foldToken(trailingWord)
+          let givenSegments = splitPersonWordSegments(in: cleanedDonorGiven)
+          if !existingMiddleFolded.isEmpty && givenSegments.count > 1 {
+            let trailingWord = givenSegments[givenSegments.count - 1].word
+            let trailingFolded = foldPersonComparisonToken(trailingWord)
             if tokensOverlapInitialOrExact(trailingFolded, existingMiddleFolded) {
               if isSingleLetterInitial(existingMiddleFolded)
                 && trailingFolded.count > 1
@@ -4033,12 +4124,13 @@ enum ContactMerger {
                 upgradedMiddleFromGiven = trailingWord
               }
 
-              words.removeLast()
+              cleanedDonorGiven = String(
+                cleanedDonorGiven[..<givenSegments[givenSegments.count - 2].range.upperBound]
+              )
             }
           }
 
-          let cleanedDonorGiven = words.joined(separator: " ")
-          let cleanedGivenFolded = foldToken(cleanedDonorGiven)
+          let cleanedGivenFolded = foldPersonComparisonToken(cleanedDonorGiven)
           if cleanedGivenFolded.count > 1 && cleanedGivenFolded.hasPrefix(currentGivenFolded) {
             merged.givenName = cleanedDonorGiven
             recordAcceptedPersonDonor(donor)
@@ -4059,18 +4151,20 @@ enum ContactMerger {
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
       && merged.isKeyAvailable(CNContactMiddleNameKey)
     {
-      let currentMiddleFolded = foldToken(merged.middleName)
+      let currentMiddleFolded = foldPersonComparisonToken(merged.middleName)
       if isSingleLetterInitial(currentMiddleFolded) {
         let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
-        let existingFamilyTokens = foldToken(currentFamily).split(separator: " ")
+        let existingFamilyTokens = foldPersonComparisonToken(currentFamily)
+          .split(separator: " ")
           .map(String.init)
         for donor in absorbed
         where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
           let donorMiddle = normalizeInvisiblePersonToken(donor.middleName)
-          var words = donorMiddle.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-          words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
-          let cleanedDonorMiddle = words.joined(separator: " ")
-          let cleanedMiddleFolded = foldToken(cleanedDonorMiddle)
+          let cleanedDonorMiddle = trimTrailingMatchingPersonWords(
+            from: donorMiddle,
+            matchingSuffixTokens: existingFamilyTokens
+          )
+          let cleanedMiddleFolded = foldPersonComparisonToken(cleanedDonorMiddle)
           if cleanedMiddleFolded.count > 1 && cleanedMiddleFolded.hasPrefix(currentMiddleFolded) {
             merged.middleName = cleanedDonorMiddle
             recordAcceptedPersonDonor(donor)

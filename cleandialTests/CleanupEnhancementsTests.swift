@@ -19268,6 +19268,177 @@ struct CleanupEnhancementsTests {
     #expect(mergedCompatible.nickname == "Rob")
     #expect(compatibleThreeCardGroup.mergedPreview.displayName == "Rob Smith")
   }
+
+  @Test
+  func kanaPersonNameBackfillDeduplicatesCrossScriptAndMiddleDotBoundaryTokensWhilePreservingDakuten()
+    throws
+  {
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+81 90-5555-0194")
+      )
+    ]
+
+    func makeKanaNameCard(
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = .person
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.phoneNumbers = jpPhone
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Hiragana surname survivor ("やまだ") + Katakana unstructured givenName donor ("タロウ ヤマダ"
+    // or "タロウ・ヤマダ" or halfwidth "ﾀﾛｳ･ﾔﾏﾀﾞ"), and Katakana surname survivor ("ヤマダ") +
+    // middle-dot givenName donor ("タロウ・ヤマダ" or "タロウ・ケン・ヤマダ"), strip the duplicate
+    // trailing surname token cleanly without leaving dangling middle dots.
+    let hiraganaYamadaPhoto = makeKanaNameCard(
+      familyName: "やまだ",
+      hasPhoto: true
+    )
+    let katakanaSpaceDonor = makeKanaNameCard(givenName: "タロウ ヤマダ")
+    let katakanaDotDonor = makeKanaNameCard(givenName: "タロウ・ヤマダ")
+    let halfwidthDotDonor = makeKanaNameCard(givenName: "ﾀﾛｳ･ﾔﾏﾀﾞ")
+
+    let spaceStrippedGroup = ContactMerger.makeDuplicateGroup(
+      from: [hiraganaYamadaPhoto, katakanaSpaceDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(spaceStrippedGroup.mergeOperation.survivorMutableContact.familyName == "やまだ")
+    #expect(spaceStrippedGroup.mergeOperation.survivorMutableContact.givenName == "タロウ")
+
+    let dotAgainstHiraganaGroup = ContactMerger.makeDuplicateGroup(
+      from: [hiraganaYamadaPhoto, katakanaDotDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(dotAgainstHiraganaGroup.mergeOperation.survivorMutableContact.familyName == "やまだ")
+    #expect(dotAgainstHiraganaGroup.mergeOperation.survivorMutableContact.givenName == "タロウ")
+
+    let halfwidthStrippedGroup = ContactMerger.makeDuplicateGroup(
+      from: [hiraganaYamadaPhoto, halfwidthDotDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(halfwidthStrippedGroup.mergeOperation.survivorMutableContact.familyName == "やまだ")
+    #expect(halfwidthStrippedGroup.mergeOperation.survivorMutableContact.givenName == "ﾀﾛｳ")
+
+    let katakanaYamadaPhoto = makeKanaNameCard(
+      familyName: "ヤマダ",
+      hasPhoto: true
+    )
+    let dotAgainstKatakanaGroup = ContactMerger.makeDuplicateGroup(
+      from: [katakanaYamadaPhoto, katakanaDotDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(dotAgainstKatakanaGroup.mergeOperation.survivorMutableContact.familyName == "ヤマダ")
+    #expect(dotAgainstKatakanaGroup.mergeOperation.survivorMutableContact.givenName == "タロウ")
+
+    let threeTokenDotDonor = makeKanaNameCard(givenName: "タロウ・ケン・ヤマダ")
+    let threeTokenGroup = ContactMerger.makeDuplicateGroup(
+      from: [katakanaYamadaPhoto, threeTokenDotDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(threeTokenGroup.mergeOperation.survivorMutableContact.familyName == "ヤマダ")
+    #expect(threeTokenGroup.mergeOperation.survivorMutableContact.givenName == "タロウ・ケン")
+
+    // 2. Reverse survivorship order (unstructured "タロウ・ヤマダ" survivor + "やまだ" surname-only
+    // donor) and cross-script middleName boundary deduplication ("たろう・けん" + middleName "ケン")
+    // avoid duplicating boundary Kana tokens, while initial upgrades ("T." + "やまだ" +
+    // "Taro・ヤマダ") strip middle-dot surname suffixes cleanly.
+    let unstructuredDotPhoto = makeKanaNameCard(
+      givenName: "タロウ・ヤマダ",
+      hasPhoto: true
+    )
+    let hiraganaYamadaPlain = makeKanaNameCard(familyName: "やまだ")
+    let reverseFamilyDedupGroup = ContactMerger.makeDuplicateGroup(
+      from: [unstructuredDotPhoto, hiraganaYamadaPlain],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      reverseFamilyDedupGroup.mergeOperation.survivorMutableContact.givenName == "タロウ・ヤマダ"
+    )
+    #expect(reverseFamilyDedupGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+
+    let hiraganaGivenWithMiddleDotPhoto = makeKanaNameCard(
+      givenName: "たろう・けん",
+      familyName: "やまだ",
+      hasPhoto: true
+    )
+    let katakanaMiddleDonor = makeKanaNameCard(
+      givenName: "タロウ・ケン",
+      middleName: "ケン",
+      familyName: "ヤマダ"
+    )
+    let middleDedupGroup = ContactMerger.makeDuplicateGroup(
+      from: [hiraganaGivenWithMiddleDotPhoto, katakanaMiddleDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(middleDedupGroup.mergeOperation.survivorMutableContact.middleName.isEmpty)
+
+    let initialMixedPhoto = makeKanaNameCard(
+      givenName: "T.",
+      middleName: "K.",
+      familyName: "やまだ",
+      hasPhoto: true
+    )
+    let expandedMixedDonor = makeKanaNameCard(
+      givenName: "Taro・Ken・ヤマダ",
+      familyName: "ヤマダ"
+    )
+    let initialMixedGroup = ContactMerger.makeDuplicateGroup(
+      from: [initialMixedPhoto, expandedMixedDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(initialMixedGroup.mergeOperation.survivorMutableContact.givenName == "Taro")
+    #expect(initialMixedGroup.mergeOperation.survivorMutableContact.middleName == "Ken")
+    #expect(initialMixedGroup.mergeOperation.survivorMutableContact.familyName == "やまだ")
+
+    // 3. Voiced dakuten distinctions remain preserved ("タロウ" + "やまだ" with middleName "だろう"
+    // does not falsely collapse "だろう" into voiceless "たろう").
+    let hiraganaTaroYamadaPhoto = makeKanaNameCard(
+      givenName: "たろう",
+      familyName: "やまだ",
+      hasPhoto: true
+    )
+    let voicedDaroMiddleDonor = makeKanaNameCard(
+      givenName: "タロウ",
+      middleName: "ダロウ",
+      familyName: "ヤマダ"
+    )
+    let dakutenMiddlePreservedGroup = ContactMerger.makeDuplicateGroup(
+      from: [hiraganaTaroYamadaPhoto, voicedDaroMiddleDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(dakutenMiddlePreservedGroup.mergeOperation.survivorMutableContact.middleName == "ダロウ")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

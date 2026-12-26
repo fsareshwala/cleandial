@@ -331,7 +331,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `previousFamilyName`/`nickname`/affix/employer-`organizationName` donor compatibility,
   phonetic-reading and unverified-orphan-phonetic conflict guards, one-sided generational suffix
   guards, single-component prefix/nickname guards, and
-  punctuation-folded dakuten-preserving Kana component matching 1:1 with
+  punctuation-folded dakuten-preserving Kana component matching and middle-dot/cross-script token
+  deduplication 1:1 with
   `DuplicateDetector.compareNames`, and requiring prefix/suffix corroboration on compound
   affix-only survivors], preserves notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
