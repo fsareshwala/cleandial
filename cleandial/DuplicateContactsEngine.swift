@@ -6271,16 +6271,23 @@ enum ContactMerger {
       if (sourceIsOrgCard && !sourceOrg.isEmpty)
         || (!sourceHasStructuredPersonName && sourceNickname.isEmpty && !sourceOrg.isEmpty)
       {
+        let hadRetainedPrimaryPerson = hasMergedPrimaryPersonIdentity()
+        let retainedPhoneticGiven = CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+        )
+        let retainedPhoneticMiddle = CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+        )
+        let retainedPhoneticFamily = CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+        )
+
         winningOrgNameCard = nameSource
         organizationIdentityAnchorCard = nameSource
-        let currentMergedGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
-        let currentMergedMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
-        let currentMergedFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
-        if currentMergedGiven.isEmpty
-          && currentMergedMiddle.isEmpty
-          && currentMergedFamily.isEmpty
-        {
+        if !hadRetainedPrimaryPerson {
+          phoneticPersonAnchorCard = nil
           winningPersonNameCard = nameSource
+          seedPhoneticPersonCompatibility(from: nameSource)
         }
 
         if survivor.isKeyAvailable(CNContactOrganizationNameKey)
@@ -6293,7 +6300,25 @@ enum ContactMerger {
           && survivor.isKeyAvailable(CNContactNicknameKey)
           && merged.isKeyAvailable(CNContactNicknameKey)
         {
-          merged.nickname = sourceNickname
+          let currentMergedNickname = mergedPersonString(key: CNContactNicknameKey) {
+            $0.nickname
+          }
+          if currentMergedNickname.isEmpty {
+            let sourceHasContactPersonBesidesNickname =
+              sourceHasStructuredPersonName
+              || !sourcePrevFamily.isEmpty
+              || sourceHasPhoneticPersonName
+            let canAdoptSourceNickname: Bool
+            if !hadRetainedPrimaryPerson || !sourceHasContactPersonBesidesNickname {
+              canAdoptSourceNickname = true
+            } else {
+              canAdoptSourceNickname = isDonorPersonNameCompatible(nameSource)
+            }
+
+            if canAdoptSourceNickname {
+              merged.nickname = sourceNickname
+            }
+          }
         }
 
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
@@ -6304,7 +6329,35 @@ enum ContactMerger {
           personSource: winningPersonNameCard,
           orgSource: winningOrgNameCard
         )
+        if hadRetainedPrimaryPerson {
+          if !retainedPhoneticGiven.isEmpty
+            && survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
+            && merged.isKeyAvailable(CNContactPhoneticGivenNameKey)
+            && CountryCodeResolver.cleanEmailOrURLString(merged.phoneticGivenName).isEmpty
+          {
+            merged.phoneticGivenName = retainedPhoneticGiven
+          }
+
+          if !didSubsumeMiddleName
+            && !retainedPhoneticMiddle.isEmpty
+            && survivor.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+            && merged.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+            && CountryCodeResolver.cleanEmailOrURLString(merged.phoneticMiddleName).isEmpty
+          {
+            merged.phoneticMiddleName = retainedPhoneticMiddle
+          }
+
+          if !retainedPhoneticFamily.isEmpty
+            && survivor.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+            && merged.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+            && CountryCodeResolver.cleanEmailOrURLString(merged.phoneticFamilyName).isEmpty
+          {
+            merged.phoneticFamilyName = retainedPhoneticFamily
+          }
+        }
+
         backfillCompatibleOrganizationContactPersonPhonetics(from: allGroupCards)
+        backfillCompatibleEmptyComponentPersonPhonetics(from: allGroupCards)
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
