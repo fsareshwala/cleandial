@@ -318,7 +318,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,
   badges, and donor backfill, gates
   person-name attribute backfilling to compatible non-conflicting donors [clearing invisible-only
-  survivor name/scalar slots so they never block donor backfill], preserves notes,
+  survivor name/scalar slots so they never block donor backfill, aligning partial-person
+  `previousFamilyName`/`nickname`/affix/employer-`organizationName` donor compatibility and
+  punctuation-folded dakuten-preserving Kana component matching symmetrically with
+  `DuplicateDetector.compareNames`, and requiring prefix/suffix corroboration on compound
+  affix-only survivors], preserves notes,
   extensions, vanity/SIP strings, unresolved/area-code-less local landlines alongside foreign `+CC`
   numbers, yearless-birthday/postal enrichment [matching `nil` and `false` `isLeapMonth` and
   missing lunar/imperial eras on `nonGregorianBirthday` enrichment, normalizing `nil`

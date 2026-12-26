@@ -2861,6 +2861,14 @@ enum ContactMerger {
         .joined(separator: " ")
     }
 
+    func foldPersonComparisonToken(_ raw: String) -> String {
+      if containsKanaScalar(raw) {
+        return foldPhoneticToken(raw)
+      } else {
+        return foldToken(raw)
+      }
+    }
+
     func nameComponentsMatch(_ lhs: String, _ rhs: String) -> Bool {
       let trimmedLHS = normalizeInvisiblePersonToken(lhs)
       let trimmedRHS = normalizeInvisiblePersonToken(rhs)
@@ -2869,7 +2877,13 @@ enum ContactMerger {
       }
 
       if containsKanaScalar(trimmedLHS) || containsKanaScalar(trimmedRHS) {
-        return trimmedLHS.caseInsensitiveCompare(trimmedRHS) == .orderedSame
+        let phoneticLHS = foldPhoneticToken(trimmedLHS)
+        let phoneticRHS = foldPhoneticToken(trimmedRHS)
+        guard !phoneticLHS.isEmpty && !phoneticRHS.isEmpty else {
+          return trimmedLHS.caseInsensitiveCompare(trimmedRHS) == .orderedSame
+        }
+
+        return phoneticLHS == phoneticRHS
       }
 
       let foldedLHS = foldToken(trimmedLHS)
@@ -3070,32 +3084,40 @@ enum ContactMerger {
       let rawTGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
       let rawTMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
       let rawTFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
-      let tPrefix = foldToken(mergedPersonString(key: CNContactNamePrefixKey) { $0.namePrefix })
-      let tGiven = foldToken(rawTGiven)
-      let tMiddle = foldToken(rawTMiddle)
-      let tFamily = foldToken(rawTFamily)
-      let tSuffix = foldToken(mergedPersonString(key: CNContactNameSuffixKey) { $0.nameSuffix })
-      let tPrevFamily = foldToken(
+      let tPrefix = foldPersonComparisonToken(
+        mergedPersonString(key: CNContactNamePrefixKey) { $0.namePrefix }
+      )
+      let tGiven = foldPersonComparisonToken(rawTGiven)
+      let tMiddle = foldPersonComparisonToken(rawTMiddle)
+      let tFamily = foldPersonComparisonToken(rawTFamily)
+      let tSuffix = foldPersonComparisonToken(
+        mergedPersonString(key: CNContactNameSuffixKey) { $0.nameSuffix }
+      )
+      let tPrevFamily = foldPersonComparisonToken(
         mergedPersonString(key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
       )
-      let tNickname = foldToken(mergedPersonString(key: CNContactNicknameKey) { $0.nickname })
+      let tNickname = foldPersonComparisonToken(
+        mergedPersonString(key: CNContactNicknameKey) { $0.nickname }
+      )
 
       let rawDGiven = safeString(donor, key: CNContactGivenNameKey) { $0.givenName }
       let rawDMiddle = safeString(donor, key: CNContactMiddleNameKey) { $0.middleName }
       let rawDFamily = safeString(donor, key: CNContactFamilyNameKey) { $0.familyName }
-      let dPrefix = foldToken(safeString(donor, key: CNContactNamePrefixKey) { $0.namePrefix })
-      let dGiven = foldToken(rawDGiven)
-      let dMiddle = foldToken(rawDMiddle)
-      let dFamily = foldToken(rawDFamily)
-      let dSuffix = foldToken(safeString(donor, key: CNContactNameSuffixKey) { $0.nameSuffix })
-      let dPrevFamily = foldToken(
+      let dPrefix = foldPersonComparisonToken(
+        safeString(donor, key: CNContactNamePrefixKey) { $0.namePrefix }
+      )
+      let dGiven = foldPersonComparisonToken(rawDGiven)
+      let dMiddle = foldPersonComparisonToken(rawDMiddle)
+      let dFamily = foldPersonComparisonToken(rawDFamily)
+      let dSuffix = foldPersonComparisonToken(
+        safeString(donor, key: CNContactNameSuffixKey) { $0.nameSuffix }
+      )
+      let dPrevFamily = foldPersonComparisonToken(
         safeString(donor, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
       )
-      let dNickname = foldToken(safeString(donor, key: CNContactNicknameKey) { $0.nickname })
-      let dOrg = foldToken(
-        safeString(donor, key: CNContactOrganizationNameKey) { $0.organizationName }
+      let dNickname = foldPersonComparisonToken(
+        safeString(donor, key: CNContactNicknameKey) { $0.nickname }
       )
-      let dIsOrgCard = donor.isKeyAvailable(CNContactTypeKey) && donor.contactType == .organization
 
       let targetHasAnyPersonField =
         !tPrefix.isEmpty || !tGiven.isEmpty || !tMiddle.isEmpty || !tFamily.isEmpty
@@ -3155,39 +3177,78 @@ enum ContactMerger {
       }
 
       if targetHasCoreName && !donorHasCoreName {
-        if dIsOrgCard || !dOrg.isEmpty {
+        if (tGiven.isEmpty && tFamily.isEmpty)
+          || cardHasOrganizationIdentity(donor)
+          || !cardHasPrimaryPersonIdentity(donor)
+        {
           return false
         }
 
-        if !dPrefix.isEmpty || !dSuffix.isEmpty || !dPrevFamily.isEmpty {
+        if !dPrefix.isEmpty && tPrefix != dPrefix {
           return false
         }
 
-        if !dNickname.isEmpty && dNickname == tGiven {
-          return true
+        if !dSuffix.isEmpty && tSuffix != dSuffix {
+          return false
         }
 
-        return false
+        let tFullName = [tGiven, tFamily]
+          .filter { part in
+            if part.isEmpty {
+              return false
+            } else {
+              return true
+            }
+          }
+          .joined(separator: " ")
+
+        if !dNickname.isEmpty
+          && dNickname != tNickname
+          && dNickname != tGiven
+          && dNickname != tFullName
+        {
+          return false
+        }
+
+        if !dPrevFamily.isEmpty
+          && dNickname.isEmpty
+          && tPrevFamily != dPrevFamily
+          && tFamily != dPrevFamily
+        {
+          return false
+        }
+
+        return true
       }
 
       if !targetHasCoreName && donorHasCoreName {
-        if !tNickname.isEmpty && dNickname.isEmpty && tNickname != dGiven {
+        if cardHasOrganizationIdentity(donor) {
           return false
         }
 
-        if !tPrefix.isEmpty && !dGiven.isEmpty && dFamily.isEmpty {
-          return false
-        }
+        let dFullName = [dGiven, dFamily]
+          .filter { part in
+            if part.isEmpty {
+              return false
+            } else {
+              return true
+            }
+          }
+          .joined(separator: " ")
 
-        if !tPrefix.isEmpty && tNickname.isEmpty && tSuffix.isEmpty && tPrevFamily.isEmpty
-          && dPrefix != tPrefix
+        if !tNickname.isEmpty
+          && dNickname.isEmpty
+          && tNickname != dGiven
+          && tNickname != dFullName
         {
           return false
         }
 
-        if !tSuffix.isEmpty && tNickname.isEmpty && tPrefix.isEmpty && tPrevFamily.isEmpty
-          && dSuffix != tSuffix
-        {
+        if !tPrefix.isEmpty && dPrefix != tPrefix {
+          return false
+        }
+
+        if !tSuffix.isEmpty && dSuffix != tSuffix {
           return false
         }
 
@@ -3203,31 +3264,30 @@ enum ContactMerger {
       }
 
       if !targetHasCoreName && !donorHasCoreName {
-        if dIsOrgCard || !dOrg.isEmpty {
+        if cardHasOrganizationIdentity(donor) || tSuffix != dSuffix {
           return false
         }
 
-        let sharesPersonAttribute =
-          (!tNickname.isEmpty && tNickname == dNickname)
-          || (!tPrefix.isEmpty && tPrefix == dPrefix)
-          || (!tSuffix.isEmpty && tSuffix == dSuffix)
-          || (!tPrevFamily.isEmpty && tPrevFamily == dPrevFamily)
-        return sharesPersonAttribute
-      }
+        if !tNickname.isEmpty && tNickname == dNickname {
+          return true
+        }
 
-      if (containsKanaScalar(rawTGiven) || containsKanaScalar(rawDGiven))
-        && !rawTGiven.isEmpty
-        && !rawDGiven.isEmpty
-        && !nameComponentsMatch(rawTGiven, rawDGiven)
-      {
-        return false
-      }
+        if tNickname.isEmpty && dNickname.isEmpty {
+          if !tPrevFamily.isEmpty && tPrevFamily == dPrevFamily {
+            return true
+          }
 
-      if (containsKanaScalar(rawTFamily) || containsKanaScalar(rawDFamily))
-        && !rawTFamily.isEmpty
-        && !rawDFamily.isEmpty
-        && !nameComponentsMatch(rawTFamily, rawDFamily)
-      {
+          if tPrevFamily.isEmpty && dPrevFamily.isEmpty {
+            if !tPrefix.isEmpty && tPrefix == dPrefix {
+              return true
+            }
+
+            if tPrefix.isEmpty && dPrefix.isEmpty && !tSuffix.isEmpty {
+              return true
+            }
+          }
+        }
+
         return false
       }
 
@@ -3345,9 +3405,19 @@ enum ContactMerger {
     // to a donor's structured (givenName, middleName, familyName) when tokens match, and avoid
     // appending duplicate name tokens (such as "John Smith Smith").
     func personNameTokens(given: String, middle: String, family: String) -> [String] {
-      let joined = [foldToken(given), foldToken(middle), foldToken(family)]
-        .filter { !$0.isEmpty }
-        .joined(separator: " ")
+      let joined = [
+        foldPersonComparisonToken(given),
+        foldPersonComparisonToken(middle),
+        foldPersonComparisonToken(family),
+      ]
+      .filter { part in
+        if part.isEmpty {
+          return false
+        } else {
+          return true
+        }
+      }
+      .joined(separator: " ")
       if joined.isEmpty {
         return []
       }
