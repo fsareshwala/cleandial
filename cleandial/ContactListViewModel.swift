@@ -138,12 +138,19 @@ final class ContactListViewModel {
   private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:]
   private var streamedTotalPhoneCount = 0
 
+  private struct EvaluatedCountryConfiguration: Equatable {
+    let defaultRegionCode: String
+    let pinnedRegionCodes: [String]
+  }
+
   private var hasStartedInitialLoad = false
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
   private var activeFetchSession: FetchLoopSession?
   private var reevaluationGeneration: UInt64 = 0
   private(set) var reevaluationTask: Task<Void, Never>?
+  private var lastPublishedCountryConfiguration: EvaluatedCountryConfiguration?
+  private var needsCachedCountryReevaluation = false
   private let batchSize: Int
   private var allValidContactsCache: [Contact] = []
   private var explicitInvalidContactsCache: [Contact] = []
@@ -2054,6 +2061,33 @@ final class ContactListViewModel {
     await startOrJoinFetchLoop()
   }
 
+  private var currentCountryConfiguration: EvaluatedCountryConfiguration {
+    return EvaluatedCountryConfiguration(
+      defaultRegionCode: defaultCountryRegionCode,
+      pinnedRegionCodes: pinnedCountryRegionCodes
+    )
+  }
+
+  private func shouldScheduleFallbackCountryReevaluation() -> Bool {
+    guard !nonExplicitContactsCache.isEmpty || !allUniqueDeviceContactsCache.isEmpty else {
+      return false
+    }
+
+    if needsCachedCountryReevaluation {
+      return true
+    }
+
+    if let lastPublished = lastPublishedCountryConfiguration {
+      if lastPublished == currentCountryConfiguration {
+        return false
+      } else {
+        return true
+      }
+    }
+
+    return false
+  }
+
   private func startOrJoinFetchLoop() async {
     while !Task.isCancelled {
       if let windingDown = activeFetchSession, windingDown.isCancelled {
@@ -2070,6 +2104,10 @@ final class ContactListViewModel {
 
         session = existingSession
       } else {
+        if reevaluationTask != nil || isReevaluating {
+          needsCachedCountryReevaluation = true
+        }
+
         reevaluationGeneration &+= 1
         reevaluationTask?.cancel()
         reevaluationTask = nil
@@ -2089,6 +2127,10 @@ final class ContactListViewModel {
 
           activeFetchSession = nil
           isFetchingContacts = false
+          if self.shouldScheduleFallbackCountryReevaluation() {
+            self.scheduleCachedReevaluation()
+          }
+
           isLoading = false
         }
         let createdSession = FetchLoopSession(task: createdTask)
@@ -2144,6 +2186,8 @@ final class ContactListViewModel {
     reevaluationTask?.cancel()
     reevaluationTask = nil
     isReevaluating = false
+    lastPublishedCountryConfiguration = nil
+    needsCachedCountryReevaluation = false
     validContacts = []
     countryCodeItems = []
     duplicateGroups = []
@@ -2290,6 +2334,7 @@ final class ContactListViewModel {
     stagedValidContacts.sort(by: Self.localeNameOrder)
 
     var resolved: BackgroundResolutionResult?
+    var resolvedCountryConfiguration: EvaluatedCountryConfiguration?
 
     while true {
       let defaultRegion = defaultCountryRegionCode
@@ -2399,10 +2444,14 @@ final class ContactListViewModel {
       }
 
       resolved = unwrapped
+      resolvedCountryConfiguration = EvaluatedCountryConfiguration(
+        defaultRegionCode: defaultRegion,
+        pinnedRegionCodes: pinnedRegions
+      )
       break
     }
 
-    guard let resolved else {
+    guard let resolved, let resolvedCountryConfiguration else {
       return
     }
 
@@ -2474,7 +2523,8 @@ final class ContactListViewModel {
       invalids: combinedInvalid,
       precomputedInvalidMap: precomputedMap,
       polishItems: detectedPolish,
-      incompleteItems: detectedIncomplete
+      incompleteItems: detectedIncomplete,
+      evaluatedCountryConfiguration: resolvedCountryConfiguration
     )
 
     pruneSavedUserSelections(
@@ -2495,7 +2545,8 @@ final class ContactListViewModel {
     invalids: [Contact],
     precomputedInvalidMap: [String: InvalidNumberItem],
     polishItems: [CardPolishItem],
-    incompleteItems: [IncompleteCardItem]
+    incompleteItems: [IncompleteCardItem],
+    evaluatedCountryConfiguration: EvaluatedCountryConfiguration
   ) {
     var matchedIgnored: [IgnoredCleanupItem] = []
     var seenIgnoredDigests: Set<String> = []
@@ -2646,6 +2697,13 @@ final class ContactListViewModel {
 
     incompleteCardItems = visibleIncomplete
     activeIgnoredItems = matchedIgnored
+    lastPublishedCountryConfiguration = evaluatedCountryConfiguration
+    if evaluatedCountryConfiguration == currentCountryConfiguration {
+      needsCachedCountryReevaluation = false
+    } else {
+      needsCachedCountryReevaluation = true
+    }
+
     reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
   }
@@ -2824,6 +2882,7 @@ final class ContactListViewModel {
     reevaluationTask?.cancel()
     reevaluationTask = nil
     if isFetchingContacts {
+      needsCachedCountryReevaluation = true
       isReevaluating = false
       return
     }
@@ -2833,14 +2892,24 @@ final class ContactListViewModel {
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
     guard !cachedNonExplicit.isEmpty || !cachedDeviceContacts.isEmpty else {
+      if hasCompletedInitialLoad {
+        lastPublishedCountryConfiguration = currentCountryConfiguration
+      }
+
+      needsCachedCountryReevaluation = false
       isReevaluating = false
       return
     }
 
+    needsCachedCountryReevaluation = true
     let generation = reevaluationGeneration
     isReevaluating = true
     let defaultRegion = defaultCountryRegionCode
     let pinnedRegions = pinnedCountryRegionCodes
+    let evaluatedConfiguration = EvaluatedCountryConfiguration(
+      defaultRegionCode: defaultRegion,
+      pinnedRegionCodes: pinnedRegions
+    )
     let profile = countryProfile
     let savedOverrides = manualCountryOverridesByID
     let savedCountryChecks = userCountryChecksByID
@@ -2988,7 +3057,8 @@ final class ContactListViewModel {
         invalids: combinedInvalid,
         precomputedInvalidMap: invalidMap,
         polishItems: refreshedPolish,
-        incompleteItems: refreshedIncomplete
+        incompleteItems: refreshedIncomplete,
+        evaluatedCountryConfiguration: evaluatedConfiguration
       )
     }
   }

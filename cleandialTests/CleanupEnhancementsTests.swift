@@ -12972,4 +12972,212 @@ struct CleanupEnhancementsTests {
     await viewModel.confirmPendingBatchIncompleteRemoval()
     #expect(store.deletedBatches.isEmpty)
   }
+
+  @MainActor
+  @Test
+  func cancelledRefreshScanResumesPendingCountryReevaluationAndNeverLeavesStaleSuggestionsActive()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let usBareCard = makeTestCNContact(
+      givenName: "Nora",
+      familyName: "Vance",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "202-555-0144")]
+    )
+    let ukPolishCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Fraser",
+      phones: [
+        (label: CNLabelWork, value: "020 7946 0958"),
+        (label: CNLabelPhoneNumberMain, value: "20 7946 0958"),
+      ]
+    )
+    let dupGB1 = makeTestCNContact(
+      givenName: "Liam",
+      familyName: "Brooks",
+      phones: [(label: CNLabelWork, value: "020 7946 0988")]
+    )
+    let dupGB2 = makeTestCNContact(
+      givenName: "Liam",
+      familyName: "Brooks",
+      phones: [(label: CNLabelHome, value: "20 7946 0988")]
+    )
+
+    store.allRecords =
+      [usBareCard, ukPolishCard, dupGB1, dupGB2]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(!viewModel.isBusy)
+
+    let initialUSReplacements = Set(
+      viewModel.countryCodeItems.map { item in
+        item.formattedReplacement()
+      }
+    )
+    #expect(initialUSReplacements.contains("+1 202-555-0144"))
+    #expect(!initialUSReplacements.contains("+44 20 7946 0958"))
+    #expect(viewModel.selectedCardPolishCount == 0)
+    #expect(viewModel.selectedDuplicateGroupCount == 0)
+
+    // 1. Triggering setDefaultCountryRegionCode("GB") starts reevaluationTask; starting a slow
+    // refresh scan immediately preempts reevaluationTask, and cancelling that refresh scan must
+    // seamlessly kick off cached re-evaluation so isBusy stays true until GB results publish.
+    store.streamDelayNanoseconds = 150_000_000
+    viewModel.setDefaultCountryRegionCode("GB")
+    #expect(viewModel.isReevaluating)
+    #expect(viewModel.isBusy)
+
+    let cancelledPreemptingScan = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    #expect(!viewModel.isReevaluating)
+    #expect(viewModel.isBusy)
+
+    cancelledPreemptingScan.cancel()
+    await cancelledPreemptingScan.value
+    #expect(!viewModel.isLoading)
+
+    if !viewModel.isBusy {
+      let publishedReplacements = Set(
+        viewModel.countryCodeItems.map { item in
+          item.formattedReplacement()
+        }
+      )
+      #expect(!publishedReplacements.contains("+1 202-555-0144"))
+      #expect(publishedReplacements.contains("+44 20 7946 0958"))
+    } else {
+      #expect(viewModel.isReevaluating)
+      #expect(viewModel.reevaluationTask != nil)
+    }
+
+    // Calling saveCountryCodes() immediately after the cancelled scan awaits the fallback GB
+    // re-evaluation and saves only GB numbers, never Nora's stale US "+1 202-555-0144".
+    store.streamDelayNanoseconds = 0
+    await viewModel.saveCountryCodes()
+    #expect(!viewModel.isBusy)
+    #expect(store.savedPhoneUpdateBatches.count == 1)
+    let savedGBReplacements = Set(
+      store.savedPhoneUpdateBatches[0].map(\.replacementPhoneNumber)
+    )
+    #expect(
+      savedGBReplacements == [
+        "+44 20 7946 0958",
+        "+44 20 7946 0988",
+      ]
+    )
+    #expect(viewModel.selectedCardPolishCount == 1)
+    #expect(viewModel.selectedDuplicateGroupCount == 1)
+
+    // 2. Changing Default Country ("GB" -> "US") while isFetchingContacts == true defers
+    // scheduleCachedReevaluation(); cancelling that scan must trigger fallback US re-evaluation.
+    store.streamDelayNanoseconds = 150_000_000
+    let midScanDefaultChangeTask = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    viewModel.setDefaultCountryRegionCode("US")
+    #expect(viewModel.defaultCountryRegionCode == "US")
+    #expect(!viewModel.isReevaluating)
+    #expect(viewModel.isBusy)
+
+    midScanDefaultChangeTask.cancel()
+    await midScanDefaultChangeTask.value
+    #expect(!viewModel.isLoading)
+
+    await viewModel.reevaluationTask?.value
+    #expect(!viewModel.isReevaluating)
+    #expect(!viewModel.isBusy)
+
+    let postCancelUSReplacements = Set(
+      viewModel.countryCodeItems.map { item in
+        item.formattedReplacement()
+      }
+    )
+    #expect(postCancelUSReplacements.contains("+1 202-555-0144"))
+    #expect(!postCancelUSReplacements.contains("+44 20 7946 0958"))
+    #expect(viewModel.selectedCardPolishCount == 0)
+    #expect(viewModel.selectedDuplicateGroupCount == 0)
+
+    // 3. Toggling a Pinned Active Country ("GB") while isFetchingContacts == true and cancelling
+    // the scan must also trigger fallback cached re-evaluation (promoting Claire's and Liam's
+    // "020 ..." London numbers from Invalid into Country Codes under US default + pinned GB).
+    let midScanPinChangeTask = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    viewModel.togglePinnedCountryRegionCode("GB")
+    #expect(viewModel.isCountryPinned("GB"))
+    #expect(!viewModel.isReevaluating)
+    #expect(viewModel.isBusy)
+
+    midScanPinChangeTask.cancel()
+    await midScanPinChangeTask.value
+    #expect(!viewModel.isLoading)
+
+    await viewModel.reevaluationTask?.value
+    #expect(!viewModel.isReevaluating)
+    #expect(!viewModel.isBusy)
+
+    let postPinReplacements = Set(
+      viewModel.countryCodeItems.map { item in
+        item.formattedReplacement()
+      }
+    )
+    #expect(postPinReplacements.contains("+1 202-555-0144"))
+    #expect(postPinReplacements.contains("+44 20 7946 0958"))
+    #expect(postPinReplacements.contains("+44 20 7946 0988"))
+
+    // 4. An uncancelled scan during which pinned countries change publishes the new configuration
+    // directly without leaving a trailing fallback reevaluationTask running afterward.
+    store.streamDelayNanoseconds = 60_000_000
+    let completingScanTask = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    viewModel.togglePinnedCountryRegionCode("GB")
+    #expect(!viewModel.isCountryPinned("GB"))
+
+    await completingScanTask.value
+    store.streamDelayNanoseconds = 0
+    #expect(!viewModel.isLoading)
+    #expect(!viewModel.isReevaluating)
+    #expect(!viewModel.isBusy)
+    #expect(viewModel.reevaluationTask == nil)
+
+    let finalReplacements = Set(
+      viewModel.countryCodeItems.map { item in
+        item.formattedReplacement()
+      }
+    )
+    #expect(finalReplacements.contains("+1 202-555-0144"))
+    #expect(!finalReplacements.contains("+44 20 7946 0958"))
+  }
 }
