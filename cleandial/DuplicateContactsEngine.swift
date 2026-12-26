@@ -4610,6 +4610,23 @@ enum ContactMerger {
       }
     }
 
+    func hasMergedAnyPhoneticPersonIdentity() -> Bool {
+      let pGiven = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+      )
+      let pMiddle = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+      )
+      let pFamily = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+      )
+      if !pGiven.isEmpty || !pMiddle.isEmpty || !pFamily.isEmpty {
+        return true
+      } else {
+        return false
+      }
+    }
+
     func arePhoneticPersonTuplesCompatible(
       targetGiven: String,
       targetMiddle: String,
@@ -4702,19 +4719,38 @@ enum ContactMerger {
       let mergedOrg = mergedPersonString(key: CNContactOrganizationNameKey) {
         $0.organizationName
       }
-      if mergedOrg.isEmpty {
-        return false
+      let mergedPhoneticOrg = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticOrganizationNameKey) {
+          $0.phoneticOrganizationName
+        }
+      )
+      let mergedIsOrgType =
+        merged.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization
+      if !mergedOrg.isEmpty {
+        if mergedIsOrgType {
+          return true
+        }
+
+        if hasMergedPrimaryPersonIdentity() {
+          return false
+        } else {
+          return true
+        }
       }
 
-      if merged.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization {
-        return true
+      if !mergedPhoneticOrg.isEmpty {
+        if mergedIsOrgType {
+          return true
+        }
+
+        if hasMergedPrimaryPersonIdentity() || hasMergedAnyPhoneticPersonIdentity() {
+          return false
+        } else {
+          return true
+        }
       }
 
-      if hasMergedPrimaryPersonIdentity() {
-        return false
-      } else {
-        return true
-      }
+      return false
     }
 
     func isCardCompatibleWithMergedOrganization(_ card: CNContact) -> Bool {
@@ -4810,9 +4846,9 @@ enum ContactMerger {
         if nameKey == CNContactOrganizationNameKey {
           let keepPhoneticOnlyOrg = !hasMergedPrimaryPersonOrOrgIdentity()
           let keepOrgCardPhoneticIdentity =
-            cardHasPrimaryPersonOrOrgIdentity(primarySource)
-            && primarySource.isKeyAvailable(CNContactTypeKey)
+            primarySource.isKeyAvailable(CNContactTypeKey)
             && primarySource.contactType == .organization
+            && (!merged.isKeyAvailable(CNContactTypeKey) || merged.contactType == .organization)
           if primarySourceName.isEmpty && (keepPhoneticOnlyOrg || keepOrgCardPhoneticIdentity) {
             resolvedPhonetic = primarySourcePhonetic
           }
@@ -5142,6 +5178,15 @@ enum ContactMerger {
         })
       {
         winningOrgNameCard = topOrgDonor
+      } else if mergedOrg.isEmpty
+        && !cardHasOrganizationIdentity(survivor)
+        && merged.isKeyAvailable(CNContactTypeKey)
+        && merged.contactType == .organization,
+        let topPhoneticOrgDonor = absorbed.first(where: { card in
+          return cardHasOrganizationIdentity(card)
+        })
+      {
+        winningOrgNameCard = topPhoneticOrgDonor
       }
     }
 
@@ -5549,9 +5594,19 @@ enum ContactMerger {
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
-        if mergedPersonString(key: CNContactOrganizationNameKey, extractor: { $0.organizationName })
-          .isEmpty
-        {
+        let sourceIsPhoneticOnlyOrgCard =
+          sourceIsOrgCard && sourceOrg.isEmpty && !sourcePhoneticOrg.isEmpty
+        if sourceIsPhoneticOnlyOrgCard {
+          winningOrgNameCard = nameSource
+          if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+            && merged.isKeyAvailable(CNContactOrganizationNameKey)
+          {
+            merged.organizationName = ""
+          }
+        } else if mergedPersonString(
+          key: CNContactOrganizationNameKey,
+          extractor: { $0.organizationName }
+        ).isEmpty {
           winningOrgNameCard = nameSource
         }
 
@@ -5625,7 +5680,11 @@ enum ContactMerger {
         )
 
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
-          merged.contactType = .person
+          if sourceIsPhoneticOnlyOrgCard {
+            merged.contactType = .organization
+          } else {
+            merged.contactType = .person
+          }
         }
 
         reconcileAllPhoneticComponents(

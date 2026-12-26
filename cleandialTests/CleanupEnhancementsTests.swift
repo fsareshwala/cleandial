@@ -19693,6 +19693,192 @@ struct CleanupEnhancementsTests {
     )
     #expect(jeanLucValidUpgradeGroup.mergeOperation.survivorMutableContact.familyName == "Picard")
   }
+
+  @Test
+  func phoneticOrganizationCardsWithEmptyOrgNameAndPrimaryPersonFieldsPreservePhoneticOrgAndBackfillFurigana()
+    throws
+  {
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+81 3-5555-0196")
+      )
+    ]
+
+    func makePhoneticOrgRepCard(
+      contactType: CNContactType = .organization,
+      givenName: String = "",
+      familyName: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      emails: [String] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = jpPhone
+      mutable.emailAddresses = emails.map { addr in
+        CNLabeledValue(label: CNLabelWork, value: addr as NSString)
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Nameless survivor (via photo richness and via Make Primary) absorbing an .organization
+    // card with empty organizationName, phoneticOrganizationName == "ソニー", and primary
+    // contact-person fields ("山田 太郎 [ヤマダ タロウ]") preserves phoneticOrganizationName == "ソニー"
+    // alongside contactType == .organization and all contact-person Furigana.
+    let namelessPhotoSurvivor = makePhoneticOrgRepCard(
+      contactType: .person,
+      emails: ["photo1@example.jp", "photo2@example.jp", "photo3@example.jp"],
+      hasPhoto: true
+    )
+    let namelessPlain = makePhoneticOrgRepCard(contactType: .person)
+    let sonyPhoneticOrgWithPrimaryRep = makePhoneticOrgRepCard(
+      contactType: .organization,
+      givenName: "太郎",
+      familyName: "山田",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phoneticOrganizationName: "ソニー"
+    )
+
+    let photoSurvivorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessPhotoSurvivor, sonyPhoneticOrgWithPrimaryRep],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(photoSurvivorGroup.confidence == .high)
+    #expect(photoSurvivorGroup.isChecked)
+    #expect(
+      photoSurvivorGroup.mergeOperation.survivorIdentifier == namelessPhotoSurvivor.identifier
+    )
+    let mergedFromPhotoSurvivor = photoSurvivorGroup.mergeOperation.survivorMutableContact
+    #expect(mergedFromPhotoSurvivor.contactType == .organization)
+    #expect(mergedFromPhotoSurvivor.organizationName.isEmpty)
+    #expect(mergedFromPhotoSurvivor.phoneticOrganizationName == "ソニー")
+    #expect(mergedFromPhotoSurvivor.givenName == "太郎")
+    #expect(mergedFromPhotoSurvivor.familyName == "山田")
+    #expect(mergedFromPhotoSurvivor.phoneticGivenName == "タロウ")
+    #expect(mergedFromPhotoSurvivor.phoneticFamilyName == "ヤマダ")
+
+    let baseMakePrimaryGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sonyPhoneticOrgWithPrimaryRep, namelessPlain],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    var makeNamelessPrimary = DuplicateMergeCustomization()
+    makeNamelessPrimary.preferredSurvivorID = namelessPlain.identifier
+    let madePrimaryGroup = ContactMerger.rebuildDuplicateGroup(
+      baseMakePrimaryGroup,
+      with: makeNamelessPrimary,
+      defaultRegionCode: "JP"
+    )
+    #expect(madePrimaryGroup.mergeOperation.survivorIdentifier == namelessPlain.identifier)
+    let mergedMadePrimary = madePrimaryGroup.mergeOperation.survivorMutableContact
+    #expect(mergedMadePrimary.contactType == .organization)
+    #expect(mergedMadePrimary.organizationName.isEmpty)
+    #expect(mergedMadePrimary.phoneticOrganizationName == "ソニー")
+    #expect(mergedMadePrimary.givenName == "太郎")
+    #expect(mergedMadePrimary.familyName == "山田")
+    #expect(mergedMadePrimary.phoneticGivenName == "タロウ")
+    #expect(mergedMadePrimary.phoneticFamilyName == "ヤマダ")
+
+    // 2. Two .high-confidence .organization cards with empty organizationName,
+    // phoneticOrganizationName == "ソニー", and single-component givenName == "太郎" backfill
+    // compatible empty-slot phoneticFamilyName ("ヤマダ") across both survivorship orders and a
+    // 3-card nameless-survivor merge.
+    let sonyTaroGivenPhoneticPhoto = makePhoneticOrgRepCard(
+      contactType: .organization,
+      givenName: "太郎",
+      phoneticGivenName: "タロウ",
+      phoneticOrganizationName: "ソニー",
+      hasPhoto: true
+    )
+    let sonyTaroWithYamadaFurigana = makePhoneticOrgRepCard(
+      contactType: .organization,
+      givenName: "太郎",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phoneticOrganizationName: "ソニー"
+    )
+
+    let emptySlotForwardGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sonyTaroGivenPhoneticPhoto, sonyTaroWithYamadaFurigana],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(emptySlotForwardGroup.confidence == .high)
+    #expect(emptySlotForwardGroup.isChecked)
+    let mergedForward = emptySlotForwardGroup.mergeOperation.survivorMutableContact
+    #expect(mergedForward.contactType == .organization)
+    #expect(mergedForward.phoneticOrganizationName == "ソニー")
+    #expect(mergedForward.givenName == "太郎")
+    #expect(mergedForward.familyName.isEmpty)
+    #expect(mergedForward.phoneticGivenName == "タロウ")
+    #expect(mergedForward.phoneticFamilyName == "ヤマダ")
+
+    let threeCardNamelessPlusTwoSony = try #require(
+      DuplicateDetector.detectGroups(
+        from: [
+          namelessPhotoSurvivor,
+          makePhoneticOrgRepCard(
+            contactType: .organization,
+            givenName: "太郎",
+            phoneticGivenName: "タロウ",
+            phoneticOrganizationName: "ソニー",
+            emails: ["rep@sony.example.jp"]
+          ),
+          sonyTaroWithYamadaFurigana,
+        ],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(threeCardNamelessPlusTwoSony.confidence == .high)
+    let mergedThreeCard = threeCardNamelessPlusTwoSony.mergeOperation.survivorMutableContact
+    #expect(mergedThreeCard.contactType == .organization)
+    #expect(mergedThreeCard.phoneticOrganizationName == "ソニー")
+    #expect(mergedThreeCard.givenName == "太郎")
+    #expect(mergedThreeCard.phoneticGivenName == "タロウ")
+    #expect(mergedThreeCard.phoneticFamilyName == "ヤマダ")
+
+    // 3. Phonetic-only .organization survivor ("ソニー" without primary person fields) absorbing
+    // compatible .organization donor ("ソニー" + "山田 太郎 [ヤマダ タロウ]") also preserves "ソニー".
+    let sonyPhoneticOnlyPhoto = makePhoneticOrgRepCard(
+      contactType: .organization,
+      phoneticOrganizationName: "ソニー",
+      hasPhoto: true
+    )
+    let sonyPhoneticOnlyPlusRepGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sonyPhoneticOnlyPhoto, sonyPhoneticOrgWithPrimaryRep],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(sonyPhoneticOnlyPlusRepGroup.confidence == .high)
+    let mergedFromPhoneticOnlyOrg =
+      sonyPhoneticOnlyPlusRepGroup.mergeOperation.survivorMutableContact
+    #expect(mergedFromPhoneticOnlyOrg.contactType == .organization)
+    #expect(mergedFromPhoneticOnlyOrg.phoneticOrganizationName == "ソニー")
+    #expect(mergedFromPhoneticOnlyOrg.givenName == "太郎")
+    #expect(mergedFromPhoneticOnlyOrg.familyName == "山田")
+    #expect(mergedFromPhoneticOnlyOrg.phoneticGivenName == "タロウ")
+    #expect(mergedFromPhoneticOnlyOrg.phoneticFamilyName == "ヤマダ")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
