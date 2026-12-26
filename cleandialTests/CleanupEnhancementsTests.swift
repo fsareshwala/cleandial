@@ -24598,6 +24598,578 @@ struct CleanupEnhancementsTests {
       ).isEmpty
     )
   }
+
+  @Test
+  func partialKeyWinningNameRequiresAllMultiComponentKeysAndOrganizationTypeWhenShadowed() throws {
+    let recorder = PartialKeyViolationRecorder()
+    let primaryPhone = CNLabeledValue(
+      label: CNLabelPhoneNumberMain,
+      value: CNPhoneNumber(stringValue: "+81 3-5555-0142")
+    )
+    let extraPhone = CNLabeledValue(
+      label: CNLabelWork,
+      value: CNPhoneNumber(stringValue: "+81 3-5555-0143")
+    )
+    let fullKeys: Set<String> = [
+      CNContactTypeKey,
+      CNContactNamePrefixKey,
+      CNContactGivenNameKey,
+      CNContactMiddleNameKey,
+      CNContactFamilyNameKey,
+      CNContactPreviousFamilyNameKey,
+      CNContactNameSuffixKey,
+      CNContactNicknameKey,
+      CNContactOrganizationNameKey,
+      CNContactDepartmentNameKey,
+      CNContactJobTitleKey,
+      CNContactPhoneticGivenNameKey,
+      CNContactPhoneticMiddleNameKey,
+      CNContactPhoneticFamilyNameKey,
+      CNContactPhoneticOrganizationNameKey,
+      CNContactPhoneNumbersKey,
+      CNContactEmailAddressesKey,
+      CNContactImageDataAvailableKey,
+      CNContactThumbnailImageDataKey,
+    ]
+
+    // 1. Multi-component structured person Winning Name ("Dr. Alice", "Alice Jones",
+    // "Robert Smith Jr.") requires writability for EVERY non-empty structured component so a
+    // partial-key survivor never wipes "Smith" or writes a mutilated "Dr." / "Jones".
+    let noGivenKeys = fullKeys.subtracting([CNContactGivenNameKey])
+    let smithNoGivenSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "smith-no-given-multi",
+      availableKeys: noGivenKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        familyName: "Smith",
+        organizationName: "Smith Co",
+        phoneticFamilyName: "スミス",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    let drAliceWinner = PartialKeySpyMutableContact(
+      customIdentifier: "dr-alice-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        namePrefix: "Dr.",
+        givenName: "Alice",
+        phoneticGivenName: "アリス",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let smithVsDrAliceGroup = ContactMerger.makeDuplicateGroup(
+      from: [smithNoGivenSurvivor, drAliceWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winDrAlice = DuplicateMergeCustomization()
+    winDrAlice.preferredNameSourceID = drAliceWinner.identifier
+    let wonDrAliceGroup = ContactMerger.rebuildDuplicateGroup(
+      smithVsDrAliceGroup,
+      with: winDrAlice,
+      defaultRegionCode: "JP"
+    )
+    let mergedSmithVsDrAlice = wonDrAliceGroup.mergeOperation.survivorMutableContact
+    #expect(mergedSmithVsDrAlice.namePrefix.isEmpty)
+    #expect(mergedSmithVsDrAlice.familyName == "Smith")
+    #expect(mergedSmithVsDrAlice.organizationName == "Smith Co")
+    #expect(mergedSmithVsDrAlice.phoneticFamilyName == "スミス")
+    #expect(wonDrAliceGroup.mergedPreview.displayName == "Smith")
+
+    let aliceJonesWinner = PartialKeySpyMutableContact(
+      customIdentifier: "alice-jones-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "Alice",
+        familyName: "Jones",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let smithVsAliceJonesGroup = ContactMerger.makeDuplicateGroup(
+      from: [smithNoGivenSurvivor, aliceJonesWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winAliceJones = DuplicateMergeCustomization()
+    winAliceJones.preferredNameSourceID = aliceJonesWinner.identifier
+    let wonAliceJonesGroup = ContactMerger.rebuildDuplicateGroup(
+      smithVsAliceJonesGroup,
+      with: winAliceJones,
+      defaultRegionCode: "JP"
+    )
+    let mergedSmithVsAliceJones = wonAliceJonesGroup.mergeOperation.survivorMutableContact
+    #expect(mergedSmithVsAliceJones.familyName == "Smith")
+    #expect(mergedSmithVsAliceJones.organizationName == "Smith Co")
+    #expect(wonAliceJonesGroup.mergedPreview.displayName == "Smith")
+
+    let noSuffixKeys = fullKeys.subtracting([CNContactNameSuffixKey])
+    let aliceNoSuffixSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "alice-no-suffix-survivor",
+      availableKeys: noSuffixKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "Alice",
+        familyName: "Smith",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    let robertJrWinner = PartialKeySpyMutableContact(
+      customIdentifier: "robert-jr-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "Robert",
+        familyName: "Smith",
+        nameSuffix: "Jr.",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let aliceVsRobertJrGroup = ContactMerger.makeDuplicateGroup(
+      from: [aliceNoSuffixSurvivor, robertJrWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winRobertJr = DuplicateMergeCustomization()
+    winRobertJr.preferredNameSourceID = robertJrWinner.identifier
+    let wonRobertJrGroup = ContactMerger.rebuildDuplicateGroup(
+      aliceVsRobertJrGroup,
+      with: winRobertJr,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonRobertJrGroup.mergeOperation.survivorMutableContact.givenName == "Alice")
+    #expect(wonRobertJrGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+
+    // Missing an unused empty structured component key (CNContactMiddleNameKey) still allows
+    // writing "Alice Jones" faithfully.
+    let noMiddleKeys = fullKeys.subtracting([CNContactMiddleNameKey])
+    let bobNoMiddleSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "bob-no-middle-survivor",
+      availableKeys: noMiddleKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "Bob",
+        familyName: "Smith",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    let bobVsAliceJonesGroup = ContactMerger.makeDuplicateGroup(
+      from: [bobNoMiddleSurvivor, aliceJonesWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let wonBobVsAliceJones = ContactMerger.rebuildDuplicateGroup(
+      bobVsAliceJonesGroup,
+      with: winAliceJones,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonBobVsAliceJones.mergeOperation.survivorMutableContact.givenName == "Alice")
+    #expect(wonBobVsAliceJones.mergeOperation.survivorMutableContact.familyName == "Jones")
+
+    // 2. Multi-component phonetic person Winning Name ("ヤマダ タロウ") requires writability for
+    // EVERY non-empty phonetic person component so a survivor lacking CNContactPhoneticGivenNameKey
+    // never wipes "佐藤 花子" / "Sato Co" to write a truncated "ヤマダ".
+    let noPhoneticGivenKeys = fullKeys.subtracting([CNContactPhoneticGivenNameKey])
+    let hanakoNoPhoneticGivenSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "hanako-no-phonetic-given-multi",
+      availableKeys: noPhoneticGivenKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "花子",
+        familyName: "佐藤",
+        organizationName: "Sato Co",
+        phoneticFamilyName: "サトウ",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    let yamadaTaroPhoneticWinner = PartialKeySpyMutableContact(
+      customIdentifier: "yamada-taro-phonetic-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        phoneticGivenName: "タロウ",
+        phoneticFamilyName: "ヤマダ",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoVsYamadaTaroGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoPhoneticGivenSurvivor, yamadaTaroPhoneticWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winYamadaTaro = DuplicateMergeCustomization()
+    winYamadaTaro.preferredNameSourceID = yamadaTaroPhoneticWinner.identifier
+    let wonHanakoVsYamadaTaro = ContactMerger.rebuildDuplicateGroup(
+      hanakoVsYamadaTaroGroup,
+      with: winYamadaTaro,
+      defaultRegionCode: "JP"
+    )
+    let mergedHanakoVsYamadaTaro = wonHanakoVsYamadaTaro.mergeOperation.survivorMutableContact
+    #expect(mergedHanakoVsYamadaTaro.givenName == "花子")
+    #expect(mergedHanakoVsYamadaTaro.familyName == "佐藤")
+    #expect(mergedHanakoVsYamadaTaro.organizationName == "Sato Co")
+    #expect(mergedHanakoVsYamadaTaro.phoneticFamilyName == "サトウ")
+
+    // Missing an unused empty phonetic component key (CNContactPhoneticMiddleNameKey) still writes
+    // "ヤマダ タロウ" cleanly.
+    let noPhoneticMiddleKeys = fullKeys.subtracting([CNContactPhoneticMiddleNameKey])
+    let hanakoNoPhoneticMiddleSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "hanako-no-phonetic-middle",
+      availableKeys: noPhoneticMiddleKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "花子",
+        familyName: "佐藤",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoNoMidVsYamadaGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoPhoneticMiddleSurvivor, yamadaTaroPhoneticWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let wonHanakoNoMidVsYamada = ContactMerger.rebuildDuplicateGroup(
+      hanakoNoMidVsYamadaGroup,
+      with: winYamadaTaro,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonHanakoNoMidVsYamada.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(wonHanakoNoMidVsYamada.mergeOperation.survivorMutableContact.familyName.isEmpty)
+    #expect(
+      wonHanakoNoMidVsYamada.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ"
+    )
+    #expect(
+      wonHanakoNoMidVsYamada.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ"
+    )
+
+    // 3. Organization and sourceIsPhoneticOnlyOrgCard Winning Name overrides require
+    // CNContactTypeKey (or an already-.organization survivor) whenever retained or adopted
+    // person / nickname / phonetic-person fields would shadow sourceOrg or sourcePhoneticOrg.
+    let noTypeKeys = fullKeys.subtracting([CNContactTypeKey])
+    let hanakoNoTypeSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "hanako-no-type-survivor",
+      availableKeys: noTypeKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "花子",
+        familyName: "佐藤",
+        organizationName: "Sato Co",
+        phoneticFamilyName: "サトウ",
+        phoneticOrganizationName: "サトウ商会",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+
+    // 3a. Primary organization Winning Name ("Acme Corp") refused when survivor lacks
+    // CNContactTypeKey and retains structured person fields (or would adopt sourceNickname), while
+    // succeeding on an unshadowed org-only survivor or an already-.organization survivor.
+    let acmeOrgWinner = PartialKeySpyMutableContact(
+      customIdentifier: "acme-org-shadow-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        organizationName: "Acme Corp",
+        phoneticOrganizationName: "アクメ",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoVsAcmeNoTypeGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoTypeSurvivor, acmeOrgWinner],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winAcme = DuplicateMergeCustomization()
+    winAcme.preferredNameSourceID = acmeOrgWinner.identifier
+    let wonHanakoVsAcmeNoType = ContactMerger.rebuildDuplicateGroup(
+      hanakoVsAcmeNoTypeGroup,
+      with: winAcme,
+      defaultRegionCode: "JP"
+    )
+    let mergedHanakoVsAcmeNoType = wonHanakoVsAcmeNoType.mergeOperation.survivorMutableContact
+    #expect(!mergedHanakoVsAcmeNoType.isKeyAvailable(CNContactTypeKey))
+    #expect(mergedHanakoVsAcmeNoType.givenName == "花子")
+    #expect(mergedHanakoVsAcmeNoType.familyName == "佐藤")
+    #expect(mergedHanakoVsAcmeNoType.organizationName == "Sato Co")
+    #expect(mergedHanakoVsAcmeNoType.phoneticOrganizationName == "サトウ商会")
+
+    let orgOnlyNoTypeSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "org-only-no-type-survivor",
+      availableKeys: noTypeKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        organizationName: "Old Co",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    let acmeWithNicknameWinner = PartialKeySpyMutableContact(
+      customIdentifier: "acme-with-nick-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        nickname: "Ace",
+        organizationName: "Acme Corp",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let orgOnlyVsAcmeNickGroup = ContactMerger.makeDuplicateGroup(
+      from: [orgOnlyNoTypeSurvivor, acmeWithNicknameWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winAcmeNick = DuplicateMergeCustomization()
+    winAcmeNick.preferredNameSourceID = acmeWithNicknameWinner.identifier
+    let wonOrgOnlyVsAcmeNick = ContactMerger.rebuildDuplicateGroup(
+      orgOnlyVsAcmeNickGroup,
+      with: winAcmeNick,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonOrgOnlyVsAcmeNick.mergeOperation.survivorMutableContact.organizationName == "Old Co")
+    #expect(wonOrgOnlyVsAcmeNick.mergeOperation.survivorMutableContact.nickname.isEmpty)
+
+    let orgOnlyVsPlainAcmeGroup = ContactMerger.makeDuplicateGroup(
+      from: [orgOnlyNoTypeSurvivor, acmeOrgWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let wonOrgOnlyVsPlainAcme = ContactMerger.rebuildDuplicateGroup(
+      orgOnlyVsPlainAcmeGroup,
+      with: winAcme,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      wonOrgOnlyVsPlainAcme.mergeOperation.survivorMutableContact.organizationName == "Acme Corp"
+    )
+    #expect(wonOrgOnlyVsPlainAcme.mergedPreview.displayName == "Acme Corp")
+
+    let alreadyOrgSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "already-org-survivor",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        givenName: "花子",
+        familyName: "佐藤",
+        organizationName: "Sato Co",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [primaryPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    let alreadyOrgVsAcmeGroup = ContactMerger.makeDuplicateGroup(
+      from: [alreadyOrgSurvivor, acmeOrgWinner],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let wonAlreadyOrgVsAcme = ContactMerger.rebuildDuplicateGroup(
+      alreadyOrgVsAcmeGroup,
+      with: winAcme,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonAlreadyOrgVsAcme.mergeOperation.survivorMutableContact.contactType == .organization)
+    #expect(
+      wonAlreadyOrgVsAcme.mergeOperation.survivorMutableContact.organizationName == "Acme Corp"
+    )
+    #expect(wonAlreadyOrgVsAcme.mergeOperation.survivorMutableContact.givenName == "花子")
+    #expect(wonAlreadyOrgVsAcme.mergedPreview.displayName == "Acme Corp")
+
+    // 3b. Pure phonetic-only organization Winning Name ("ソニー") refused when survivor lacks
+    // CNContactTypeKey and either nameSource or a compatible org donor carries phonetic-person rep
+    // readings that would shadow "ソニー" on a .person card.
+    let sonyWithRepWinner = PartialKeySpyMutableContact(
+      customIdentifier: "sony-with-rep-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        phoneticFamilyName: "ヤマダ",
+        phoneticOrganizationName: "ソニー",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoVsSonyWithRepGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoTypeSurvivor, sonyWithRepWinner],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winSonyWithRep = DuplicateMergeCustomization()
+    winSonyWithRep.preferredNameSourceID = sonyWithRepWinner.identifier
+    let wonHanakoVsSonyWithRep = ContactMerger.rebuildDuplicateGroup(
+      hanakoVsSonyWithRepGroup,
+      with: winSonyWithRep,
+      defaultRegionCode: "JP"
+    )
+    let mergedHanakoVsSonyWithRep = wonHanakoVsSonyWithRep.mergeOperation.survivorMutableContact
+    #expect(mergedHanakoVsSonyWithRep.givenName == "花子")
+    #expect(mergedHanakoVsSonyWithRep.familyName == "佐藤")
+    #expect(mergedHanakoVsSonyWithRep.organizationName == "Sato Co")
+    #expect(mergedHanakoVsSonyWithRep.phoneticFamilyName == "サトウ")
+    #expect(mergedHanakoVsSonyWithRep.phoneticOrganizationName == "サトウ商会")
+
+    let sonyPureWinner = PartialKeySpyMutableContact(
+      customIdentifier: "sony-pure-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        phoneticOrganizationName: "ソニー",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let threeCardSonyBackfillGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoTypeSurvivor, sonyPureWinner, sonyWithRepWinner],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winSonyPure = DuplicateMergeCustomization()
+    winSonyPure.preferredNameSourceID = sonyPureWinner.identifier
+    let wonThreeCardSonyBackfill = ContactMerger.rebuildDuplicateGroup(
+      threeCardSonyBackfillGroup,
+      with: winSonyPure,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonThreeCardSonyBackfill.mergeOperation.survivorMutableContact.givenName == "花子")
+    #expect(wonThreeCardSonyBackfill.mergeOperation.survivorMutableContact.familyName == "佐藤")
+    #expect(
+      wonThreeCardSonyBackfill.mergeOperation.survivorMutableContact.organizationName == "Sato Co"
+    )
+
+    // 3c. sourceIsPhoneticOnlyOrgCard inside structured-person, nickname, and previousFamilyName
+    // Winning Name branches also refuses partial-key overrides when survivor lacks CNContactTypeKey.
+    let sonyStructuredRepWinner = PartialKeySpyMutableContact(
+      customIdentifier: "sony-structured-rep-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        givenName: "太郎",
+        familyName: "山田",
+        phoneticOrganizationName: "ソニー",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoVsSonyStructuredGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoTypeSurvivor, sonyStructuredRepWinner],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winSonyStructured = DuplicateMergeCustomization()
+    winSonyStructured.preferredNameSourceID = sonyStructuredRepWinner.identifier
+    let wonHanakoVsSonyStructured = ContactMerger.rebuildDuplicateGroup(
+      hanakoVsSonyStructuredGroup,
+      with: winSonyStructured,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonHanakoVsSonyStructured.mergeOperation.survivorMutableContact.givenName == "花子")
+    #expect(wonHanakoVsSonyStructured.mergeOperation.survivorMutableContact.familyName == "佐藤")
+    #expect(
+      wonHanakoVsSonyStructured.mergeOperation.survivorMutableContact.organizationName == "Sato Co"
+    )
+
+    let sonyNicknameRepWinner = PartialKeySpyMutableContact(
+      customIdentifier: "sony-nick-rep-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        nickname: "タロ",
+        phoneticOrganizationName: "ソニー",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoVsSonyNickGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoTypeSurvivor, sonyNicknameRepWinner],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winSonyNick = DuplicateMergeCustomization()
+    winSonyNick.preferredNameSourceID = sonyNicknameRepWinner.identifier
+    let wonHanakoVsSonyNick = ContactMerger.rebuildDuplicateGroup(
+      hanakoVsSonyNickGroup,
+      with: winSonyNick,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonHanakoVsSonyNick.mergeOperation.survivorMutableContact.givenName == "花子")
+    #expect(wonHanakoVsSonyNick.mergeOperation.survivorMutableContact.familyName == "佐藤")
+    #expect(wonHanakoVsSonyNick.mergeOperation.survivorMutableContact.nickname.isEmpty)
+    #expect(
+      wonHanakoVsSonyNick.mergeOperation.survivorMutableContact.organizationName == "Sato Co"
+    )
+
+    let sonyPrevFamilyRepWinner = PartialKeySpyMutableContact(
+      customIdentifier: "sony-prev-family-rep-winner",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        previousFamilyName: "山田",
+        phoneticOrganizationName: "ソニー",
+        phoneNumbers: [primaryPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoVsSonyPrevGroup = ContactMerger.makeDuplicateGroup(
+      from: [hanakoNoTypeSurvivor, sonyPrevFamilyRepWinner],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var winSonyPrev = DuplicateMergeCustomization()
+    winSonyPrev.preferredNameSourceID = sonyPrevFamilyRepWinner.identifier
+    let wonHanakoVsSonyPrev = ContactMerger.rebuildDuplicateGroup(
+      hanakoVsSonyPrevGroup,
+      with: winSonyPrev,
+      defaultRegionCode: "JP"
+    )
+    #expect(wonHanakoVsSonyPrev.mergeOperation.survivorMutableContact.givenName == "花子")
+    #expect(wonHanakoVsSonyPrev.mergeOperation.survivorMutableContact.familyName == "佐藤")
+    #expect(wonHanakoVsSonyPrev.mergeOperation.survivorMutableContact.previousFamilyName.isEmpty)
+    #expect(
+      wonHanakoVsSonyPrev.mergeOperation.survivorMutableContact.organizationName == "Sato Co"
+    )
+
+    #expect(recorder.violations.isEmpty)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

@@ -346,9 +346,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
   (`settingLabel`/`settingValue`; guards every `CNContact` and `CNMutableContact` property read and
   write—including deferred `CNContactImageDataKey` writes, partial structured/phonetic name-key
-  backfills/upgrades, **Winning Name** destination-key availability checks so partial-key survivors
-  missing the winning identity's key never fall through into lower-priority phonetic branches or
-  wipe fetched survivor name fields to empty, and `.organization` → `.person` checks—with
+  backfills/upgrades, **Winning Name** destination-key availability checks [requiring writability
+  for every non-empty structured or phonetic person component on the chosen card plus
+  `CNContactTypeKey` or an existing `.organization` type whenever retained or adopted
+  person/nickname/phonetic-person fields would shadow an organization or phonetic-only-organization
+  override] so partial-key survivors never fall through into lower-priority phonetic branches, drop
+  winning name components, write shadowed organization titles, or wipe fetched survivor name fields
+  to empty, and `.organization` → `.person` checks—with
   `isKeyAvailable(_:)` across
   `ContactMerger`, `CardPolishEngine`, `InvalidNumberAnalyzer`, and `ContactStoreService` so
   mixed-key or partial-key records never throw `CNPropertyNotFetchedException` while still
