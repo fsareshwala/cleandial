@@ -16260,6 +16260,257 @@ struct CleanupEnhancementsTests {
       mergedEmojiAddrGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2
     )
   }
+
+  @Test
+  func organizationCardsWithContactPersonFieldsCompareByOrganizationIdentityAndPreserveOrgTypeOnNamelessMerge()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0160")
+      )
+    ]
+    let phoneA = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0161")
+      )
+    ]
+    let phoneB = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0162")
+      )
+    ]
+    let jpSharedPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+81 3-5555-0160")
+      )
+    ]
+
+    func makeOrgRepCard(
+      contactType: CNContactType,
+      organizationName: String = "",
+      phoneticOrganizationName: String = "",
+      givenName: String = "",
+      familyName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>] = [],
+      emails: [(label: String?, value: String)] = []
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.organizationName = organizationName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.phoneNumbers = phones
+      mutable.emailAddresses = emails.map { item in
+        CNLabeledValue(label: item.label, value: item.value as NSString)
+      }
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Name-bucketing: two distinct .organization businesses ("Acme Plumbing" vs "Beta Electric")
+    // listing the same contact person ("Bob Builder") without shared phone or email must NEVER be
+    // paired as "Same name — verify same person", whereas two matching .organization businesses
+    // ("Acme Plumbing") without shared phone/email still bucket by organization name.
+    let acmeDiffPhone = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "Acme Plumbing",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: phoneA
+    )
+    let betaDiffPhone = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "Beta Electric",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: phoneB
+    )
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [acmeDiffPhone, betaDiffPhone],
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+
+    let acmeSecondBranch = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "Acme Plumbing",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: phoneB
+    )
+    let sameOrgNameOnlyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeDiffPhone, acmeSecondBranch],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(sameOrgNameOnlyGroup.confidence == .needsReview)
+    #expect(!sameOrgNameOnlyGroup.isChecked)
+
+    // 2. Shared phone/email: distinct .organization businesses ("Acme Plumbing" vs "Beta Electric")
+    // or conflicting phoneticOrganizationName readings ("日本橋店" "ニホンバシテン" vs "ニッポンバシテン")
+    // route to .needsReview (.distinctNames) even when contact-person fields match, and an
+    // .organization card with contact-person fields paired with a .person card ("Bob Builder")
+    // routes to .needsReview (.organizationAndPerson) instead of .high.
+    let acmeShared = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "Acme Plumbing",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: sharedPhone
+    )
+    let betaShared = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "Beta Electric",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: sharedPhone
+    )
+    let distinctOrgsSameRepGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeShared, betaShared],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(distinctOrgsSameRepGroup.confidence == .needsReview)
+    #expect(!distinctOrgsSameRepGroup.isChecked)
+    #expect(distinctOrgsSameRepGroup.reason == "Shared phone, different names")
+
+    let nihonbashiWithRep = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "日本橋店",
+      phoneticOrganizationName: "ニホンバシテン",
+      givenName: "太郎",
+      familyName: "山田",
+      phones: jpSharedPhone
+    )
+    let nipponbashiWithRep = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "日本橋店",
+      phoneticOrganizationName: "ニッポンバシテン",
+      givenName: "太郎",
+      familyName: "山田",
+      phones: jpSharedPhone
+    )
+    let conflictingPhoneticOrgSameRepGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [nihonbashiWithRep, nipponbashiWithRep],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(conflictingPhoneticOrgSameRepGroup.confidence == .needsReview)
+    #expect(!conflictingPhoneticOrgSameRepGroup.isChecked)
+    #expect(conflictingPhoneticOrgSameRepGroup.reason == "Shared phone, different names")
+
+    let bobPersonShared = makeOrgRepCard(
+      contactType: .person,
+      organizationName: "Acme Plumbing",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: sharedPhone
+    )
+    let orgRepVsPersonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeShared, bobPersonShared],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(orgRepVsPersonGroup.confidence == .needsReview)
+    #expect(!orgRepVsPersonGroup.isChecked)
+    #expect(orgRepVsPersonGroup.reason == "Shared phone, business & person")
+
+    // Phonetic-only .organization card with contact-person fields vs .person card also routes to
+    // .organizationAndPerson (.needsReview).
+    let phoneticOnlyOrgWithRep = makeOrgRepCard(
+      contactType: .organization,
+      phoneticOrganizationName: "アクメ",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: sharedPhone
+    )
+    let phoneticOrgRepVsPersonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticOnlyOrgWithRep, bobPersonShared],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(phoneticOrgRepVsPersonGroup.confidence == .needsReview)
+    #expect(!phoneticOrgRepVsPersonGroup.isChecked)
+    #expect(phoneticOrgRepVsPersonGroup.reason == "Shared phone, business & person")
+
+    // Same .organization company with conflicting contact persons ("Alice" vs "Bob") sharing a
+    // switchboard phone also routes to .needsReview, while matching .organization + rep merges at
+    // .high.
+    let acmeAliceRepShared = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "Acme Plumbing",
+      givenName: "Alice",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+    let sameOrgDifferentRepsGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeShared, acmeAliceRepShared],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(sameOrgDifferentRepsGroup.confidence == .needsReview)
+    #expect(!sameOrgDifferentRepsGroup.isChecked)
+
+    let acmeDuplicateShared = makeOrgRepCard(
+      contactType: .organization,
+      organizationName: "Acme Plumbing",
+      givenName: "Bob",
+      familyName: "Builder",
+      phones: sharedPhone,
+      emails: [(label: CNLabelWork, value: "dispatch@acme.example")]
+    )
+    let exactOrgWithRepGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeShared, acmeDuplicateShared],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(exactOrgWithRepGroup.confidence == .high)
+    #expect(exactOrgWithRepGroup.isChecked)
+    #expect(
+      exactOrgWithRepGroup.mergeOperation.survivorMutableContact.contactType == .organization
+    )
+    #expect(exactOrgWithRepGroup.mergedPreview.displayName == "Acme Plumbing")
+
+    // 3. Merging a completely nameless default .person card into an .organization survivor
+    // ("Acme Plumbing" with rep "Bob Builder") merges at .high and preserves
+    // merged.contactType == .organization ("Acme Plumbing") without flipping to .person.
+    let namelessDefaultPersonCard = makeOrgRepCard(
+      contactType: .person,
+      phones: sharedPhone,
+      emails: [(label: CNLabelWork, value: "billing@acme.example")]
+    )
+    let orgWithRepPlusNamelessGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeShared, namelessDefaultPersonCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(orgWithRepPlusNamelessGroup.confidence == .high)
+    #expect(orgWithRepPlusNamelessGroup.isChecked)
+    #expect(
+      orgWithRepPlusNamelessGroup.mergeOperation.survivorIdentifier == acmeShared.identifier
+    )
+    let mergedOrgSurvivor = orgWithRepPlusNamelessGroup.mergeOperation.survivorMutableContact
+    #expect(mergedOrgSurvivor.contactType == .organization)
+    #expect(mergedOrgSurvivor.organizationName == "Acme Plumbing")
+    #expect(mergedOrgSurvivor.givenName == "Bob")
+    #expect(mergedOrgSurvivor.familyName == "Builder")
+    #expect(orgWithRepPlusNamelessGroup.mergedPreview.displayName == "Acme Plumbing")
+    #expect(orgWithRepPlusNamelessGroup.mergedPreview.automaticDisplayName == "Acme Plumbing")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

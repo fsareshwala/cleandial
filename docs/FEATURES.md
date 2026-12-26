@@ -239,13 +239,17 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   keeping distinct emoji/symbols/punctuation non-empty across name identity, donor backfill, and
   postal `selectionKey`s], normalizes
   phonetic/Furigana person and organization fingerprints across Hiragana and fullwidth/halfwidth
-  Katakana while preserving voiced dakuten/handakuten distinctions, and blocks
+  Katakana while preserving voiced dakuten/handakuten distinctions, buckets and compares
+  organization-primary `.organization` cards by their organization/phonetic-organization identity
+  even when contact-person `givenName`/`familyName` fields are populated, and blocks
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email,
-  compatible primary or phonetic-only names—including phonetic-only cards paired with truly nameless
+  compatible primary or phonetic-only names—including phonetic-only or `.organization`-with-rep
+  cards paired with truly nameless
   cards—and no identity or phonetic-reading conflicts) vs. **Needs Review** (unchecked; name-only
   including matching phonetic-only names, ambiguous
-  bare digits, main vs. extension, org+person across primary or phonetic-only cards, given-only vs.
+  bare digits, main vs. extension, org+person across primary or phonetic-only cards [including
+  `.organization` cards with contact-person fields paired with `.person` cards], given-only vs.
   surname-only role mismatches, unverified primary-named vs. phonetic-only pairs lacking matching
   phonetic readings on the primary card, or
   name/phonetic-reading/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday
@@ -314,7 +318,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   treating whitespace- or invisible-format-only
   postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],
   `.organization` → `.person`
-  normalization, distinct field unions, and `AGENTS.md §3` lazy full-res photos), atomically
+  normalization only when a `.person` card actually carries a person identity [preserving
+  `contactType == .organization` when an `.organization` card with contact-person fields absorbs a
+  nameless card], distinct field unions, and `AGENTS.md §3` lazy full-res photos), atomically
   deletes absorbed cards in one `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while
   giving field-level merge control without restricted notes entitlements.

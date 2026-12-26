@@ -640,7 +640,13 @@ enum DuplicateDetector {
         emailBuckets[emailKey, default: []].append(index)
       }
 
-      if fp.foldedPersonFullName.count >= 2 {
+      if isOrganizationPrimaryCard(fp) {
+        if fp.foldedOrgName.count >= 2 {
+          orgOnlyBuckets[fp.foldedOrgName, default: []].append(index)
+        } else if fp.foldedOrgName.isEmpty && fp.foldedPhoneticOrgName.count >= 2 {
+          phoneticOrgOnlyBuckets[fp.foldedPhoneticOrgName, default: []].append(index)
+        }
+      } else if fp.foldedPersonFullName.count >= 2 {
         let nameBucketKey: String
         if fp.givenFolded.isEmpty && !fp.familyFolded.isEmpty {
           nameBucketKey = "family:\(fp.foldedPersonFullName)"
@@ -1631,6 +1637,129 @@ enum DuplicateDetector {
     }
   }
 
+  private static func isOrganizationPrimaryCard(_ fp: ContactFingerprint) -> Bool {
+    if fp.isOrganizationCard
+      && (!fp.foldedOrgName.isEmpty || !fp.foldedPhoneticOrgName.isEmpty)
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func withoutOrganizationIdentity(_ fp: ContactFingerprint) -> ContactFingerprint {
+    return ContactFingerprint(
+      prefixFolded: fp.prefixFolded,
+      givenFolded: fp.givenFolded,
+      middleFolded: fp.middleFolded,
+      familyFolded: fp.familyFolded,
+      suffixFolded: fp.suffixFolded,
+      nicknameFolded: fp.nicknameFolded,
+      foldedPersonFullName: fp.foldedPersonFullName,
+      foldedOrgName: "",
+      phoneticGivenFolded: fp.phoneticGivenFolded,
+      phoneticMiddleFolded: fp.phoneticMiddleFolded,
+      phoneticFamilyFolded: fp.phoneticFamilyFolded,
+      foldedPhoneticPersonFullName: fp.foldedPhoneticPersonFullName,
+      foldedPhoneticOrgName: "",
+      isOrganizationCard: false,
+      birthday: fp.birthday,
+      nonGregorianBirthday: fp.nonGregorianBirthday,
+      phones: fp.phones,
+      canonicalPhones: fp.canonicalPhones,
+      phoneBucketKeys: fp.phoneBucketKeys,
+      canonicalEmails: fp.canonicalEmails
+    )
+  }
+
+  private static func compareOrganizationPrimaryCards(
+    _ a: ContactFingerprint,
+    _ b: ContactFingerprint
+  ) -> NameCompatibility {
+    let aHasContactPerson = hasPrimaryPersonIdentity(a) || hasPhoneticPersonIdentity(a)
+    let bHasContactPerson = hasPrimaryPersonIdentity(b) || hasPhoneticPersonIdentity(b)
+
+    if !a.foldedOrgName.isEmpty && !b.foldedOrgName.isEmpty {
+      if a.foldedOrgName != b.foldedOrgName {
+        return .distinctNames
+      }
+
+      if !a.foldedPhoneticOrgName.isEmpty
+        && !b.foldedPhoneticOrgName.isEmpty
+        && a.foldedPhoneticOrgName != b.foldedPhoneticOrgName
+      {
+        return .distinctNames
+      }
+
+      if aHasContactPerson && bHasContactPerson {
+        let personCompat = compareNames(
+          withoutOrganizationIdentity(a),
+          withoutOrganizationIdentity(b)
+        )
+        if personCompat == .distinctNames {
+          return .distinctNames
+        }
+
+        if personCompat == .compatibleSubsetOrInitial {
+          return .compatibleSubsetOrInitial
+        }
+      }
+
+      return .exact
+    }
+
+    if !a.foldedOrgName.isEmpty || !b.foldedOrgName.isEmpty {
+      let primaryOrg: ContactFingerprint
+      let phoneticOrg: ContactFingerprint
+      if !a.foldedOrgName.isEmpty {
+        primaryOrg = a
+        phoneticOrg = b
+      } else {
+        primaryOrg = b
+        phoneticOrg = a
+      }
+
+      guard
+        !primaryOrg.foldedPhoneticOrgName.isEmpty,
+        primaryOrg.foldedPhoneticOrgName == phoneticOrg.foldedPhoneticOrgName
+      else {
+        return .distinctNames
+      }
+
+      if aHasContactPerson && bHasContactPerson {
+        let personCompat = compareNames(
+          withoutOrganizationIdentity(primaryOrg),
+          withoutOrganizationIdentity(phoneticOrg)
+        )
+        if personCompat == .distinctNames {
+          return .distinctNames
+        }
+      }
+
+      return .compatibleSubsetOrInitial
+    }
+
+    if a.foldedPhoneticOrgName != b.foldedPhoneticOrgName {
+      return .distinctNames
+    }
+
+    if aHasContactPerson && bHasContactPerson {
+      let personCompat = compareNames(
+        withoutOrganizationIdentity(a),
+        withoutOrganizationIdentity(b)
+      )
+      if personCompat == .distinctNames {
+        return .distinctNames
+      }
+
+      if personCompat == .compatibleSubsetOrInitial {
+        return .compatibleSubsetOrInitial
+      }
+    }
+
+    return .exact
+  }
+
   private static func phoneticPersonReadingsConflict(
     _ a: ContactFingerprint,
     _ b: ContactFingerprint
@@ -1823,6 +1952,34 @@ enum DuplicateDetector {
     _ a: ContactFingerprint,
     _ b: ContactFingerprint
   ) -> NameCompatibility {
+    let aIsOrgPrimary = isOrganizationPrimaryCard(a)
+    let bIsOrgPrimary = isOrganizationPrimaryCard(b)
+    if aIsOrgPrimary && bIsOrgPrimary {
+      return compareOrganizationPrimaryCards(a, b)
+    }
+
+    if aIsOrgPrimary != bIsOrgPrimary {
+      let orgCard: ContactFingerprint
+      let otherCard: ContactFingerprint
+      if aIsOrgPrimary {
+        orgCard = a
+        otherCard = b
+      } else {
+        orgCard = b
+        otherCard = a
+      }
+
+      if !hasPrimaryIdentity(otherCard) && !hasPhoneticIdentity(otherCard) {
+        return .oneEmpty
+      }
+
+      if !hasPrimaryPersonIdentity(otherCard) && !hasPhoneticPersonIdentity(otherCard) {
+        return compareOrganizationPrimaryCards(orgCard, otherCard)
+      }
+
+      return .organizationAndPerson
+    }
+
     let aHasPrimary = hasPrimaryIdentity(a)
     let bHasPrimary = hasPrimaryIdentity(b)
     let aHasPhonetic = hasPhoneticIdentity(a)
@@ -3292,6 +3449,42 @@ enum ContactMerger {
       setter: { $0.phoneticOrganizationName = $1 }
     )
 
+    func cardHasPersonIdentity(_ card: CNContact) -> Bool {
+      let prefix = safeString(card, key: CNContactNamePrefixKey) { $0.namePrefix }
+      let given = safeString(card, key: CNContactGivenNameKey) { $0.givenName }
+      let middle = safeString(card, key: CNContactMiddleNameKey) { $0.middleName }
+      let family = safeString(card, key: CNContactFamilyNameKey) { $0.familyName }
+      let suffix = safeString(card, key: CNContactNameSuffixKey) { $0.nameSuffix }
+      let prevFamily = safeString(card, key: CNContactPreviousFamilyNameKey) {
+        $0.previousFamilyName
+      }
+      let nickname = safeString(card, key: CNContactNicknameKey) { $0.nickname }
+      let pGiven = safeString(card, key: CNContactPhoneticGivenNameKey) {
+        $0.phoneticGivenName
+      }
+      let pMiddle = safeString(card, key: CNContactPhoneticMiddleNameKey) {
+        $0.phoneticMiddleName
+      }
+      let pFamily = safeString(card, key: CNContactPhoneticFamilyNameKey) {
+        $0.phoneticFamilyName
+      }
+      if !prefix.isEmpty
+        || !given.isEmpty
+        || !middle.isEmpty
+        || !family.isEmpty
+        || !suffix.isEmpty
+        || !prevFamily.isEmpty
+        || !nickname.isEmpty
+        || !pGiven.isEmpty
+        || !pMiddle.isEmpty
+        || !pFamily.isEmpty
+      {
+        return true
+      } else {
+        return false
+      }
+    }
+
     func cardHasPrimaryPersonOrOrgIdentity(_ card: CNContact) -> Bool {
       let prefix = safeString(card, key: CNContactNamePrefixKey) { $0.namePrefix }
       let given = safeString(card, key: CNContactGivenNameKey) { $0.givenName }
@@ -3652,7 +3845,9 @@ enum ContactMerger {
         && currentPOrg.isEmpty
         && (!currentPGiven.isEmpty || !currentPMiddle.isEmpty || !currentPFamily.isEmpty)
       let anyPersonCard = allGroupCards.contains { card in
-        return card.isKeyAvailable(CNContactTypeKey) && card.contactType == .person
+        return card.isKeyAvailable(CNContactTypeKey)
+          && card.contactType == .person
+          && cardHasPersonIdentity(card)
       }
       if (hasPersonName || hasPhoneticOnlyPersonName) && anyPersonCard {
         merged.contactType = .person
