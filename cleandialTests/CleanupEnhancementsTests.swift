@@ -3372,16 +3372,24 @@ struct CleanupEnhancementsTests {
     #expect(johnEnriched.givenName == "John")
     #expect(johnEnriched.familyName == "Doe")
 
-    let jDoeRich = makeTestCNContact(
-      givenName: "J.",
-      familyName: "Doe",
-      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0171")],
-      emails: [
-        (label: CNLabelHome, value: "jdoe@home.io"),
-        (label: CNLabelWork, value: "jdoe@work.io"),
-      ]
-    )
+    let jDoeJrRichMutable = CNMutableContact()
+    jDoeJrRichMutable.givenName = "J."
+    jDoeJrRichMutable.familyName = "Doe"
+    jDoeJrRichMutable.nameSuffix = "Jr."
+    jDoeJrRichMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0171")
+      )
+    ]
+    jDoeJrRichMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "jdoe@home.io" as NSString),
+      CNLabeledValue(label: CNLabelWork, value: "jdoe@work.io" as NSString),
+    ]
+    let jDoeJrRich = jDoeJrRichMutable.copy() as! CNContact
+
     let johnMDoeJrMutable = CNMutableContact()
+    johnMDoeJrMutable.namePrefix = "Dr."
     johnMDoeJrMutable.givenName = "John"
     johnMDoeJrMutable.middleName = "M."
     johnMDoeJrMutable.familyName = "Doe"
@@ -3396,9 +3404,12 @@ struct CleanupEnhancementsTests {
     ]
     let johnMDoeJr = johnMDoeJrMutable.copy() as! CNContact
 
-    let jDoeEnriched = try #require(
-      DuplicateDetector.detectGroups(from: [jDoeRich, johnMDoeJr], defaultRegionCode: "US").first
-    ).mergeOperation.survivorMutableContact
+    let jDoeEnrichedGroup = try #require(
+      DuplicateDetector.detectGroups(from: [jDoeJrRich, johnMDoeJr], defaultRegionCode: "US").first
+    )
+    #expect(jDoeEnrichedGroup.confidence == .high)
+    let jDoeEnriched = jDoeEnrichedGroup.mergeOperation.survivorMutableContact
+    #expect(jDoeEnriched.namePrefix == "Dr.")
     #expect(jDoeEnriched.givenName == "John")
     #expect(jDoeEnriched.middleName == "M.")
     #expect(jDoeEnriched.familyName == "Doe")
@@ -16716,7 +16727,8 @@ struct CleanupEnhancementsTests {
     #expect(!nicknameConflictGroup.isChecked)
 
     // 3. Compatible enrichment cases ("John Smith" + "John M. Smith", "Rob" + "Rob Smith",
-    // "Rob" + "Rob Smith Jr.", "Marie" + "Sarah Marie Smith") remain compatible.
+    // "Rob Jr." + "Rob Smith Jr.", "Marie" + "Sarah Marie Smith") remain .high compatible, while
+    // one-sided generational suffix ("Rob" vs "Rob Smith Jr.") stays .needsReview without grafting.
     let johnMSmith = makePartialPersonCard(
       givenName: "John",
       middleName: "M.",
@@ -16751,6 +16763,12 @@ struct CleanupEnhancementsTests {
     #expect(robNickEnrichGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
     #expect(robNickEnrichGroup.mergeOperation.survivorMutableContact.nickname == "Rob")
 
+    let robNickJrPhoto = makePartialPersonCard(
+      nameSuffix: "Jr.",
+      nickname: "Rob",
+      phones: sharedPhone,
+      hasPhoto: true
+    )
     let robSmithJr = makePartialPersonCard(
       givenName: "Rob",
       familyName: "Smith",
@@ -16759,13 +16777,27 @@ struct CleanupEnhancementsTests {
     )
     let robJrDonorEnrichGroup = try #require(
       DuplicateDetector.detectGroups(
+        from: [robNickJrPhoto, robSmithJr],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(robJrDonorEnrichGroup.confidence == .high)
+    #expect(robJrDonorEnrichGroup.isChecked)
+    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.givenName == "Rob")
+    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.nameSuffix == "Jr.")
+
+    let robOneSidedJrGroup = try #require(
+      DuplicateDetector.detectGroups(
         from: [robNickOnly, robSmithJr],
         defaultRegionCode: "US"
       ).first
     )
-    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.givenName == "Rob")
-    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
-    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.nameSuffix == "Jr.")
+    #expect(robOneSidedJrGroup.confidence == .needsReview)
+    #expect(!robOneSidedJrGroup.isChecked)
+    #expect(robOneSidedJrGroup.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(robOneSidedJrGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+    #expect(robOneSidedJrGroup.mergeOperation.survivorMutableContact.nameSuffix.isEmpty)
 
     let sarahMarieSmith = makePartialPersonCard(
       givenName: "Sarah",
@@ -18738,6 +18770,336 @@ struct CleanupEnhancementsTests {
       conflictingReadingGroup.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ"
     )
     #expect(conflictingReadingGroup.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty)
+  }
+
+  @Test
+  func donorPersonNameCompatibilityEnforcesPhoneticOneSidedSuffixAndSingleComponentAffixGuards()
+    throws
+  {
+    let usPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0192")
+      )
+    ]
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+81 3-5555-0192")
+      )
+    ]
+
+    func makeCompatCard(
+      namePrefix: String = "",
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      previousFamilyName: String = "",
+      nameSuffix: String = "",
+      nickname: String = "",
+      phoneticGivenName: String = "",
+      phoneticMiddleName: String = "",
+      phoneticFamilyName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = .person
+      mutable.namePrefix = namePrefix
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.previousFamilyName = previousFamilyName
+      mutable.nameSuffix = nameSuffix
+      mutable.nickname = nickname
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticMiddleName = phoneticMiddleName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneNumbers = phones
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Homograph Kanji cards with conflicting Furigana readings ("角田 [ツノダ]" vs
+    // "角田 太郎 [カクダ タロウ]") and partial-person cards with unverified cross-script phonetics
+    // ("Smith [タナカ]" vs "Alice Smith") never graft conflicting primary names or wipe survivor
+    // phonetic readings, while verified cross-script/Furigana partial cards ("佐藤 [サトウ]" +
+    // "佐藤 花子 [サトウ ハナコ]") enrich at .high confidence.
+    let tsunodaPhoto = makeCompatCard(
+      familyName: "角田",
+      phoneticFamilyName: "ツノダ",
+      phones: jpPhone,
+      hasPhoto: true
+    )
+    let kakudaTaro = makeCompatCard(
+      givenName: "太郎",
+      familyName: "角田",
+      nickname: "カクちゃん",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "カクダ",
+      phones: jpPhone
+    )
+    let homographConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [tsunodaPhoto, kakudaTaro],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(homographConflictGroup.confidence == .needsReview)
+    #expect(!homographConflictGroup.isChecked)
+    let mergedTsunoda = homographConflictGroup.mergeOperation.survivorMutableContact
+    #expect(mergedTsunoda.familyName == "角田")
+    #expect(mergedTsunoda.givenName.isEmpty)
+    #expect(mergedTsunoda.nickname.isEmpty)
+    #expect(mergedTsunoda.phoneticFamilyName == "ツノダ")
+    #expect(mergedTsunoda.phoneticGivenName.isEmpty)
+
+    let smithPrevTanakaPhoto = makeCompatCard(
+      previousFamilyName: "Smith",
+      phoneticFamilyName: "タナカ",
+      phones: jpPhone,
+      hasPhoto: true
+    )
+    let aliceSmithPlain = makeCompatCard(
+      givenName: "Alice",
+      familyName: "Smith",
+      phones: jpPhone
+    )
+    let unverifiedOrphanPhoneticGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [smithPrevTanakaPhoto, aliceSmithPlain],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(unverifiedOrphanPhoneticGroup.confidence == .needsReview)
+    let mergedSmithPrevTanaka = unverifiedOrphanPhoneticGroup.mergeOperation.survivorMutableContact
+    #expect(mergedSmithPrevTanaka.givenName.isEmpty)
+    #expect(mergedSmithPrevTanaka.familyName.isEmpty)
+    #expect(mergedSmithPrevTanaka.previousFamilyName == "Smith")
+    #expect(mergedSmithPrevTanaka.phoneticFamilyName == "タナカ")
+
+    let satoPrevVerifiedPhoto = makeCompatCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phones: jpPhone,
+      hasPhoto: true
+    )
+    let satoHanakoVerified = makeCompatCard(
+      givenName: "花子",
+      familyName: "佐藤",
+      phoneticGivenName: "ハナコ",
+      phoneticFamilyName: "サトウ",
+      phones: jpPhone
+    )
+    let verifiedCrossComponentGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoPrevVerifiedPhoto, satoHanakoVerified],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(verifiedCrossComponentGroup.confidence == .high)
+    #expect(verifiedCrossComponentGroup.isChecked)
+    let mergedVerifiedSato = verifiedCrossComponentGroup.mergeOperation.survivorMutableContact
+    #expect(mergedVerifiedSato.givenName == "花子")
+    #expect(mergedVerifiedSato.familyName == "佐藤")
+    #expect(mergedVerifiedSato.previousFamilyName == "佐藤")
+    #expect(mergedVerifiedSato.phoneticGivenName == "ハナコ")
+    #expect(mergedVerifiedSato.phoneticFamilyName == "サトウ")
+
+    // 2. One-sided generational nameSuffix across two core-named cards ("Robert Smith" + "Robert
+    // Smith Jr.", and "R. Smith Jr." + "Dr. Robert Edward Smith") stays .needsReview and never
+    // grafts child/parent suffixes, prefixes, middle names, initial expansions, or nicknames.
+    let fatherRobertPhoto = makeCompatCard(
+      givenName: "Robert",
+      familyName: "Smith",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let sonRobertJr = makeCompatCard(
+      givenName: "Robert",
+      middleName: "Lee",
+      familyName: "Smith",
+      nameSuffix: "Jr.",
+      nickname: "Bobby",
+      phones: usPhone
+    )
+    let fatherSurvivorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [fatherRobertPhoto, sonRobertJr],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(fatherSurvivorGroup.confidence == .needsReview)
+    #expect(!fatherSurvivorGroup.isChecked)
+    let mergedFather = fatherSurvivorGroup.mergeOperation.survivorMutableContact
+    #expect(mergedFather.givenName == "Robert")
+    #expect(mergedFather.middleName.isEmpty)
+    #expect(mergedFather.familyName == "Smith")
+    #expect(mergedFather.nameSuffix.isEmpty)
+    #expect(mergedFather.nickname.isEmpty)
+
+    let sonRSmithJrPhoto = makeCompatCard(
+      givenName: "R.",
+      familyName: "Smith",
+      nameSuffix: "Jr.",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let fatherDrRobertEdward = makeCompatCard(
+      namePrefix: "Dr.",
+      givenName: "Robert",
+      middleName: "Edward",
+      familyName: "Smith",
+      nickname: "Senior",
+      phones: usPhone
+    )
+    let sonSurvivorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sonRSmithJrPhoto, fatherDrRobertEdward],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(sonSurvivorGroup.confidence == .needsReview)
+    #expect(!sonSurvivorGroup.isChecked)
+    let mergedSon = sonSurvivorGroup.mergeOperation.survivorMutableContact
+    #expect(mergedSon.namePrefix.isEmpty)
+    #expect(mergedSon.givenName == "R.")
+    #expect(mergedSon.middleName.isEmpty)
+    #expect(mergedSon.familyName == "Smith")
+    #expect(mergedSon.nameSuffix == "Jr.")
+    #expect(mergedSon.nickname.isEmpty)
+
+    // 3. Single-component core-name prefix & nickname conflict guards: surname-only "Mr. Smith" +
+    // "Smith [Mom]", surname-only "Smith" + "Mrs. Smith", given-only "Thomas" + "Dr. Thomas", and
+    // given-only "Dr. Maya" + "Maya Patel" never graft conflicting prefixes, nicknames, or
+    // surnames, whereas unprefixed given-only "Maya" + "Dr. Maya Patel" and surname-only "Smith"
+    // + "Mrs. Alice Smith" still enrich at .high confidence.
+    let mrSmithPhoto = makeCompatCard(
+      namePrefix: "Mr.",
+      familyName: "Smith",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let smithMom = makeCompatCard(
+      familyName: "Smith",
+      nickname: "Mom",
+      phones: usPhone
+    )
+    let mrSmithVsMomGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [mrSmithPhoto, smithMom],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(mrSmithVsMomGroup.confidence == .needsReview)
+    #expect(mrSmithVsMomGroup.mergeOperation.survivorMutableContact.namePrefix == "Mr.")
+    #expect(mrSmithVsMomGroup.mergeOperation.survivorMutableContact.nickname.isEmpty)
+
+    let plainSmithPhoto = makeCompatCard(
+      familyName: "Smith",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let mrsSmithOnly = makeCompatCard(
+      namePrefix: "Mrs.",
+      familyName: "Smith",
+      phones: usPhone
+    )
+    let smithVsMrsSmithGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [plainSmithPhoto, mrsSmithOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(smithVsMrsSmithGroup.confidence == .needsReview)
+    #expect(smithVsMrsSmithGroup.mergeOperation.survivorMutableContact.namePrefix.isEmpty)
+
+    let thomasGivenPhoto = makeCompatCard(
+      givenName: "Thomas",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let drThomasGiven = makeCompatCard(
+      namePrefix: "Dr.",
+      givenName: "Thomas",
+      nickname: "Doc",
+      phones: usPhone
+    )
+    let thomasVsDrThomasGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [thomasGivenPhoto, drThomasGiven],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(thomasVsDrThomasGroup.confidence == .needsReview)
+    #expect(thomasVsDrThomasGroup.mergeOperation.survivorMutableContact.namePrefix.isEmpty)
+    #expect(thomasVsDrThomasGroup.mergeOperation.survivorMutableContact.nickname.isEmpty)
+
+    let drMayaPhoto = makeCompatCard(
+      namePrefix: "Dr.",
+      givenName: "Maya",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let mayaPatelPlain = makeCompatCard(
+      givenName: "Maya",
+      familyName: "Patel",
+      phones: usPhone
+    )
+    let drMayaVsMayaPatelGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [drMayaPhoto, mayaPatelPlain],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(drMayaVsMayaPatelGroup.confidence == .needsReview)
+    #expect(drMayaVsMayaPatelGroup.mergeOperation.survivorMutableContact.namePrefix == "Dr.")
+    #expect(drMayaVsMayaPatelGroup.mergeOperation.survivorMutableContact.givenName == "Maya")
+    #expect(drMayaVsMayaPatelGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+
+    let mayaPlainPhoto = makeCompatCard(
+      givenName: "Maya",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let drMayaPatel = makeCompatCard(
+      namePrefix: "Dr.",
+      givenName: "Maya",
+      familyName: "Patel",
+      phones: usPhone
+    )
+    let mayaEnrichGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [mayaPlainPhoto, drMayaPatel],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(mayaEnrichGroup.confidence == .high)
+    #expect(mayaEnrichGroup.isChecked)
+    #expect(mayaEnrichGroup.mergeOperation.survivorMutableContact.namePrefix == "Dr.")
+    #expect(mayaEnrichGroup.mergeOperation.survivorMutableContact.givenName == "Maya")
+    #expect(mayaEnrichGroup.mergeOperation.survivorMutableContact.familyName == "Patel")
+
+    let mrsAliceSmith = makeCompatCard(
+      namePrefix: "Mrs.",
+      givenName: "Alice",
+      familyName: "Smith",
+      phones: usPhone
+    )
+    let smithToMrsAliceGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [plainSmithPhoto, mrsAliceSmith],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(smithToMrsAliceGroup.confidence == .high)
+    #expect(smithToMrsAliceGroup.isChecked)
+    #expect(smithToMrsAliceGroup.mergeOperation.survivorMutableContact.namePrefix == "Mrs.")
+    #expect(smithToMrsAliceGroup.mergeOperation.survivorMutableContact.givenName == "Alice")
+    #expect(smithToMrsAliceGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
   }
 }
 

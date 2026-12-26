@@ -3080,7 +3080,69 @@ enum ContactMerger {
       return false
     }
 
+    var primaryPersonAnchorCard: CNContact?
+    var acceptedPhoneticGiven = ""
+    var acceptedPhoneticMiddle = ""
+    var acceptedPhoneticFamily = ""
+
+    func resetPersonCompatibilityAnchor(to anchor: CNContact?) {
+      primaryPersonAnchorCard = anchor
+      if let anchor {
+        acceptedPhoneticGiven = foldPhoneticToken(
+          safeString(anchor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+        )
+        acceptedPhoneticMiddle = foldPhoneticToken(
+          safeString(anchor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+        )
+        acceptedPhoneticFamily = foldPhoneticToken(
+          safeString(anchor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+        )
+      } else {
+        acceptedPhoneticGiven = ""
+        acceptedPhoneticMiddle = ""
+        acceptedPhoneticFamily = ""
+      }
+    }
+
+    func recordAcceptedPersonDonor(_ donor: CNContact) {
+      if primaryPersonAnchorCard == nil {
+        resetPersonCompatibilityAnchor(to: donor)
+        return
+      }
+
+      let dPGiven = foldPhoneticToken(
+        safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+      )
+      let dPMiddle = foldPhoneticToken(
+        safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+      )
+      let dPFamily = foldPhoneticToken(
+        safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+      )
+      if acceptedPhoneticGiven.isEmpty && !dPGiven.isEmpty {
+        acceptedPhoneticGiven = dPGiven
+      }
+
+      if acceptedPhoneticMiddle.isEmpty && !dPMiddle.isEmpty {
+        acceptedPhoneticMiddle = dPMiddle
+      }
+
+      if acceptedPhoneticFamily.isEmpty && !dPFamily.isEmpty {
+        acceptedPhoneticFamily = dPFamily
+      }
+    }
+
+    if cardHasPrimaryPersonIdentity(survivor) {
+      resetPersonCompatibilityAnchor(to: survivor)
+    } else {
+      resetPersonCompatibilityAnchor(to: nil)
+    }
+
     func isDonorPersonNameCompatible(_ donor: CNContact) -> Bool {
+      if let anchor = primaryPersonAnchorCard, anchor.identifier == donor.identifier {
+        return true
+      }
+
       let rawTGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
       let rawTMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
       let rawTFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
@@ -3133,11 +3195,37 @@ enum ContactMerger {
         return true
       }
 
-      if !tPrefix.isEmpty && !dPrefix.isEmpty && tPrefix != dPrefix {
+      guard cardHasPrimaryPersonIdentity(donor) else {
         return false
       }
 
-      if !tSuffix.isEmpty && !dSuffix.isEmpty && tSuffix != dSuffix {
+      let anchorIsOrg: Bool
+      if let anchor = primaryPersonAnchorCard {
+        anchorIsOrg = cardHasOrganizationIdentity(anchor)
+      } else {
+        anchorIsOrg = cardHasOrganizationIdentity(survivor)
+      }
+
+      let donorIsOrg = cardHasOrganizationIdentity(donor)
+      if anchorIsOrg != donorIsOrg {
+        return false
+      }
+
+      if anchorIsOrg && donorIsOrg {
+        if let anchor = primaryPersonAnchorCard {
+          let anchorOrg = safeString(anchor, key: CNContactOrganizationNameKey) {
+            $0.organizationName
+          }
+          let donorOrg = safeString(donor, key: CNContactOrganizationNameKey) {
+            $0.organizationName
+          }
+          if !anchorOrg.isEmpty && !donorOrg.isEmpty && !nameComponentsMatch(anchorOrg, donorOrg) {
+            return false
+          }
+        }
+      }
+
+      if !tPrefix.isEmpty && !dPrefix.isEmpty && tPrefix != dPrefix {
         return false
       }
 
@@ -3161,134 +3249,224 @@ enum ContactMerger {
         return false
       }
 
-      let targetHasCoreName = !tGiven.isEmpty || !tMiddle.isEmpty || !tFamily.isEmpty
-      let donorHasCoreName = !dGiven.isEmpty || !dMiddle.isEmpty || !dFamily.isEmpty
+      if tSuffix != dSuffix {
+        return false
+      }
 
-      if tGiven.isEmpty && tFamily.isEmpty && !tMiddle.isEmpty
-        && (!dGiven.isEmpty || !dFamily.isEmpty) && dMiddle.isEmpty
+      let dPGiven = foldPhoneticToken(
+        safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+      )
+      let dPMiddle = foldPhoneticToken(
+        safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+      )
+      let dPFamily = foldPhoneticToken(
+        safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+      )
+      if !acceptedPhoneticFamily.isEmpty
+        && !dPFamily.isEmpty
+        && acceptedPhoneticFamily != dPFamily
       {
         return false
       }
 
-      if dGiven.isEmpty && dFamily.isEmpty && !dMiddle.isEmpty
-        && (!tGiven.isEmpty || !tFamily.isEmpty) && tMiddle.isEmpty
+      if !acceptedPhoneticGiven.isEmpty
+        && !dPGiven.isEmpty
+        && acceptedPhoneticGiven != dPGiven
       {
         return false
       }
 
-      if targetHasCoreName && !donorHasCoreName {
-        if (tGiven.isEmpty && tFamily.isEmpty)
-          || cardHasOrganizationIdentity(donor)
-          || !cardHasPrimaryPersonIdentity(donor)
-        {
-          return false
-        }
-
-        if !dPrefix.isEmpty && tPrefix != dPrefix {
-          return false
-        }
-
-        if !dSuffix.isEmpty && tSuffix != dSuffix {
-          return false
-        }
-
-        let tFullName = [tGiven, tFamily]
-          .filter { part in
-            if part.isEmpty {
-              return false
-            } else {
-              return true
-            }
-          }
-          .joined(separator: " ")
-
-        if !dNickname.isEmpty
-          && dNickname != tNickname
-          && dNickname != tGiven
-          && dNickname != tFullName
-        {
-          return false
-        }
-
-        if !dPrevFamily.isEmpty
-          && dNickname.isEmpty
-          && tPrevFamily != dPrevFamily
-          && tFamily != dPrevFamily
-        {
-          return false
-        }
-
-        return true
+      if !acceptedPhoneticMiddle.isEmpty
+        && !dPMiddle.isEmpty
+        && acceptedPhoneticMiddle != dPMiddle
+      {
+        return false
       }
 
-      if !targetHasCoreName && donorHasCoreName {
-        if cardHasOrganizationIdentity(donor) {
-          return false
-        }
-
-        let dFullName = [dGiven, dFamily]
-          .filter { part in
-            if part.isEmpty {
-              return false
-            } else {
-              return true
-            }
-          }
-          .joined(separator: " ")
-
-        if !tNickname.isEmpty
-          && dNickname.isEmpty
-          && tNickname != dGiven
-          && tNickname != dFullName
-        {
-          return false
-        }
-
-        if !tPrefix.isEmpty && dPrefix != tPrefix {
-          return false
-        }
-
-        if !tSuffix.isEmpty && dSuffix != tSuffix {
-          return false
-        }
-
-        if !tPrevFamily.isEmpty
-          && tNickname.isEmpty
-          && dPrevFamily != tPrevFamily
-          && dFamily != tPrevFamily
-        {
-          return false
-        }
-
-        return true
+      if tGiven.isEmpty
+        && !acceptedPhoneticGiven.isEmpty
+        && !dGiven.isEmpty
+        && dPGiven != acceptedPhoneticGiven
+      {
+        return false
       }
 
-      if !targetHasCoreName && !donorHasCoreName {
-        if cardHasOrganizationIdentity(donor) || tSuffix != dSuffix {
-          return false
-        }
+      if dGiven.isEmpty
+        && !dPGiven.isEmpty
+        && !tGiven.isEmpty
+        && acceptedPhoneticGiven != dPGiven
+      {
+        return false
+      }
 
+      if tFamily.isEmpty
+        && !acceptedPhoneticFamily.isEmpty
+        && !dFamily.isEmpty
+        && dPFamily != acceptedPhoneticFamily
+      {
+        return false
+      }
+
+      if dFamily.isEmpty
+        && !dPFamily.isEmpty
+        && !tFamily.isEmpty
+        && acceptedPhoneticFamily != dPFamily
+      {
+        return false
+      }
+
+      if tMiddle.isEmpty
+        && !acceptedPhoneticMiddle.isEmpty
+        && !dMiddle.isEmpty
+        && dPMiddle != acceptedPhoneticMiddle
+      {
+        return false
+      }
+
+      if dMiddle.isEmpty
+        && !dPMiddle.isEmpty
+        && !tMiddle.isEmpty
+        && acceptedPhoneticMiddle != dPMiddle
+      {
+        return false
+      }
+
+      let targetHasGivenOrFamily = !tGiven.isEmpty || !tFamily.isEmpty
+      let donorHasGivenOrFamily = !dGiven.isEmpty || !dFamily.isEmpty
+
+      if !targetHasGivenOrFamily && !donorHasGivenOrFamily {
         if !tNickname.isEmpty && tNickname == dNickname {
-          return true
-        }
-
-        if tNickname.isEmpty && dNickname.isEmpty {
-          if !tPrevFamily.isEmpty && tPrevFamily == dPrevFamily {
+          if tMiddle.isEmpty || dMiddle.isEmpty || nameComponentsMatch(rawTMiddle, rawDMiddle) {
             return true
           }
 
-          if tPrevFamily.isEmpty && dPrevFamily.isEmpty {
-            if !tPrefix.isEmpty && tPrefix == dPrefix {
-              return true
-            }
+          return false
+        }
 
-            if tPrefix.isEmpty && dPrefix.isEmpty && !tSuffix.isEmpty {
-              return true
-            }
+        if !tMiddle.isEmpty && !dMiddle.isEmpty {
+          if tNickname.isEmpty
+            && dNickname.isEmpty
+            && nameComponentsMatch(rawTMiddle, rawDMiddle)
+          {
+            return true
           }
+
+          return false
+        }
+
+        if !tPrevFamily.isEmpty && tPrevFamily == dPrevFamily {
+          if tNickname.isEmpty
+            && dNickname.isEmpty
+            && tMiddle.isEmpty
+            && dMiddle.isEmpty
+          {
+            return true
+          }
+
+          return false
+        }
+
+        if !tPrefix.isEmpty
+          && tPrefix == dPrefix
+          && tMiddle.isEmpty
+          && dMiddle.isEmpty
+          && tNickname.isEmpty
+          && dNickname.isEmpty
+          && tPrevFamily.isEmpty
+          && dPrevFamily.isEmpty
+        {
+          return true
+        }
+
+        if !tSuffix.isEmpty
+          && tSuffix == dSuffix
+          && tPrefix.isEmpty
+          && dPrefix.isEmpty
+          && tMiddle.isEmpty
+          && dMiddle.isEmpty
+          && tNickname.isEmpty
+          && dNickname.isEmpty
+          && tPrevFamily.isEmpty
+          && dPrevFamily.isEmpty
+        {
+          return true
         }
 
         return false
+      }
+
+      if !targetHasGivenOrFamily || !donorHasGivenOrFamily {
+        let partialPrefix: String
+        let partialMiddle: String
+        let partialPrevFamily: String
+        let partialNickname: String
+        let fullPrefix: String
+        let fullGiven: String
+        let fullMiddle: String
+        let fullFamily: String
+        let fullPrevFamily: String
+        let fullNickname: String
+        if !targetHasGivenOrFamily {
+          partialPrefix = tPrefix
+          partialMiddle = tMiddle
+          partialPrevFamily = tPrevFamily
+          partialNickname = tNickname
+          fullPrefix = dPrefix
+          fullGiven = dGiven
+          fullMiddle = dMiddle
+          fullFamily = dFamily
+          fullPrevFamily = dPrevFamily
+          fullNickname = dNickname
+        } else {
+          partialPrefix = dPrefix
+          partialMiddle = dMiddle
+          partialPrevFamily = dPrevFamily
+          partialNickname = dNickname
+          fullPrefix = tPrefix
+          fullGiven = tGiven
+          fullMiddle = tMiddle
+          fullFamily = tFamily
+          fullPrevFamily = tPrevFamily
+          fullNickname = tNickname
+        }
+
+        let fullName = [fullGiven, fullFamily]
+          .filter { part in
+            if part.isEmpty {
+              return false
+            } else {
+              return true
+            }
+          }
+          .joined(separator: " ")
+
+        if !partialNickname.isEmpty {
+          if partialNickname != fullNickname
+            && partialNickname != fullGiven
+            && partialNickname != fullName
+          {
+            return false
+          }
+        }
+
+        if !partialMiddle.isEmpty && fullMiddle.isEmpty {
+          return false
+        }
+
+        if !partialPrefix.isEmpty && fullPrefix != partialPrefix {
+          return false
+        }
+
+        if !partialPrevFamily.isEmpty
+          && partialNickname.isEmpty
+          && partialMiddle.isEmpty
+          && fullPrevFamily != partialPrevFamily
+          && fullFamily != partialPrevFamily
+        {
+          return false
+        }
+
+        return true
       }
 
       var effTGiven = tGiven
@@ -3324,13 +3502,15 @@ enum ContactMerger {
         return false
       }
 
-      if !effTFamily.isEmpty && !effDFamily.isEmpty
-        && !tokensOverlapInitialOrExact(effTFamily, effDFamily)
-      {
+      if !effTFamily.isEmpty && !effDFamily.isEmpty && effTFamily != effDFamily {
         return false
       }
 
       if effTGiven.isEmpty && effDGiven.isEmpty {
+        if tPrefix != dPrefix || tNickname != dNickname {
+          return false
+        }
+
         return true
       }
 
@@ -3346,6 +3526,54 @@ enum ContactMerger {
         }
 
         return true
+      }
+
+      if tIsGivenOnly && dIsGivenOnly {
+        if effTGiven != effDGiven {
+          return false
+        }
+
+        if !effTGiven.contains(" ") && tPrefix != dPrefix {
+          return false
+        }
+
+        return true
+      }
+
+      let familyKeysAvailable =
+        survivor.isKeyAvailable(CNContactFamilyNameKey)
+        && donor.isKeyAvailable(CNContactFamilyNameKey)
+
+      if tIsGivenOnly {
+        if !tPrefix.isEmpty && tPrefix != dPrefix {
+          return false
+        }
+
+        if effTGiven == effDGiven {
+          return true
+        }
+
+        if !familyKeysAvailable && tokensOverlapInitialOrExact(effTGiven, effDGiven) {
+          return true
+        }
+
+        return false
+      }
+
+      if dIsGivenOnly {
+        if !dPrefix.isEmpty && dPrefix != tPrefix {
+          return false
+        }
+
+        if effDGiven == effTGiven {
+          return true
+        }
+
+        if !familyKeysAvailable && tokensOverlapInitialOrExact(effTGiven, effDGiven) {
+          return true
+        }
+
+        return false
       }
 
       if tokensOverlapInitialOrExact(effTGiven, effDGiven) {
@@ -3395,6 +3623,7 @@ enum ContactMerger {
         let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(getter(donor))
         if !candidate.isEmpty {
           setter(merged, candidate)
+          recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           return
         }
@@ -3508,6 +3737,7 @@ enum ContactMerger {
             merged.givenName = donorGiven
             merged.middleName = donorMiddle
             merged.familyName = donorFamily
+            recordAcceptedPersonDonor(donor)
             break
           }
         }
@@ -3573,6 +3803,7 @@ enum ContactMerger {
         let candidateTokens = foldToken(candidate).split(separator: " ").map(String.init)
         if !candidateTokens.isEmpty && !existingTokens.starts(with: candidateTokens) {
           merged.givenName = candidate
+          recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           break
         }
@@ -3598,6 +3829,7 @@ enum ContactMerger {
           && Array(existingTokens.suffix(candidateTokens.count)) != candidateTokens
         {
           merged.familyName = candidate
+          recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           break
         }
@@ -3625,6 +3857,7 @@ enum ContactMerger {
 
         if !candidateFolded.isEmpty && !duplicatesBoundary && !overlapsInterior {
           merged.middleName = candidate
+          recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           break
         }
@@ -3671,6 +3904,7 @@ enum ContactMerger {
           let cleanedGivenFolded = foldToken(cleanedDonorGiven)
           if cleanedGivenFolded.count > 1 && cleanedGivenFolded.hasPrefix(currentGivenFolded) {
             merged.givenName = cleanedDonorGiven
+            recordAcceptedPersonDonor(donor)
             newlyAddedFieldCount += 1
             if let upgradedMiddleFromGiven,
               merged.isKeyAvailable(CNContactMiddleNameKey)
@@ -3702,6 +3936,7 @@ enum ContactMerger {
           let cleanedMiddleFolded = foldToken(cleanedDonorMiddle)
           if cleanedMiddleFolded.count > 1 && cleanedMiddleFolded.hasPrefix(currentMiddleFolded) {
             merged.middleName = cleanedDonorMiddle
+            recordAcceptedPersonDonor(donor)
             newlyAddedFieldCount += 1
             break
           }
@@ -4809,6 +5044,7 @@ enum ContactMerger {
         backfillCompatibleOrganizationContactPersonPhonetics(from: allGroupCards)
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
+        resetPersonCompatibilityAnchor(to: nameSource)
         if mergedPersonString(key: CNContactOrganizationNameKey, extractor: { $0.organizationName })
           .isEmpty
         {
@@ -4898,6 +5134,7 @@ enum ContactMerger {
         && merged.isKeyAvailable(CNContactNicknameKey)
       {
         winningPersonNameCard = nameSource
+        resetPersonCompatibilityAnchor(to: nameSource)
         if survivor.isKeyAvailable(CNContactNamePrefixKey)
           && merged.isKeyAvailable(CNContactNamePrefixKey)
         {
@@ -4981,6 +5218,7 @@ enum ContactMerger {
       } else if !sourcePrevFamily.isEmpty {
         winningPersonNameCard = nameSource
         winningOrgNameCard = nameSource
+        resetPersonCompatibilityAnchor(to: nameSource)
         clearPrimaryStructuredAndOrgIdentityOnMerged()
         if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey)
           && merged.isKeyAvailable(CNContactPreviousFamilyNameKey)
