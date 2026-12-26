@@ -866,8 +866,10 @@ enum DuplicateDetector {
   fileprivate struct ContactFingerprint {
     let prefixFolded: String
     let givenFolded: String
+    let givenWordSegments: [String]
     let middleFolded: String
     let familyFolded: String
+    let familyWordSegments: [String]
     let previousFamilyFolded: String
     let suffixFolded: String
     let nicknameFolded: String
@@ -935,9 +937,33 @@ enum DuplicateDetector {
     phoneNumberUtility: PhoneNumberUtility
   ) -> ContactFingerprint {
     let prefix = foldToken(safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix })
-    let given = foldToken(safeString(contact, key: CNContactGivenNameKey) { $0.givenName })
+    let rawGiven = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
+    let rawFamily = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
+    let given = foldToken(rawGiven)
+    let givenWordSegments = splitPersonWordSegments(in: rawGiven)
+      .map { segment in
+        return foldToken(segment.word)
+      }
+      .filter { folded in
+        if folded.isEmpty {
+          return false
+        } else {
+          return true
+        }
+      }
     let middle = foldToken(safeString(contact, key: CNContactMiddleNameKey) { $0.middleName })
-    let family = foldToken(safeString(contact, key: CNContactFamilyNameKey) { $0.familyName })
+    let family = foldToken(rawFamily)
+    let familyWordSegments = splitPersonWordSegments(in: rawFamily)
+      .map { segment in
+        return foldToken(segment.word)
+      }
+      .filter { folded in
+        if folded.isEmpty {
+          return false
+        } else {
+          return true
+        }
+      }
     let previousFamily = foldToken(
       safeString(contact, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
     )
@@ -1043,8 +1069,10 @@ enum DuplicateDetector {
     return ContactFingerprint(
       prefixFolded: prefix,
       givenFolded: given,
+      givenWordSegments: givenWordSegments,
       middleFolded: middle,
       familyFolded: family,
+      familyWordSegments: familyWordSegments,
       previousFamilyFolded: previousFamily,
       suffixFolded: suffix,
       nicknameFolded: nickname,
@@ -1663,8 +1691,10 @@ enum DuplicateDetector {
     return ContactFingerprint(
       prefixFolded: fp.prefixFolded,
       givenFolded: fp.givenFolded,
+      givenWordSegments: fp.givenWordSegments,
       middleFolded: fp.middleFolded,
       familyFolded: fp.familyFolded,
+      familyWordSegments: fp.familyWordSegments,
       previousFamilyFolded: fp.previousFamilyFolded,
       suffixFolded: fp.suffixFolded,
       nicknameFolded: fp.nicknameFolded,
@@ -1957,6 +1987,26 @@ enum DuplicateDetector {
     return .compatibleSubsetOrInitial
   }
 
+  private static func canSplitWordSegments(
+    _ segments: [String],
+    intoGiven expectedGiven: String,
+    andFamily expectedFamily: String
+  ) -> Bool {
+    guard segments.count >= 2 && !expectedGiven.isEmpty && !expectedFamily.isEmpty else {
+      return false
+    }
+
+    for splitIndex in 1..<segments.count {
+      let prefixGiven = segments[..<splitIndex].joined(separator: " ")
+      let suffixFamily = segments[splitIndex...].joined(separator: " ")
+      if prefixGiven == expectedGiven && suffixFamily == expectedFamily {
+        return true
+      }
+    }
+
+    return false
+  }
+
   private static func compareNames(
     _ a: ContactFingerprint,
     _ b: ContactFingerprint
@@ -2246,6 +2296,40 @@ enum DuplicateDetector {
     }
 
     if a.foldedPersonFullName == b.foldedPersonFullName {
+      let aHasBothGivenAndFamily = !a.givenFolded.isEmpty && !a.familyFolded.isEmpty
+      let bHasBothGivenAndFamily = !b.givenFolded.isEmpty && !b.familyFolded.isEmpty
+      if aHasBothGivenAndFamily && !bHasBothGivenAndFamily {
+        let singleFieldSegments: [String]
+        if bIsGivenOnly {
+          singleFieldSegments = b.givenWordSegments
+        } else {
+          singleFieldSegments = b.familyWordSegments
+        }
+
+        if !canSplitWordSegments(
+          singleFieldSegments,
+          intoGiven: a.givenFolded,
+          andFamily: a.familyFolded
+        ) {
+          return .distinctNames
+        }
+      } else if !aHasBothGivenAndFamily && bHasBothGivenAndFamily {
+        let singleFieldSegments: [String]
+        if aIsGivenOnly {
+          singleFieldSegments = a.givenWordSegments
+        } else {
+          singleFieldSegments = a.familyWordSegments
+        }
+
+        if !canSplitWordSegments(
+          singleFieldSegments,
+          intoGiven: b.givenFolded,
+          andFamily: b.familyFolded
+        ) {
+          return .distinctNames
+        }
+      }
+
       if aIsFamilyOnly && bIsFamilyOnly {
         if a.prefixFolded != b.prefixFolded || a.nicknameFolded != b.nicknameFolded {
           return .distinctNames
@@ -2937,6 +3021,108 @@ enum ContactMerger {
       return true
     }
 
+    func personSegmentTokens(
+      for segmentWord: String,
+      allowPunctuationOnly: Bool
+    ) -> [String] {
+      if allowPunctuationOnly {
+        return foldPersonComparisonToken(segmentWord).split(separator: " ").map(String.init)
+      }
+
+      let strippedWord = normalizeVisibleTextForTokenFolding(segmentWord)
+      if extractFoldedPrimaryTokens(fromNormalizedVisible: strippedWord).isEmpty {
+        return []
+      }
+
+      return foldPersonComparisonToken(segmentWord)
+        .split(separator: " ")
+        .map(String.init)
+    }
+
+    func detachTrailingMatchingPersonWords(
+      from rawText: String,
+      matchingSuffixTokens suffixTokens: [String]
+    ) -> String? {
+      let segments = splitPersonWordSegments(in: rawText)
+      guard !suffixTokens.isEmpty && segments.count > 1 else {
+        return nil
+      }
+
+      let suffixContainsPunctuationOnly = suffixTokens.contains { token in
+        return extractFoldedPrimaryTokens(fromNormalizedVisible: token).isEmpty
+      }
+      var collectedTokens: [String] = []
+      var cutIndex = segments.count
+      while cutIndex > 1 && collectedTokens.count < suffixTokens.count {
+        let wordTokens = personSegmentTokens(
+          for: segments[cutIndex - 1].word,
+          allowPunctuationOnly: suffixContainsPunctuationOnly
+        )
+        if wordTokens.isEmpty {
+          cutIndex -= 1
+          continue
+        }
+
+        collectedTokens = wordTokens + collectedTokens
+        cutIndex -= 1
+      }
+
+      if collectedTokens == suffixTokens && cutIndex >= 1 {
+        return String(rawText[..<segments[cutIndex - 1].range.upperBound])
+      }
+
+      return nil
+    }
+
+    func detachLeadingMatchingPersonWords(
+      from rawText: String,
+      matchingPrefixTokens prefixTokens: [String]
+    ) -> String? {
+      let segments = splitPersonWordSegments(in: rawText)
+      guard !prefixTokens.isEmpty && segments.count > 1 else {
+        return nil
+      }
+
+      let prefixContainsPunctuationOnly = prefixTokens.contains { token in
+        return extractFoldedPrimaryTokens(fromNormalizedVisible: token).isEmpty
+      }
+      var collectedTokens: [String] = []
+      var nextIndex = 0
+      while nextIndex < (segments.count - 1) && collectedTokens.count < prefixTokens.count {
+        let wordTokens = personSegmentTokens(
+          for: segments[nextIndex].word,
+          allowPunctuationOnly: prefixContainsPunctuationOnly
+        )
+        if wordTokens.isEmpty {
+          nextIndex += 1
+          continue
+        }
+
+        collectedTokens += wordTokens
+        nextIndex += 1
+      }
+
+      if collectedTokens == prefixTokens && nextIndex < segments.count {
+        return String(rawText[segments[nextIndex].range.lowerBound...])
+      }
+
+      return nil
+    }
+
+    func trimTrailingMatchingPersonWords(
+      from rawText: String,
+      matchingSuffixTokens suffixTokens: [String]
+    ) -> String {
+      if let detached = detachTrailingMatchingPersonWords(
+        from: rawText,
+        matchingSuffixTokens: suffixTokens
+      ) {
+        return detached
+      } else {
+        return rawText
+      }
+    }
+
     func mergedRawString(
       key: String,
       extractor: (CNMutableContact) -> String
@@ -3488,21 +3674,51 @@ enum ContactMerger {
 
       if effDFamily.isEmpty && !effTFamily.isEmpty && !effDGiven.isEmpty {
         let tFamWords = effTFamily.split(separator: " ").map(String.init)
-        let dGivWords = effDGiven.split(separator: " ").map(String.init)
-        if dGivWords.count > tFamWords.count
-          && Array(dGivWords.suffix(tFamWords.count)) == tFamWords
-        {
-          effDGiven = dGivWords.dropLast(tFamWords.count).joined(separator: " ")
-          effDFamily = effTFamily
+        if let detachedGiven = detachTrailingMatchingPersonWords(
+          from: rawDGiven,
+          matchingSuffixTokens: tFamWords
+        ) {
+          let foldedDetachedGiven = foldPersonComparisonToken(detachedGiven)
+          if !foldedDetachedGiven.isEmpty {
+            effDGiven = foldedDetachedGiven
+            effDFamily = effTFamily
+          }
         }
       } else if effTFamily.isEmpty && !effDFamily.isEmpty && !effTGiven.isEmpty {
         let dFamWords = effDFamily.split(separator: " ").map(String.init)
+        if let detachedGiven = detachTrailingMatchingPersonWords(
+          from: rawTGiven,
+          matchingSuffixTokens: dFamWords
+        ) {
+          let foldedDetachedGiven = foldPersonComparisonToken(detachedGiven)
+          if !foldedDetachedGiven.isEmpty {
+            effTGiven = foldedDetachedGiven
+            effTFamily = effDFamily
+          }
+        }
+      } else if effDGiven.isEmpty && !effTGiven.isEmpty && !effDFamily.isEmpty {
         let tGivWords = effTGiven.split(separator: " ").map(String.init)
-        if tGivWords.count > dFamWords.count
-          && Array(tGivWords.suffix(dFamWords.count)) == dFamWords
-        {
-          effTGiven = tGivWords.dropLast(dFamWords.count).joined(separator: " ")
-          effTFamily = effDFamily
+        if let detachedFamily = detachLeadingMatchingPersonWords(
+          from: rawDFamily,
+          matchingPrefixTokens: tGivWords
+        ) {
+          let foldedDetachedFamily = foldPersonComparisonToken(detachedFamily)
+          if !foldedDetachedFamily.isEmpty {
+            effDGiven = effTGiven
+            effDFamily = foldedDetachedFamily
+          }
+        }
+      } else if effTGiven.isEmpty && !effDGiven.isEmpty && !effTFamily.isEmpty {
+        let dGivWords = effDGiven.split(separator: " ").map(String.init)
+        if let detachedFamily = detachLeadingMatchingPersonWords(
+          from: rawTFamily,
+          matchingPrefixTokens: dGivWords
+        ) {
+          let foldedDetachedFamily = foldPersonComparisonToken(detachedFamily)
+          if !foldedDetachedFamily.isEmpty {
+            effTGiven = effDGiven
+            effTFamily = foldedDetachedFamily
+          }
         }
       }
 
@@ -3881,107 +4097,150 @@ enum ContactMerger {
       }
     }
 
-    struct PersonWordSegment {
-      let range: Range<String.Index>
-      let word: String
+    struct DottedPersonSubSegment {
+      let rangeIncludingDot: Range<String.Index>
+      let coreWord: String
     }
 
-    func isPersonNameWordDelimiter(_ ch: Character, hasKanaContext: Bool) -> Bool {
-      if ch.isWhitespace {
+    func isPersonInitialDotCharacter(_ ch: Character) -> Bool {
+      if ch == "." || ch == "．" {
         return true
+      } else {
+        return false
       }
-
-      for scalar in ch.unicodeScalars {
-        let v = scalar.value
-        if v == 0x30FB || v == 0xFF65 {
-          return true
-        }
-
-        if hasKanaContext && (v == 0x00B7 || v == 0x2027) {
-          return true
-        }
-      }
-
-      return false
     }
 
-    func splitPersonWordSegments(in text: String) -> [PersonWordSegment] {
-      let hasKana = containsKanaScalar(text)
-      var segments: [PersonWordSegment] = []
-      var segmentStart: String.Index?
+    func splitDottedPersonSubSegments(in text: String) -> [DottedPersonSubSegment] {
+      var subSegments: [DottedPersonSubSegment] = []
       var index = text.startIndex
       while index < text.endIndex {
-        let ch = text[index]
-        if isPersonNameWordDelimiter(ch, hasKanaContext: hasKana) {
-          if let start = segmentStart {
-            segments.append(
-              PersonWordSegment(range: start..<index, word: String(text[start..<index]))
-            )
-            segmentStart = nil
-          }
-        } else if segmentStart == nil {
-          segmentStart = index
+        while index < text.endIndex && isPersonInitialDotCharacter(text[index]) {
+          index = text.index(after: index)
         }
 
-        index = text.index(after: index)
-      }
+        guard index < text.endIndex else {
+          break
+        }
 
-      if let start = segmentStart {
-        segments.append(
-          PersonWordSegment(
-            range: start..<text.endIndex,
-            word: String(text[start..<text.endIndex])
+        let coreStart = index
+        while index < text.endIndex && !isPersonInitialDotCharacter(text[index]) {
+          index = text.index(after: index)
+        }
+
+        let coreEnd = index
+        while index < text.endIndex && isPersonInitialDotCharacter(text[index]) {
+          index = text.index(after: index)
+        }
+
+        let fullEnd = index
+        subSegments.append(
+          DottedPersonSubSegment(
+            rangeIncludingDot: coreStart..<fullEnd,
+            coreWord: String(text[coreStart..<coreEnd])
           )
         )
       }
 
-      return segments
+      return subSegments
     }
 
-    func trimTrailingMatchingPersonWords(
+    func trimTrailingDuplicatePersonComponents(
       from rawText: String,
-      matchingSuffixTokens suffixTokens: [String]
-    ) -> String {
-      let segments = splitPersonWordSegments(in: rawText)
-      guard !suffixTokens.isEmpty && segments.count > 1 else {
-        return rawText
+      existingMiddleFolded: String,
+      existingFamilyTokens: [String],
+      allowMiddleUpgrade: Bool
+    ) -> (cleanedText: String, upgradedMiddle: String?) {
+      var cleaned = trimTrailingMatchingPersonWords(
+        from: rawText,
+        matchingSuffixTokens: existingFamilyTokens
+      )
+      var upgradedMiddle: String?
+      let wordSegments = splitPersonWordSegments(in: cleaned)
+      if !existingMiddleFolded.isEmpty && wordSegments.count > 1 {
+        let trailingWord = wordSegments[wordSegments.count - 1].word
+        let trailingFolded = foldPersonComparisonToken(trailingWord)
+        if tokensOverlapInitialOrExact(trailingFolded, existingMiddleFolded) {
+          if allowMiddleUpgrade
+            && isSingleLetterInitial(existingMiddleFolded)
+            && trailingFolded.count > 1
+          {
+            upgradedMiddle = trailingWord
+          }
+
+          cleaned = String(cleaned[..<wordSegments[wordSegments.count - 2].range.upperBound])
+        }
       }
 
-      let suffixContainsPunctuationOnly = suffixTokens.contains { token in
-        return extractFoldedPrimaryTokens(fromNormalizedVisible: token).isEmpty
+      guard splitPersonWordSegments(in: cleaned).count == 1 else {
+        return (cleaned, upgradedMiddle)
       }
-      var collectedTokens: [String] = []
-      var cutIndex = segments.count
-      while cutIndex > 1 && collectedTokens.count < suffixTokens.count {
-        let segmentWord = segments[cutIndex - 1].word
-        let wordTokens: [String]
-        if suffixContainsPunctuationOnly {
-          wordTokens = foldPersonComparisonToken(segmentWord).split(separator: " ").map(String.init)
+
+      var dottedSegments = splitDottedPersonSubSegments(in: cleaned)
+      guard dottedSegments.count > 1 else {
+        return (cleaned, upgradedMiddle)
+      }
+
+      if !existingFamilyTokens.isEmpty {
+        var collectedFamilyTokens: [String] = []
+        var cutIndex = dottedSegments.count
+        while cutIndex > 1 && collectedFamilyTokens.count < existingFamilyTokens.count {
+          let subTokens = foldPersonComparisonToken(dottedSegments[cutIndex - 1].coreWord)
+            .split(separator: " ")
+            .map(String.init)
+          if subTokens.isEmpty {
+            cutIndex -= 1
+            continue
+          }
+
+          collectedFamilyTokens = subTokens + collectedFamilyTokens
+          cutIndex -= 1
+        }
+
+        if collectedFamilyTokens == existingFamilyTokens && cutIndex >= 1 {
+          cleaned = String(cleaned[..<dottedSegments[cutIndex - 1].rangeIncludingDot.upperBound])
+          dottedSegments = Array(dottedSegments.prefix(cutIndex))
+        }
+      }
+
+      if dottedSegments.count > 1 && !existingMiddleFolded.isEmpty {
+        let existingMiddleTokens = existingMiddleFolded.split(separator: " ").map(String.init)
+        var collectedMiddleTokens: [String] = []
+        var cutIndex = dottedSegments.count
+        while cutIndex > 1 && collectedMiddleTokens.count < existingMiddleTokens.count {
+          let subTokens = foldPersonComparisonToken(dottedSegments[cutIndex - 1].coreWord)
+            .split(separator: " ")
+            .map(String.init)
+          if subTokens.isEmpty {
+            cutIndex -= 1
+            continue
+          }
+
+          collectedMiddleTokens = subTokens + collectedMiddleTokens
+          cutIndex -= 1
+        }
+
+        if collectedMiddleTokens == existingMiddleTokens && cutIndex >= 1 {
+          cleaned = String(cleaned[..<dottedSegments[cutIndex - 1].rangeIncludingDot.upperBound])
         } else {
-          let strippedWord = normalizeVisibleTextForTokenFolding(segmentWord)
-          if extractFoldedPrimaryTokens(fromNormalizedVisible: strippedWord).isEmpty {
-            wordTokens = []
-          } else {
-            wordTokens = foldPersonComparisonToken(segmentWord)
-              .split(separator: " ")
-              .map(String.init)
+          let lastSub = dottedSegments[dottedSegments.count - 1]
+          let lastSubFolded = foldPersonComparisonToken(lastSub.coreWord)
+          if tokensOverlapInitialOrExact(lastSubFolded, existingMiddleFolded) {
+            if allowMiddleUpgrade
+              && upgradedMiddle == nil
+              && isSingleLetterInitial(existingMiddleFolded)
+              && lastSubFolded.count > 1
+            {
+              upgradedMiddle = lastSub.coreWord
+            }
+
+            cleaned = String(
+              cleaned[..<dottedSegments[dottedSegments.count - 2].rangeIncludingDot.upperBound]
+            )
           }
         }
-
-        if wordTokens.isEmpty {
-          cutIndex -= 1
-          continue
-        }
-
-        collectedTokens = wordTokens + collectedTokens
-        cutIndex -= 1
       }
 
-      if collectedTokens == suffixTokens && cutIndex >= 1 {
-        return String(rawText[..<segments[cutIndex - 1].range.upperBound])
-      }
-
-      return rawText
+      return (cleaned, upgradedMiddle)
     }
 
     if survivor.isKeyAvailable(CNContactGivenNameKey)
@@ -3989,6 +4248,7 @@ enum ContactMerger {
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
     {
       let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
+      let existingMiddleFolded = foldPersonComparisonToken(currentMiddle)
       let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
       let existingFamilyTokens = foldPersonComparisonToken(currentFamily)
         .split(separator: " ")
@@ -4001,10 +4261,12 @@ enum ContactMerger {
       for donor in absorbed
       where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
         let rawCandidate = normalizeInvisiblePersonToken(donor.givenName)
-        let candidate = trimTrailingMatchingPersonWords(
+        let candidate = trimTrailingDuplicatePersonComponents(
           from: rawCandidate,
-          matchingSuffixTokens: existingFamilyTokens
-        )
+          existingMiddleFolded: existingMiddleFolded,
+          existingFamilyTokens: existingFamilyTokens,
+          allowMiddleUpgrade: false
+        ).cleanedText
         let candidateTokens = foldPersonComparisonToken(candidate)
           .split(separator: " ")
           .map(String.init)
@@ -4100,48 +4362,55 @@ enum ContactMerger {
         let existingFamilyTokens = foldPersonComparisonToken(currentFamily)
           .split(separator: " ")
           .map(String.init)
+        let canUpgradeMiddle =
+          survivor.isKeyAvailable(CNContactMiddleNameKey)
+          && merged.isKeyAvailable(CNContactMiddleNameKey)
         for donor in absorbed
         where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
           let donorGiven = normalizeInvisiblePersonToken(donor.givenName)
-          var cleanedDonorGiven = trimTrailingMatchingPersonWords(
-            from: donorGiven,
-            matchingSuffixTokens: existingFamilyTokens
-          )
-
           let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
           let existingMiddleFolded = foldPersonComparisonToken(currentMiddle)
-          var upgradedMiddleFromGiven: String?
-          let givenSegments = splitPersonWordSegments(in: cleanedDonorGiven)
-          if !existingMiddleFolded.isEmpty && givenSegments.count > 1 {
-            let trailingWord = givenSegments[givenSegments.count - 1].word
-            let trailingFolded = foldPersonComparisonToken(trailingWord)
-            if tokensOverlapInitialOrExact(trailingFolded, existingMiddleFolded) {
-              if isSingleLetterInitial(existingMiddleFolded)
-                && trailingFolded.count > 1
-                && survivor.isKeyAvailable(CNContactMiddleNameKey)
-                && merged.isKeyAvailable(CNContactMiddleNameKey)
-              {
-                upgradedMiddleFromGiven = trailingWord
-              }
-
-              cleanedDonorGiven = String(
-                cleanedDonorGiven[..<givenSegments[givenSegments.count - 2].range.upperBound]
-              )
-            }
+          let trimmedResult = trimTrailingDuplicatePersonComponents(
+            from: donorGiven,
+            existingMiddleFolded: existingMiddleFolded,
+            existingFamilyTokens: existingFamilyTokens,
+            allowMiddleUpgrade: canUpgradeMiddle
+          )
+          let cleanedDonorGiven = trimmedResult.cleanedText
+          let upgradedMiddleFromGiven = trimmedResult.upgradedMiddle
+          let remainingDotted = splitDottedPersonSubSegments(in: cleanedDonorGiven)
+          let conflictsWithPopulatedMiddle: Bool
+          if !existingMiddleFolded.isEmpty
+            && splitPersonWordSegments(in: cleanedDonorGiven).count == 1
+            && remainingDotted.count > 1
+            && foldPersonComparisonToken(remainingDotted[0].coreWord) == currentGivenFolded
+          {
+            conflictsWithPopulatedMiddle = true
+          } else {
+            conflictsWithPopulatedMiddle = false
           }
 
           let cleanedGivenFolded = foldPersonComparisonToken(cleanedDonorGiven)
-          if cleanedGivenFolded.count > 1 && cleanedGivenFolded.hasPrefix(currentGivenFolded) {
+          if !conflictsWithPopulatedMiddle
+            && cleanedGivenFolded.count > 1
+            && cleanedGivenFolded.hasPrefix(currentGivenFolded)
+          {
             merged.givenName = cleanedDonorGiven
             recordAcceptedPersonDonor(donor)
             newlyAddedFieldCount += 1
-            if let upgradedMiddleFromGiven,
-              merged.isKeyAvailable(CNContactMiddleNameKey)
-            {
+            if let upgradedMiddleFromGiven, canUpgradeMiddle {
               merged.middleName = upgradedMiddleFromGiven
               newlyAddedFieldCount += 1
             }
 
+            break
+          } else if cleanedGivenFolded == currentGivenFolded,
+            let upgradedMiddleFromGiven,
+            canUpgradeMiddle
+          {
+            merged.middleName = upgradedMiddleFromGiven
+            recordAcceptedPersonDonor(donor)
+            newlyAddedFieldCount += 1
             break
           }
         }
@@ -4160,10 +4429,12 @@ enum ContactMerger {
         for donor in absorbed
         where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
           let donorMiddle = normalizeInvisiblePersonToken(donor.middleName)
-          let cleanedDonorMiddle = trimTrailingMatchingPersonWords(
+          let cleanedDonorMiddle = trimTrailingDuplicatePersonComponents(
             from: donorMiddle,
-            matchingSuffixTokens: existingFamilyTokens
-          )
+            existingMiddleFolded: "",
+            existingFamilyTokens: existingFamilyTokens,
+            allowMiddleUpgrade: false
+          ).cleanedText
           let cleanedMiddleFolded = foldPersonComparisonToken(cleanedDonorMiddle)
           if cleanedMiddleFolded.count > 1 && cleanedMiddleFolded.hasPrefix(currentMiddleFolded) {
             merged.middleName = cleanedDonorMiddle
@@ -6986,6 +7257,63 @@ private func safeString(
   }
 
   return CountryCodeResolver.cleanEmailOrURLString(extractor(contact))
+}
+
+private struct PersonWordSegment {
+  let range: Range<String.Index>
+  let word: String
+}
+
+private func isPersonNameWordDelimiter(_ ch: Character, hasKanaContext: Bool) -> Bool {
+  if ch.isWhitespace {
+    return true
+  }
+
+  for scalar in ch.unicodeScalars {
+    let v = scalar.value
+    if v == 0x30FB || v == 0xFF65 {
+      return true
+    }
+
+    if hasKanaContext && (v == 0x00B7 || v == 0x2027) {
+      return true
+    }
+  }
+
+  return false
+}
+
+private func splitPersonWordSegments(in text: String) -> [PersonWordSegment] {
+  let hasKana = containsKanaUnicodeScalar(text)
+  var segments: [PersonWordSegment] = []
+  var segmentStart: String.Index?
+  var index = text.startIndex
+  while index < text.endIndex {
+    let ch = text[index]
+    if isPersonNameWordDelimiter(ch, hasKanaContext: hasKana) {
+      if let start = segmentStart {
+        segments.append(
+          PersonWordSegment(range: start..<index, word: String(text[start..<index]))
+        )
+        segmentStart = nil
+      }
+    } else if segmentStart == nil {
+      segmentStart = index
+    }
+
+    index = text.index(after: index)
+  }
+
+  if let start = segmentStart {
+    segments.append(
+      PersonWordSegment(
+        range: start..<text.endIndex,
+        word: String(text[start..<text.endIndex])
+      )
+    )
+  }
+
+  return segments
 }
 
 private func containsKanaUnicodeScalar(_ text: String) -> Bool {

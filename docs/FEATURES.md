@@ -330,7 +330,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   survivor name/scalar slots so they never block donor backfill, aligning partial-person
   `previousFamilyName`/`nickname`/affix/employer-`organizationName` donor compatibility,
   phonetic-reading and unverified-orphan-phonetic conflict guards, one-sided generational suffix
-  guards, single-component prefix/nickname guards, and
+  guards, single-component prefix/nickname guards, detachable-word-boundary unstructured
+  `givenName`/`familyName` decomposition (never slicing internal apostrophes, hyphens, or non-Kana
+  middle dots such as `"O'Neill"`, `"Jean-Luc"`, or `"Col·legi"`), period-delimited initial/surname
+  deduplication on dotted single-segment `givenName`/`middleName` values (`"J.R."`, `"J.Ewing"`),
+  and
   punctuation-folded dakuten-preserving Kana component matching and middle-dot/cross-script token
   deduplication 1:1 with
   `DuplicateDetector.compareNames`, and requiring prefix/suffix corroboration on compound

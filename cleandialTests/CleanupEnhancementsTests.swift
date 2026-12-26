@@ -19439,6 +19439,260 @@ struct CleanupEnhancementsTests {
     )
     #expect(dakutenMiddlePreservedGroup.mergeOperation.survivorMutableContact.middleName == "ダロウ")
   }
+
+  @Test
+  func punctuatedSingleSegmentGivenNamesDoNotDuplicateMiddleOrFamilyTokensDuringMerge() throws {
+    let usPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 214-555-0195")
+      )
+    ]
+
+    func makePunctuatedNameCard(
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = .person
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.phoneNumbers = usPhone
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Compound single-word names ("O'Neill", "Jean-Luc", Catalan "Col·legi") never detach
+    // trailing fragments across internal apostrophes, hyphens, or non-Kana middle dots—avoiding
+    // fabricated "O'Neill Neill", "Jean-Luc Luc", and "Col·legi Legi" merges and flagging
+    // structured-surname vs. single-segment compound-given pairs for review.
+    let neillFamilyPhoto = makePunctuatedNameCard(familyName: "Neill", hasPhoto: true)
+    let oNeillGivenOnly = makePunctuatedNameCard(givenName: "O'Neill")
+    let neillGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [neillFamilyPhoto, oNeillGivenOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(neillGroup.confidence == .needsReview)
+    #expect(neillGroup.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(neillGroup.mergeOperation.survivorMutableContact.familyName == "Neill")
+
+    let oInitialNeillPhoto = makePunctuatedNameCard(
+      givenName: "O.",
+      familyName: "Neill",
+      hasPhoto: true
+    )
+    let oInitialVsONeillGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [oInitialNeillPhoto, oNeillGivenOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(oInitialVsONeillGroup.confidence == .needsReview)
+    #expect(oInitialVsONeillGroup.mergeOperation.survivorMutableContact.givenName == "O.")
+    #expect(oInitialVsONeillGroup.mergeOperation.survivorMutableContact.familyName == "Neill")
+
+    let lucFamilyPhoto = makePunctuatedNameCard(familyName: "Luc", hasPhoto: true)
+    let jeanLucGivenOnly = makePunctuatedNameCard(givenName: "Jean-Luc")
+    let lucGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [lucFamilyPhoto, jeanLucGivenOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(lucGroup.confidence == .needsReview)
+    #expect(lucGroup.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(lucGroup.mergeOperation.survivorMutableContact.familyName == "Luc")
+
+    let jeanStructuredLuc = makePunctuatedNameCard(
+      givenName: "Jean",
+      familyName: "Luc",
+      hasPhoto: true
+    )
+    let jeanLucVsStructuredGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jeanStructuredLuc, jeanLucGivenOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jeanLucVsStructuredGroup.confidence == .needsReview)
+    #expect(jeanLucVsStructuredGroup.mergeOperation.survivorMutableContact.givenName == "Jean")
+    #expect(jeanLucVsStructuredGroup.mergeOperation.survivorMutableContact.familyName == "Luc")
+
+    let legiFamilyPhoto = makePunctuatedNameCard(familyName: "Legi", hasPhoto: true)
+    let collegiGivenOnly = makePunctuatedNameCard(givenName: "Col·legi")
+    let collegiGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [legiFamilyPhoto, collegiGivenOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(collegiGroup.confidence == .needsReview)
+    #expect(collegiGroup.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(collegiGroup.mergeOperation.survivorMutableContact.familyName == "Legi")
+
+    let colStructuredLegi = makePunctuatedNameCard(
+      givenName: "Col",
+      familyName: "Legi",
+      hasPhoto: true
+    )
+    let collegiVsStructuredGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [colStructuredLegi, collegiGivenOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(collegiVsStructuredGroup.confidence == .needsReview)
+    #expect(collegiVsStructuredGroup.mergeOperation.survivorMutableContact.givenName == "Col")
+    #expect(collegiVsStructuredGroup.mergeOperation.survivorMutableContact.familyName == "Legi")
+
+    // 2. Dotted multi-component single-segment givenName values ("J.R.", "J.Ewing") never
+    // duplicate existing middleName ("R." / "Robert") or familyName ("Ewing") during initial
+    // upgrades or empty-givenName backfill, while upgrading "J." -> "J.R." when middleName is
+    // empty and expanding genuine single-word names like "J." -> "John" and "J." -> "Jean-Luc".
+    let jInitialRMiddleEwingPhoto = makePunctuatedNameCard(
+      givenName: "J.",
+      middleName: "R.",
+      familyName: "Ewing",
+      hasPhoto: true
+    )
+    let jrDottedEwingDonor = makePunctuatedNameCard(
+      givenName: "J.R.",
+      familyName: "Ewing"
+    )
+    let jrWithInitialMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialRMiddleEwingPhoto, jrDottedEwingDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jrWithInitialMiddleGroup.confidence == .high)
+    #expect(jrWithInitialMiddleGroup.mergeOperation.survivorMutableContact.givenName == "J.")
+    #expect(jrWithInitialMiddleGroup.mergeOperation.survivorMutableContact.middleName == "R.")
+    #expect(jrWithInitialMiddleGroup.mergeOperation.survivorMutableContact.familyName == "Ewing")
+
+    let jInitialRobertMiddleEwingPhoto = makePunctuatedNameCard(
+      givenName: "J.",
+      middleName: "Robert",
+      familyName: "Ewing",
+      hasPhoto: true
+    )
+    let jrWithFullMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialRobertMiddleEwingPhoto, jrDottedEwingDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jrWithFullMiddleGroup.confidence == .high)
+    #expect(jrWithFullMiddleGroup.mergeOperation.survivorMutableContact.givenName == "J.")
+    #expect(jrWithFullMiddleGroup.mergeOperation.survivorMutableContact.middleName == "Robert")
+    #expect(jrWithFullMiddleGroup.mergeOperation.survivorMutableContact.familyName == "Ewing")
+
+    let jInitialEwingPhoto = makePunctuatedNameCard(
+      givenName: "J.",
+      familyName: "Ewing",
+      hasPhoto: true
+    )
+    let jDotEwingDonor = makePunctuatedNameCard(
+      givenName: "J.Ewing",
+      familyName: "Ewing"
+    )
+    let jDotEwingUpgradeGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialEwingPhoto, jDotEwingDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jDotEwingUpgradeGroup.confidence == .high)
+    #expect(jDotEwingUpgradeGroup.mergeOperation.survivorMutableContact.givenName == "J.")
+    #expect(jDotEwingUpgradeGroup.mergeOperation.survivorMutableContact.middleName.isEmpty)
+    #expect(jDotEwingUpgradeGroup.mergeOperation.survivorMutableContact.familyName == "Ewing")
+
+    let emptyGivenRobertEwingPhoto = makePunctuatedNameCard(
+      middleName: "Robert",
+      familyName: "Ewing",
+      hasPhoto: true
+    )
+    let jrBackfillWithMiddleGroup = ContactMerger.makeDuplicateGroup(
+      from: [emptyGivenRobertEwingPhoto, jrDottedEwingDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "US"
+    )
+    #expect(jrBackfillWithMiddleGroup.mergeOperation.survivorMutableContact.givenName == "J.")
+    #expect(jrBackfillWithMiddleGroup.mergeOperation.survivorMutableContact.middleName == "Robert")
+    #expect(jrBackfillWithMiddleGroup.mergeOperation.survivorMutableContact.familyName == "Ewing")
+
+    let emptyGivenEwingPhoto = makePunctuatedNameCard(
+      familyName: "Ewing",
+      hasPhoto: true
+    )
+    let jDotEwingBackfillGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [emptyGivenEwingPhoto, jDotEwingDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jDotEwingBackfillGroup.confidence == .high)
+    #expect(jDotEwingBackfillGroup.mergeOperation.survivorMutableContact.givenName == "J.")
+    #expect(jDotEwingBackfillGroup.mergeOperation.survivorMutableContact.familyName == "Ewing")
+
+    // When merged.middleName is empty, "J." + "Ewing" paired with "J.R." + "Ewing" validly upgrades
+    // "J." to "J.R." ("J.R. Ewing"), and genuine expansions ("J." -> "John", "J." -> "Jean-Luc")
+    // continue to expand cleanly.
+    let jrValidUpgradeGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialEwingPhoto, jrDottedEwingDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jrValidUpgradeGroup.confidence == .high)
+    #expect(jrValidUpgradeGroup.mergeOperation.survivorMutableContact.givenName == "J.R.")
+    #expect(jrValidUpgradeGroup.mergeOperation.survivorMutableContact.middleName.isEmpty)
+    #expect(jrValidUpgradeGroup.mergeOperation.survivorMutableContact.familyName == "Ewing")
+
+    let johnEwingDonor = makePunctuatedNameCard(
+      givenName: "John",
+      familyName: "Ewing"
+    )
+    let johnValidUpgradeGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialEwingPhoto, johnEwingDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(johnValidUpgradeGroup.confidence == .high)
+    #expect(johnValidUpgradeGroup.mergeOperation.survivorMutableContact.givenName == "John")
+    #expect(johnValidUpgradeGroup.mergeOperation.survivorMutableContact.familyName == "Ewing")
+
+    let jInitialPicardPhoto = makePunctuatedNameCard(
+      givenName: "J.",
+      familyName: "Picard",
+      hasPhoto: true
+    )
+    let jeanLucPicardDonor = makePunctuatedNameCard(
+      givenName: "Jean-Luc",
+      familyName: "Picard"
+    )
+    let jeanLucValidUpgradeGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialPicardPhoto, jeanLucPicardDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jeanLucValidUpgradeGroup.confidence == .high)
+    #expect(
+      jeanLucValidUpgradeGroup.mergeOperation.survivorMutableContact.givenName == "Jean-Luc"
+    )
+    #expect(jeanLucValidUpgradeGroup.mergeOperation.survivorMutableContact.familyName == "Picard")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
