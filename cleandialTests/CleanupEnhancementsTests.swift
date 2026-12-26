@@ -24453,6 +24453,151 @@ struct CleanupEnhancementsTests {
 
     #expect(recorder.violations.isEmpty)
   }
+
+  @Test
+  func detectGroupsBucketsMultiWordUnstructuredFamilyNameCardsWithStructuredCounterparts() throws {
+    func makeNameOnlyCard(
+      givenName: String = "",
+      familyName: String = "",
+      phone: String? = nil,
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = .person
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      if let phone {
+        mutable.phoneNumbers = [
+          CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: phone))
+        ]
+      }
+
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Multi-word unstructured familyName ("John Smith") matches structured ("John" + "Smith")
+    // as a name-only Needs Review group and restructures onto the photo-bearing survivor.
+    let unstructuredFamilyJohn = makeNameOnlyCard(
+      familyName: "John Smith",
+      phone: "+1 415-555-0101",
+      hasPhoto: true
+    )
+    let structuredJohn = makeNameOnlyCard(
+      givenName: "John",
+      familyName: "Smith",
+      phone: "+1 415-555-0202"
+    )
+    let johnGroups = DuplicateDetector.detectGroups(
+      from: [unstructuredFamilyJohn, structuredJohn],
+      defaultRegionCode: "US"
+    )
+    let johnGroup = try #require(johnGroups.first)
+    #expect(johnGroups.count == 1)
+    #expect(johnGroup.confidence == .needsReview)
+    #expect(!johnGroup.isChecked)
+    #expect(johnGroup.reason == "Same name — verify same person")
+    #expect(johnGroup.mergeOperation.survivorIdentifier == unstructuredFamilyJohn.identifier)
+    #expect(johnGroup.mergeOperation.survivorMutableContact.givenName == "John")
+    #expect(johnGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+
+    // 2. Multi-segment Kana middle-dot unstructured familyName ("タロウ・ヤマダ" and Hiragana
+    // "たろう・やまだ") buckets with structured ("タロウ" + "ヤマダ" / "たろう" + "やまだ").
+    let unstructuredKatakanaTaro = makeNameOnlyCard(
+      familyName: "タロウ・ヤマダ",
+      hasPhoto: true
+    )
+    let structuredKatakanaTaro = makeNameOnlyCard(
+      givenName: "タロウ",
+      familyName: "ヤマダ"
+    )
+    let katakanaGroups = DuplicateDetector.detectGroups(
+      from: [unstructuredKatakanaTaro, structuredKatakanaTaro],
+      defaultRegionCode: "JP"
+    )
+    let katakanaGroup = try #require(katakanaGroups.first)
+    #expect(katakanaGroups.count == 1)
+    #expect(katakanaGroup.confidence == .needsReview)
+    #expect(!katakanaGroup.isChecked)
+    #expect(katakanaGroup.mergeOperation.survivorMutableContact.givenName == "タロウ")
+    #expect(katakanaGroup.mergeOperation.survivorMutableContact.familyName == "ヤマダ")
+
+    let unstructuredHiraganaTaro = makeNameOnlyCard(
+      familyName: "たろう・やまだ"
+    )
+    let structuredHiraganaTaro = makeNameOnlyCard(
+      givenName: "たろう",
+      familyName: "やまだ"
+    )
+    let hiraganaGroups = DuplicateDetector.detectGroups(
+      from: [unstructuredHiraganaTaro, structuredHiraganaTaro],
+      defaultRegionCode: "JP"
+    )
+    #expect(hiraganaGroups.count == 1)
+    #expect(hiraganaGroups.first?.confidence == .needsReview)
+
+    // 3. 3-word unstructured familyName ("John Paul Smith") buckets with structured
+    // ("John Paul" + "Smith").
+    let unstructuredThreeWord = makeNameOnlyCard(familyName: "John Paul Smith")
+    let structuredThreeWord = makeNameOnlyCard(givenName: "John Paul", familyName: "Smith")
+    let threeWordGroups = DuplicateDetector.detectGroups(
+      from: [unstructuredThreeWord, structuredThreeWord],
+      defaultRegionCode: "US"
+    )
+    #expect(threeWordGroups.count == 1)
+    #expect(threeWordGroups.first?.confidence == .needsReview)
+
+    // 4. Single-token surname ("family:thomas") stays isolated from single-token given name
+    // ("given:thomas"), while matching surname-only cards and compound surname-only cards still
+    // detect as Needs Review.
+    let givenOnlyThomas = makeNameOnlyCard(givenName: "Thomas")
+    let familyOnlyThomasA = makeNameOnlyCard(familyName: "Thomas")
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [givenOnlyThomas, familyOnlyThomasA],
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+
+    let familyOnlyThomasB = makeNameOnlyCard(familyName: "Thomas")
+    let surnameOnlyGroups = DuplicateDetector.detectGroups(
+      from: [givenOnlyThomas, familyOnlyThomasA, familyOnlyThomasB],
+      defaultRegionCode: "US"
+    )
+    #expect(surnameOnlyGroups.count == 1)
+    #expect(surnameOnlyGroups.first?.sourceContacts.count == 2)
+
+    let hyphenSurnameA = makeNameOnlyCard(familyName: "Smith-Jones")
+    let spacedSurnameB = makeNameOnlyCard(familyName: "Smith Jones")
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [hyphenSurnameA, spacedSurnameB],
+        defaultRegionCode: "US"
+      ).count == 1
+    )
+
+    // 5. Opposite-role unstructured givenName ("John Smith") vs familyName ("John Smith") and
+    // unsplit hyphenated familyName ("Smith-Jones") vs structured ("Smith" + "Jones") remain
+    // rejected by compareNames.
+    let unstructuredGivenJohn = makeNameOnlyCard(givenName: "John Smith")
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [unstructuredGivenJohn, unstructuredFamilyJohn],
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+
+    let structuredSmithJones = makeNameOnlyCard(givenName: "Smith", familyName: "Jones")
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [hyphenSurnameA, structuredSmithJones],
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

@@ -648,7 +648,9 @@ enum DuplicateDetector {
         }
       } else if fp.foldedPersonFullName.count >= 2 {
         let nameBucketKey: String
-        if fp.givenFolded.isEmpty && !fp.familyFolded.isEmpty {
+        if fp.givenFolded.isEmpty && !fp.familyFolded.isEmpty
+          && !fp.foldedPersonFullName.contains(" ")
+        {
           nameBucketKey = "family:\(fp.foldedPersonFullName)"
         } else if !fp.givenFolded.isEmpty && fp.familyFolded.isEmpty
           && !fp.foldedPersonFullName.contains(" ")

@@ -248,7 +248,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   organization-primary `.organization` cards and `organizationName`-formatted `.person` cards
   lacking structured person or `nickname` fields (including those carrying `previousFamilyName` or
   pure phonetic-only organization names) by their organization/phonetic-organization identity
-  even when contact-person `givenName`/`familyName`/`previousFamilyName` fields are populated, and
+  even when contact-person `givenName`/`familyName`/`previousFamilyName` fields are populated,
+  buckets multi-token unstructured `givenName` or `familyName` full names [including Kana
+  middle-dot segments] alongside structured `(givenName, familyName)` cards while isolating
+  single-token `given:` and `family:` role buckets, and
   blocks
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email,
@@ -257,7 +260,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   phonetic-only or `.organization`-with-rep
   cards paired with truly nameless
   cards—and no identity or phonetic-reading conflicts) vs. **Needs Review** (unchecked; name-only
-  including matching phonetic-only or `previousFamilyName`+`phoneticOrganizationName` `.person`
+  including decomposed multi-word unstructured `givenName`/`familyName` cards and matching
+  phonetic-only or `previousFamilyName`+`phoneticOrganizationName` `.person`
   names, ambiguous
   bare digits, main vs. extension, org+person across primary or phonetic-only cards [including
   `.organization` cards with contact-person fields paired with `.person` cards, as well as
