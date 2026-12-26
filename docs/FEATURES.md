@@ -259,8 +259,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   social/IM profiles, contact relations, `contactType`, and photo SHA-256 digests on both
   `survivorMutableContact` and every source card without altering country-independent
   `ignoreSignature` digests in `IgnoredSuggestionsStore`) at confirmation-dialog presentation time
-  (reconciling or auto-dismissing across background refreshes and country changes if
-  `confirmationSignature` changes or groups disappear, without merging mutated or newly arrived
+  (reconciling or auto-dismissing immediately across selection toggles, bulk select/deselect,
+  merge customizations/resets, search filters, account-container switches, background refreshes,
+  and country changes if `confirmationSignature` changes, items are unchecked/hidden, or groups
+  disappear, without merging mutated or newly arrived
   groups) and run
   `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
@@ -344,7 +346,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 - `Incomplete` runs `IncompleteCardsEngine` (`IncompleteCardRowView`), snapshotting confirmed target
   IDs/signatures on `"Remove N Contacts"` CTA via `.confirmationDialog` (disclosing iOS note limits,
-  reconciling or auto-dismissing across background refreshes, and never deleting newly arrived
+  reconciling or auto-dismissing immediately across selection toggles, bulk select/deselect, search
+  filters, account-container switches, and background refreshes, and never deleting newly arrived
   auto-checked cards) →
   `ContactStoreService.deleteContacts(_:)` (`DeletedContactUndoSnapshot` undo `§13`,
   `.removeIncompleteCards`):

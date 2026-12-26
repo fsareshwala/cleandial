@@ -94,7 +94,14 @@ final class ContactListViewModel {
   var cardPolishItems: [CardPolishItem] = []
   var incompleteCardItems: [IncompleteCardItem] = []
   var selectedCategory: CleanupCategory = .formatNumbers
-  var searchText: String = ""
+  var searchText: String = "" {
+    didSet {
+      if searchText != oldValue {
+        reconcilePendingBatchConfirmations()
+      }
+    }
+  }
+
   var operationErrorMessage: String?
 
   private(set) var availableContainers: [ContactAccountContainer] = []
@@ -300,6 +307,9 @@ final class ContactListViewModel {
     }
 
     selectedContainerID = containerID
+    pendingBatchMergeTargets = []
+    pendingSingleMergeTarget = nil
+    pendingBatchIncompleteTargets = []
     let isFiltered: Bool
     if containerID != nil {
       isFiltered = true
@@ -1352,6 +1362,7 @@ final class ContactListViewModel {
       isChecked: duplicateGroups[index].isChecked,
       wasNeedsReview: duplicateGroups[index].needsReview
     )
+    reconcilePendingBatchConfirmations()
   }
 
   func setAllReadyDuplicateGroupsChecked(_ isChecked: Bool) {
@@ -1375,6 +1386,8 @@ final class ContactListViewModel {
         )
       }
     }
+
+    reconcilePendingBatchConfirmations()
   }
 
   func updateDuplicateGroupCustomization(
@@ -1399,6 +1412,8 @@ final class ContactListViewModel {
     } else {
       duplicateCustomizationsByID[groupID] = rebuilt.customization
     }
+
+    reconcilePendingBatchConfirmations()
   }
 
   var hasPendingBatchMergeConfirmation: Bool {
@@ -1493,7 +1508,7 @@ final class ContactListViewModel {
       signatureByID[target.id] = target.signature
     }
 
-    let selectedGroups = duplicateGroups.filter { group in
+    let selectedGroups = visibleDuplicateGroups.filter { group in
       guard group.isChecked, let expectedSignature = signatureByID[group.id] else {
         return false
       }
@@ -1517,7 +1532,7 @@ final class ContactListViewModel {
 
     let selectedGroups: [DuplicateGroup]
     if let confirmedGroupIDs {
-      selectedGroups = duplicateGroups.filter { group in
+      selectedGroups = visibleDuplicateGroups.filter { group in
         return group.isChecked && confirmedGroupIDs.contains(group.id)
       }
     } else {
@@ -1808,6 +1823,7 @@ final class ContactListViewModel {
       isChecked: incompleteCardItems[index].isChecked,
       wasNeedsReview: !incompleteCardItems[index].kind.isReadyToRemoveByDefault
     )
+    reconcilePendingBatchConfirmations()
   }
 
   func setAllReadyIncompleteCardsChecked(_ isChecked: Bool) {
@@ -1833,6 +1849,8 @@ final class ContactListViewModel {
         )
       }
     }
+
+    reconcilePendingBatchConfirmations()
   }
 
   var hasPendingBatchIncompleteRemovalConfirmation: Bool {
@@ -1882,7 +1900,7 @@ final class ContactListViewModel {
       signatureByID[target.id] = target.signature
     }
 
-    let selectedItems = incompleteCardItems.filter { item in
+    let selectedItems = visibleIncompleteCardItems.filter { item in
       guard item.isChecked, let expectedSignature = signatureByID[item.id] else {
         return false
       }
@@ -1906,7 +1924,7 @@ final class ContactListViewModel {
 
     let selectedItems: [IncompleteCardItem]
     if let confirmedItemIDs {
-      selectedItems = incompleteCardItems.filter { item in
+      selectedItems = visibleIncompleteCardItems.filter { item in
         return item.isChecked && confirmedItemIDs.contains(item.id)
       }
     } else {
@@ -2780,7 +2798,7 @@ final class ContactListViewModel {
   private func reconcilePendingBatchConfirmations() {
     if !pendingBatchMergeTargets.isEmpty {
       var liveGroupsByID: [String: DuplicateGroup] = [:]
-      for group in duplicateGroups {
+      for group in visibleDuplicateGroups {
         liveGroupsByID[group.id] = group
       }
 
@@ -2811,7 +2829,7 @@ final class ContactListViewModel {
 
     if !pendingBatchIncompleteTargets.isEmpty {
       var liveIncompleteByID: [String: IncompleteCardItem] = [:]
-      for item in incompleteCardItems {
+      for item in visibleIncompleteCardItems {
         liveIncompleteByID[item.id] = item
       }
 

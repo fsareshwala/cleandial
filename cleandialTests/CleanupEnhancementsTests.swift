@@ -14667,6 +14667,209 @@ struct CleanupEnhancementsTests {
     #expect(polishItems.isEmpty)
     #expect(recorder.violations.isEmpty)
   }
+
+  // MARK: - Pending Confirmation Reconciliation Across Selection, Customization & Filter Mutations
+
+  @Test @MainActor
+  func selectionTogglesCustomizationsSearchAndContainerSwitchesReconcilePendingConfirmations()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let analytics = EnhancementMockAnalytics()
+    let store = EnhancementMockStore()
+
+    let alice1 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Vance",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "+1 415-555-0150"),
+        (label: CNLabelWork, value: "+1 415-555-0151"),
+      ]
+    )
+    let alice2 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Vance",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0150")],
+      emails: [(label: CNLabelWork, value: "alice@example.com")]
+    )
+    let bob1 = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Mercer",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0160")]
+    )
+    let bob2 = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Mercer",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0160")]
+    )
+
+    let ghostA = CNMutableContact().copy() as! CNContact
+    let ghostB = CNMutableContact().copy() as! CNContact
+    let namelessCard = makeTestCNContact(
+      givenName: "",
+      familyName: "",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0177")]
+    )
+
+    let allCards = [alice1, alice2, bob1, bob2, ghostA, ghostB, namelessCard]
+    var records: [StreamedContactRecord] = []
+    for card in allCards {
+      let entries = makePhoneContacts(from: card)
+      if entries.isEmpty {
+        records.append(.phonelessContact(card))
+      } else {
+        for entry in entries {
+          records.append(.phoneEntry(entry))
+        }
+      }
+    }
+
+    store.allRecords = records
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    #expect(viewModel.duplicateGroups.count == 2)
+    #expect(viewModel.incompleteCardItems.count == 3)
+
+    let aliceGroup = try #require(
+      viewModel.duplicateGroups.first { group in
+        return group.mergedPreview.displayName == "Alice Vance"
+      }
+    )
+    let bobGroup = try #require(
+      viewModel.duplicateGroups.first { group in
+        return group.mergedPreview.displayName == "Bob Mercer"
+      }
+    )
+
+    // 1. Toggling individual duplicate group selection immediately reconciles batch confirmation.
+    let initialMergeSnap = viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(initialMergeSnap.count == 2)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 2)
+
+    viewModel.toggleDuplicateGroupSelection(for: aliceGroup.id)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+
+    // Re-checking a pruned group must not silently re-insert it without re-preparing confirmation.
+    viewModel.toggleDuplicateGroupSelection(for: aliceGroup.id)
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+
+    viewModel.toggleDuplicateGroupSelection(for: bobGroup.id)
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 0)
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // 2. Bulk deselecting ready duplicate groups immediately clears pending batch confirmation.
+    viewModel.toggleDuplicateGroupSelection(for: bobGroup.id)
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().count == 2)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 2)
+
+    viewModel.setAllReadyDuplicateGroupsChecked(false)
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 0)
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // 3. Updating or resetting a duplicate group customization immediately reconciles both batch
+    // and single-group confirmation snapshots whenever confirmationSignature changes.
+    viewModel.setAllReadyDuplicateGroupsChecked(true)
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().count == 2)
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: aliceGroup.id) != nil)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 2)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+
+    let currentAlice = try #require(
+      viewModel.duplicateGroups.first { group in
+        return group.id == aliceGroup.id
+      }
+    )
+    let excludedPhoneKey = try #require(currentAlice.mergedPreview.phones.last?.selectionKey)
+    var customAlice = DuplicateMergeCustomization()
+    customAlice.excludedPhoneKeys = [excludedPhoneKey]
+    viewModel.updateDuplicateGroupCustomization(customAlice, for: aliceGroup.id)
+
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == nil)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // Resetting customization back to default also reconciles any single confirmation prepared on
+    // the customized group.
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: aliceGroup.id) != nil)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+    viewModel.updateDuplicateGroupCustomization(DuplicateMergeCustomization(), for: aliceGroup.id)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == nil)
+
+    // 4. Incomplete card individual toggle and bulk deselect immediately reconcile pending removal.
+    viewModel.toggleIncompleteCardSelection(for: namelessCard.identifier)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().count == 3)
+    #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 3)
+
+    viewModel.toggleIncompleteCardSelection(for: ghostA.identifier)
+    #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 2)
+
+    viewModel.setAllReadyIncompleteCardsChecked(false)
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 0)
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(store.deletedBatches.isEmpty)
+
+    // 5. Changing searchText prunes confirmed batch targets hidden from visible results, and
+    // switching containers clears all pending confirmations synchronously.
+    viewModel.setAllReadyIncompleteCardsChecked(true)
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().count == 2)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().count == 2)
+    #expect(viewModel.pendingMergeConfirmationCount == 2)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 2)
+
+    viewModel.searchText = "Alice"
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 0)
+
+    viewModel.searchText = "NoMatchingQueryXYZ"
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 0)
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    viewModel.searchText = ""
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().count == 2)
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: bobGroup.id) != nil)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().count == 2)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+
+    viewModel.setSelectedContainerID("container-secondary")
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 0)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 0)
+    await viewModel.getContacts()
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
