@@ -16785,6 +16785,351 @@ struct CleanupEnhancementsTests {
     #expect(marieCompatibleGroup.mergeOperation.survivorMutableContact.middleName == "Marie")
     #expect(marieCompatibleGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
   }
+
+  @Test
+  func previousFamilyNameIntegratesAcrossDuplicateDetectionSurvivorshipWinningNameAndPhoneticReconciliation()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0192")
+      )
+    ]
+    let jpSharedPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+81 3-5555-0192")
+      )
+    ]
+    let recorder = PartialKeyViolationRecorder()
+    let fullKeys: Set<String> = [
+      CNContactTypeKey,
+      CNContactNamePrefixKey,
+      CNContactGivenNameKey,
+      CNContactMiddleNameKey,
+      CNContactFamilyNameKey,
+      CNContactPreviousFamilyNameKey,
+      CNContactNameSuffixKey,
+      CNContactNicknameKey,
+      CNContactOrganizationNameKey,
+      CNContactDepartmentNameKey,
+      CNContactJobTitleKey,
+      CNContactPhoneticGivenNameKey,
+      CNContactPhoneticMiddleNameKey,
+      CNContactPhoneticFamilyNameKey,
+      CNContactPhoneticOrganizationNameKey,
+      CNContactPhoneNumbersKey,
+      CNContactEmailAddressesKey,
+      CNContactImageDataKey,
+      CNContactImageDataAvailableKey,
+      CNContactThumbnailImageDataKey,
+    ]
+
+    func makePrevFamilyCard(
+      id: String = UUID().uuidString,
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      familyName: String = "",
+      previousFamilyName: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let photoData: Data?
+      if hasPhoto {
+        photoData = Data([0x89, 0x50, 0x4E, 0x47])
+      } else {
+        photoData = nil
+      }
+
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: fullKeys,
+        backing: PartialKeyContactBacking(
+          contactType: contactType,
+          givenName: givenName,
+          familyName: familyName,
+          previousFamilyName: previousFamilyName,
+          nickname: nickname,
+          organizationName: organizationName,
+          phoneticGivenName: phoneticGivenName,
+          phoneticFamilyName: phoneticFamilyName,
+          phoneticOrganizationName: phoneticOrganizationName,
+          imageData: photoData,
+          thumbnailImageData: photoData,
+          imageDataAvailable: hasPhoto,
+          phoneNumbers: phones
+        ),
+        recorder: recorder
+      )
+    }
+
+    // 1. Conflicting previousFamilyName values ("Jane Doe" [Smith] vs "Jane Doe" [Johnson], and
+    // previousFamilyName-only "Bouvier" vs "Simpson") route to .needsReview rather than .high,
+    // while one-sided compatible enrichment ("Jane Doe" [Smith] + "Jane Doe" []) remains .high.
+    let janeSmithMaiden = makePrevFamilyCard(
+      givenName: "Jane",
+      familyName: "Doe",
+      previousFamilyName: "Smith",
+      phones: sharedPhone
+    )
+    let janeJohnsonMaiden = makePrevFamilyCard(
+      givenName: "Jane",
+      familyName: "Doe",
+      previousFamilyName: "Johnson",
+      phones: sharedPhone
+    )
+    let conflictingJaneGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [janeSmithMaiden, janeJohnsonMaiden],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(conflictingJaneGroup.confidence == .needsReview)
+    #expect(!conflictingJaneGroup.isChecked)
+
+    let janePlain = makePrevFamilyCard(
+      givenName: "Jane",
+      familyName: "Doe",
+      phones: sharedPhone
+    )
+    let compatibleJaneGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [janeSmithMaiden, janePlain],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(compatibleJaneGroup.confidence == .high)
+    #expect(compatibleJaneGroup.isChecked)
+    #expect(
+      compatibleJaneGroup.mergeOperation.survivorMutableContact.previousFamilyName == "Smith"
+    )
+
+    let bouvierOnly = makePrevFamilyCard(
+      id: "zzzz-bouvier",
+      previousFamilyName: "Bouvier",
+      phones: sharedPhone
+    )
+    let simpsonPrevOnly = makePrevFamilyCard(
+      id: "aaaa-simpson-prev",
+      previousFamilyName: "Simpson",
+      phones: sharedPhone
+    )
+    let bouvierVsSimpsonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [bouvierOnly, simpsonPrevOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(bouvierVsSimpsonGroup.confidence == .needsReview)
+    #expect(!bouvierVsSimpsonGroup.isChecked)
+
+    // Partial-key CNContact without CNContactPreviousFamilyNameKey fetched never throws.
+    let partialNoPrevKey = PartialKeySpyMutableContact(
+      customIdentifier: "partial-no-prev",
+      availableKeys: fullKeys.subtracting([CNContactPreviousFamilyNameKey]),
+      backing: PartialKeyContactBacking(
+        givenName: "Jane",
+        familyName: "Doe",
+        phoneNumbers: sharedPhone
+      ),
+      recorder: recorder
+    )
+    let partialPrevGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [partialNoPrevKey, janeSmithMaiden],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(partialPrevGroup.confidence == .high)
+
+    // 2. previousFamilyName-only ("Bouvier") + .organization ("Acme") routes to
+    // .organizationAndPerson (.needsReview), and previousFamilyName-only ("Bouvier") +
+    // phonetic-only ("ヤマダ タロウ" / "タナカ" / "ソニー") routes to .needsReview.
+    let acmeOrg = makePrevFamilyCard(
+      contactType: .organization,
+      organizationName: "Acme",
+      phones: sharedPhone
+    )
+    let bouvierVsOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [bouvierOnly, acmeOrg],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(bouvierVsOrgGroup.confidence == .needsReview)
+    #expect(!bouvierVsOrgGroup.isChecked)
+    #expect(bouvierVsOrgGroup.reason == "Shared phone, business & person")
+
+    let phoneticYamadaTaro = makePrevFamilyCard(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: jpSharedPhone
+    )
+    let phoneticTanaka = makePrevFamilyCard(
+      id: "0000-tanaka",
+      phoneticFamilyName: "タナカ",
+      phones: jpSharedPhone
+    )
+    let bouvierJP = makePrevFamilyCard(
+      id: "zzzz-bouvier-jp",
+      previousFamilyName: "Bouvier",
+      phones: jpSharedPhone
+    )
+    for phoneticCard in [phoneticYamadaTaro, phoneticTanaka] {
+      let group = try #require(
+        DuplicateDetector.detectGroups(
+          from: [bouvierJP, phoneticCard],
+          defaultRegionCode: "JP"
+        ).first
+      )
+      #expect(group.confidence == .needsReview)
+      #expect(!group.isChecked)
+    }
+
+    // 3. Survivorship scoring, donor gating, Winning Name 1:1 parity, and phonetic reconciliation:
+    // - previousFamilyName-only card ("zzzz-bouvier") outscores an otherwise identical nameless
+    //   card ("0000-nameless").
+    let namelessEarly = makePrevFamilyCard(id: "0000-nameless", phones: sharedPhone)
+    let rankedWithNameless = ContactMerger.rankContactsForSurvivorship(
+      [namelessEarly, bouvierOnly]
+    )
+    #expect(rankedWithNameless.first?.identifier == bouvierOnly.identifier)
+
+    // - previousFamilyName-only survivor with photo ("Bouvier") + unrelated "Homer Simpson"
+    //   routes to .needsReview and does NOT graft "Homer Simpson" onto "Bouvier".
+    let bouvierWithPhoto = makePrevFamilyCard(
+      id: "bouvier-photo",
+      previousFamilyName: "Bouvier",
+      phones: sharedPhone,
+      hasPhoto: true
+    )
+    let homerSimpson = makePrevFamilyCard(
+      givenName: "Homer",
+      familyName: "Simpson",
+      phones: sharedPhone
+    )
+    let bouvierVsHomerGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [bouvierWithPhoto, homerSimpson],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(bouvierVsHomerGroup.confidence == .needsReview)
+    #expect(!bouvierVsHomerGroup.isChecked)
+    #expect(bouvierVsHomerGroup.mergeOperation.survivorIdentifier == bouvierWithPhoto.identifier)
+    #expect(bouvierVsHomerGroup.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(bouvierVsHomerGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+    #expect(
+      bouvierVsHomerGroup.mergeOperation.survivorMutableContact.previousFamilyName == "Bouvier"
+    )
+    #expect(bouvierVsHomerGroup.mergedPreview.displayName == "Bouvier")
+
+    // - selectableIdentityName supports previousFamilyName-only cards ("Bouvier") and Winning Name
+    //   selection maintains 1:1 parity with Contact.resolvedIdentityName even when paired with a
+    //   rich person+org+nickname card.
+    #expect(ContactMerger.selectableIdentityName(for: bouvierOnly) == "Bouvier")
+    #expect(
+      ContactMerger.selectableIdentityName(for: bouvierOnly)
+        == Contact.resolvedIdentityName(for: bouvierOnly)
+    )
+
+    let richPersonWithOrgAndNick = makePrevFamilyCard(
+      id: "0000-rich-homer",
+      givenName: "Homer",
+      familyName: "Simpson",
+      nickname: "Homie",
+      organizationName: "Springfield Nuclear",
+      phones: sharedPhone,
+      hasPhoto: true
+    )
+    let homerVsBouvierGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [richPersonWithOrgAndNick, bouvierOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let distinctSelectableCards = DuplicateGroupDetailSheet.makeDistinctNamedSourceCards(
+      from: homerVsBouvierGroup.sourceSummaries
+    )
+    #expect(distinctSelectableCards.count == 2)
+    #expect(
+      Set(distinctSelectableCards.compactMap(\.selectableName))
+        == Set(["Homer Simpson", "Bouvier"])
+    )
+
+    var pickBouvierName = DuplicateMergeCustomization()
+    pickBouvierName.preferredNameSourceID = bouvierOnly.identifier
+    let bouvierWonGroup = ContactMerger.rebuildDuplicateGroup(
+      homerVsBouvierGroup,
+      with: pickBouvierName,
+      defaultRegionCode: "US"
+    )
+    #expect(bouvierWonGroup.mergedPreview.displayName == "Bouvier")
+    let bouvierWonContact = bouvierWonGroup.mergeOperation.survivorMutableContact
+    #expect(bouvierWonContact.contactType == .person)
+    #expect(bouvierWonContact.previousFamilyName == "Bouvier")
+    #expect(bouvierWonContact.givenName.isEmpty)
+    #expect(bouvierWonContact.familyName.isEmpty)
+    #expect(bouvierWonContact.nickname.isEmpty)
+    #expect(bouvierWonContact.organizationName.isEmpty)
+    #expect(
+      Contact.resolvedIdentityName(for: bouvierWonContact.copy() as! CNContact) == "Bouvier"
+    )
+
+    // - Merging "Smith" (previousFamilyName-only) with "タナカ" (phonetic-only) in EITHER
+    //   survivorship order never produces a hybrid card displaying "Smith" with unrelated
+    //   phoneticFamilyName = "タナカ".
+    let smithPrevOnly = makePrevFamilyCard(
+      id: "zzzz-smith-prev",
+      previousFamilyName: "Smith",
+      phones: jpSharedPhone
+    )
+    let smithBeatsTanakaGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [smithPrevOnly, phoneticTanaka],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(smithBeatsTanakaGroup.confidence == .needsReview)
+    #expect(
+      smithBeatsTanakaGroup.mergeOperation.survivorMutableContact.previousFamilyName == "Smith"
+    )
+    #expect(
+      smithBeatsTanakaGroup.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty
+    )
+    #expect(smithBeatsTanakaGroup.mergedPreview.displayName == "Smith")
+
+    let tanakaWithPhoto = makePrevFamilyCard(
+      id: "0000-tanaka-photo",
+      phoneticFamilyName: "タナカ",
+      phones: jpSharedPhone,
+      hasPhoto: true
+    )
+    let tanakaPhotoVsSmithGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [tanakaWithPhoto, smithPrevOnly],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(tanakaPhotoVsSmithGroup.confidence == .needsReview)
+    #expect(
+      tanakaPhotoVsSmithGroup.mergeOperation.survivorIdentifier == tanakaWithPhoto.identifier
+    )
+    #expect(
+      tanakaPhotoVsSmithGroup.mergeOperation.survivorMutableContact.previousFamilyName == "Smith"
+    )
+    #expect(
+      tanakaPhotoVsSmithGroup.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty
+    )
+    #expect(tanakaPhotoVsSmithGroup.mergedPreview.displayName == "Smith")
+    #expect(recorder.violations.isEmpty)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

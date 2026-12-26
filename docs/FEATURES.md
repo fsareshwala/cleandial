@@ -250,20 +250,26 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   including matching phonetic-only names, ambiguous
   bare digits, main vs. extension, org+person across primary or phonetic-only cards [including
   `.organization` cards with contact-person fields paired with `.person` cards, as well as
-  `nickname`-, `middleName`-, `namePrefix`-, or `nameSuffix`-only person cards paired with
+  `nickname`-, `middleName`-, `previousFamilyName`-, `namePrefix`-, or `nameSuffix`-only person
+  cards paired with
   organization cards], given-only vs.
   surname-only role mismatches, unverified primary-named vs. phonetic-only pairs lacking matching
-  phonetic readings on the primary card, or
-  name/phonetic-reading/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday
-  conflicts—including standalone or partial `middleName`, `namePrefix`, `nameSuffix`, and
+  phonetic readings on the primary card [including `previousFamilyName`-only cards paired with
+  phonetic-only cards], or
+  name/phonetic-reading/prefix/nickname/middle/`previousFamilyName`/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday
+  conflicts—including standalone or partial `middleName`, `previousFamilyName`, `namePrefix`,
+  `nameSuffix`, and
   `nickname` conflicts—across calendar, `isLeapMonth`, era, year, month, and day).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
-  **Make Primary**, **Winning Name** (1:1 `CNContactFormatter` parity across distinct person,
+  **Make Primary**, **Winning Name** (1:1 `CNContactFormatter` / `Contact.resolvedIdentityName`
+  parity across distinct person,
+  `previousFamilyName`-only,
   nickname-only, person-typed nickname+org, `.organization`, or phonetic/Furigana-only person and
   organization names—preserving person fields when
   an `.organization` or nickname-less org-only title wins, clearing structured/phonetic person
   fields and keeping `contactType = .person` plus company metadata when a nickname-led `.person`
-  card wins, clearing conflicting primary structured person/nickname/organization fields when a
+  card wins, clearing conflicting primary structured person/nickname/organization and phonetic
+  fields when a `previousFamilyName`-only or
   phonetic-only person or organization card wins, resetting `nickname`/`previousFamilyName` to the
   winning person card before
   compatible-donor backfill, capturing `automaticDisplayName` after default phonetic
@@ -300,8 +306,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `ContactMerger`, `CardPolishEngine`, `InvalidNumberAnalyzer`, and `ContactStoreService` so
   mixed-key or partial-key records never throw `CNPropertyNotFetchedException` while still
   recording `photoDonorIdentifier` for save-time full-resolution re-fetch; scores
-  survivorship—including populated phonetic/Furigana person and organization name components so
-  phonetic-named cards outscore otherwise equivalent nameless cards—and builds titles, source
+  survivorship—including `previousFamilyName` and populated phonetic/Furigana person and
+  organization name components so
+  `previousFamilyName`-only and phonetic-named cards outscore otherwise equivalent nameless
+  cards—and builds titles, source
   summaries/URL
   badges, and merged social/IM/relation/URL/postal/date unions from non-blank, non-invisible-only,
   non-slash-only entries only, treats

@@ -661,6 +661,12 @@ enum DuplicateDetector {
         fullNameBuckets[nameBucketKey, default: []].append(index)
       } else if !hasPrimaryPersonIdentity(fp) && fp.foldedOrgName.count >= 2 {
         orgOnlyBuckets[fp.foldedOrgName, default: []].append(index)
+      } else if fp.foldedPersonFullName.isEmpty
+        && fp.nicknameFolded.isEmpty
+        && fp.middleFolded.isEmpty
+        && fp.previousFamilyFolded.count >= 2
+      {
+        fullNameBuckets["prevfamily:\(fp.previousFamilyFolded)", default: []].append(index)
       } else if !hasPrimaryIdentity(fp) {
         if isPhoneticOrgOnlyCard(fp) {
           if fp.foldedPhoneticOrgName.count >= 2 {
@@ -862,6 +868,7 @@ enum DuplicateDetector {
     let givenFolded: String
     let middleFolded: String
     let familyFolded: String
+    let previousFamilyFolded: String
     let suffixFolded: String
     let nicknameFolded: String
     let foldedPersonFullName: String
@@ -931,6 +938,9 @@ enum DuplicateDetector {
     let given = foldToken(safeString(contact, key: CNContactGivenNameKey) { $0.givenName })
     let middle = foldToken(safeString(contact, key: CNContactMiddleNameKey) { $0.middleName })
     let family = foldToken(safeString(contact, key: CNContactFamilyNameKey) { $0.familyName })
+    let previousFamily = foldToken(
+      safeString(contact, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
+    )
     let suffix = foldToken(safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix })
     let nickname = foldToken(safeString(contact, key: CNContactNicknameKey) { $0.nickname })
     let org = foldToken(
@@ -1035,6 +1045,7 @@ enum DuplicateDetector {
       givenFolded: given,
       middleFolded: middle,
       familyFolded: family,
+      previousFamilyFolded: previousFamily,
       suffixFolded: suffix,
       nicknameFolded: nickname,
       foldedPersonFullName: foldedPersonFullName,
@@ -1591,6 +1602,7 @@ enum DuplicateDetector {
   private static func hasPrimaryPersonIdentity(_ fp: ContactFingerprint) -> Bool {
     if !fp.foldedPersonFullName.isEmpty
       || !fp.middleFolded.isEmpty
+      || !fp.previousFamilyFolded.isEmpty
       || !fp.prefixFolded.isEmpty
       || !fp.suffixFolded.isEmpty
       || !fp.nicknameFolded.isEmpty
@@ -1653,6 +1665,7 @@ enum DuplicateDetector {
       givenFolded: fp.givenFolded,
       middleFolded: fp.middleFolded,
       familyFolded: fp.familyFolded,
+      previousFamilyFolded: fp.previousFamilyFolded,
       suffixFolded: fp.suffixFolded,
       nicknameFolded: fp.nicknameFolded,
       foldedPersonFullName: fp.foldedPersonFullName,
@@ -1896,11 +1909,7 @@ enum DuplicateDetector {
   ) -> NameCompatibility {
     let primaryIsOrg =
       (primary.isOrganizationCard && !primary.foldedOrgName.isEmpty)
-      || (primary.foldedPersonFullName.isEmpty
-        && primary.nicknameFolded.isEmpty
-        && primary.middleFolded.isEmpty
-        && primary.prefixFolded.isEmpty
-        && primary.suffixFolded.isEmpty
+      || (!hasPrimaryPersonIdentity(primary)
         && (!primary.foldedOrgName.isEmpty || primary.isOrganizationCard))
     let phoneticIsOrg = isPhoneticOrgOnlyCard(phoneticOnly)
     if primaryIsOrg != phoneticIsOrg {
@@ -2075,6 +2084,13 @@ enum DuplicateDetector {
       return .distinctNames
     }
 
+    if !a.previousFamilyFolded.isEmpty
+      && !b.previousFamilyFolded.isEmpty
+      && a.previousFamilyFolded != b.previousFamilyFolded
+    {
+      return .distinctNames
+    }
+
     if middleNamesConflict(a.middleFolded, b.middleFolded) {
       return .distinctNames
     }
@@ -2099,7 +2115,10 @@ enum DuplicateDetector {
 
     if !aHasGivenOrFamily && !bHasGivenOrFamily {
       if !a.nicknameFolded.isEmpty && a.nicknameFolded == b.nicknameFolded {
-        if a.middleFolded == b.middleFolded && a.prefixFolded == b.prefixFolded {
+        if a.middleFolded == b.middleFolded
+          && a.prefixFolded == b.prefixFolded
+          && a.previousFamilyFolded == b.previousFamilyFolded
+        {
           return .exact
         }
 
@@ -2114,11 +2133,32 @@ enum DuplicateDetector {
 
       if !a.middleFolded.isEmpty && !b.middleFolded.isEmpty {
         if a.nicknameFolded.isEmpty && b.nicknameFolded.isEmpty {
-          if a.middleFolded == b.middleFolded && a.prefixFolded == b.prefixFolded {
+          if a.middleFolded == b.middleFolded
+            && a.prefixFolded == b.prefixFolded
+            && a.previousFamilyFolded == b.previousFamilyFolded
+          {
             return .exact
           }
 
           if a.prefixFolded.isEmpty || b.prefixFolded.isEmpty || a.prefixFolded == b.prefixFolded {
+            return .compatibleSubsetOrInitial
+          }
+        }
+
+        return .distinctNames
+      }
+
+      if !a.previousFamilyFolded.isEmpty && a.previousFamilyFolded == b.previousFamilyFolded {
+        if a.nicknameFolded.isEmpty
+          && b.nicknameFolded.isEmpty
+          && a.middleFolded.isEmpty
+          && b.middleFolded.isEmpty
+        {
+          if a.prefixFolded == b.prefixFolded {
+            return .exact
+          }
+
+          if a.prefixFolded.isEmpty || b.prefixFolded.isEmpty {
             return .compatibleSubsetOrInitial
           }
         }
@@ -2132,6 +2172,8 @@ enum DuplicateDetector {
         && b.middleFolded.isEmpty
         && a.nicknameFolded.isEmpty
         && b.nicknameFolded.isEmpty
+        && a.previousFamilyFolded.isEmpty
+        && b.previousFamilyFolded.isEmpty
       {
         return .exact
       }
@@ -2144,6 +2186,8 @@ enum DuplicateDetector {
         && b.middleFolded.isEmpty
         && a.nicknameFolded.isEmpty
         && b.nicknameFolded.isEmpty
+        && a.previousFamilyFolded.isEmpty
+        && b.previousFamilyFolded.isEmpty
       {
         return .exact
       }
@@ -2176,6 +2220,15 @@ enum DuplicateDetector {
       }
 
       if !partial.prefixFolded.isEmpty && full.prefixFolded != partial.prefixFolded {
+        return .distinctNames
+      }
+
+      if !partial.previousFamilyFolded.isEmpty
+        && partial.nicknameFolded.isEmpty
+        && partial.middleFolded.isEmpty
+        && full.previousFamilyFolded != partial.previousFamilyFolded
+        && full.familyFolded != partial.previousFamilyFolded
+      {
         return .distinctNames
       }
 
@@ -2494,6 +2547,14 @@ enum ContactMerger {
       .isEmpty
     {
       score += 4
+    }
+
+    if !safeString(
+      contact,
+      key: CNContactPreviousFamilyNameKey,
+      extractor: { $0.previousFamilyName }
+    ).isEmpty {
+      score += 2
     }
 
     if !safeString(
@@ -3000,6 +3061,14 @@ enum ContactMerger {
 
         if !tSuffix.isEmpty && tNickname.isEmpty && tPrefix.isEmpty && tPrevFamily.isEmpty
           && dSuffix != tSuffix
+        {
+          return false
+        }
+
+        if !tPrevFamily.isEmpty
+          && tNickname.isEmpty
+          && dPrevFamily != tPrevFamily
+          && dFamily != tPrevFamily
         {
           return false
         }
@@ -3723,7 +3792,12 @@ enum ContactMerger {
 
       var resolvedPhonetic = ""
       if trimmedMergedName.isEmpty {
-        if primarySourceName.isEmpty {
+        let mergedPrevFamily = mergedPersonString(key: CNContactPreviousFamilyNameKey) {
+          $0.previousFamilyName
+        }
+        let hasPrevFamilyWithoutPrimarySourceIdentity =
+          !mergedPrevFamily.isEmpty && !cardHasPrimaryPersonOrOrgIdentity(primarySource)
+        if primarySourceName.isEmpty && !hasPrevFamilyWithoutPrimarySourceIdentity {
           resolvedPhonetic = primarySourcePhonetic
         }
       } else if nameComponentsMatch(trimmedMergedName, primarySourceName)
@@ -4054,6 +4128,9 @@ enum ContactMerger {
       let sourceGiven = safeString(nameSource, key: CNContactGivenNameKey) { $0.givenName }
       let sourceMiddle = safeString(nameSource, key: CNContactMiddleNameKey) { $0.middleName }
       let sourceFamily = safeString(nameSource, key: CNContactFamilyNameKey) { $0.familyName }
+      let sourcePrevFamily = safeString(nameSource, key: CNContactPreviousFamilyNameKey) {
+        $0.previousFamilyName
+      }
       let sourceSuffix = safeString(nameSource, key: CNContactNameSuffixKey) { $0.nameSuffix }
       let sourceNickname = safeString(nameSource, key: CNContactNicknameKey) { $0.nickname }
       let sourceOrg = safeString(nameSource, key: CNContactOrganizationNameKey) {
@@ -4269,6 +4346,41 @@ enum ContactMerger {
           personSource: winningPersonNameCard,
           orgSource: winningOrgNameCard
         )
+      } else if !sourcePrevFamily.isEmpty {
+        clearPrimaryStructuredAndOrgIdentityOnMerged()
+        if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey)
+          && merged.isKeyAvailable(CNContactPreviousFamilyNameKey)
+        {
+          merged.previousFamilyName = sourcePrevFamily
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticGivenNameKey)
+        {
+          merged.phoneticGivenName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+        {
+          merged.phoneticMiddleName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+        {
+          merged.phoneticFamilyName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+        {
+          merged.phoneticOrganizationName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
+          merged.contactType = .person
+        }
       } else if (sourceIsOrgCard && !sourcePhoneticOrg.isEmpty)
         || (!sourceHasPhoneticPersonName && !sourcePhoneticOrg.isEmpty)
       {
@@ -5565,15 +5677,17 @@ enum ContactMerger {
       $0.previousFamilyName
     }
     let suffix = safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
-    let hasStructuredFallback =
-      !prefix.isEmpty
-      || !given.isEmpty
-      || !middle.isEmpty
-      || !family.isEmpty
-      || !previousFamily.isEmpty
-      || !suffix.isEmpty
-    if hasStructuredFallback {
-      return nil
+    let structuredFallback = [prefix, given, middle, family, previousFamily, suffix]
+      .filter { part in
+        if part.isEmpty {
+          return false
+        } else {
+          return true
+        }
+      }
+      .joined(separator: " ")
+    if !structuredFallback.isEmpty {
+      return structuredFallback
     }
 
     return Contact.phoneticFormattedIdentityName(for: contact)
