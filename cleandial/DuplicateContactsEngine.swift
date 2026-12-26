@@ -659,11 +659,9 @@ enum DuplicateDetector {
         }
 
         fullNameBuckets[nameBucketKey, default: []].append(index)
-      } else if !hasPrimaryPersonIdentity(fp) && fp.foldedOrgName.count >= 2 {
-        orgOnlyBuckets[fp.foldedOrgName, default: []].append(index)
-      } else if fp.foldedPersonFullName.isEmpty
-        && fp.nicknameFolded.isEmpty
-        && fp.middleFolded.isEmpty
+      } else if !hasPrimaryStructuredPersonOrNickname(fp)
+        && fp.foldedOrgName.isEmpty
+        && fp.foldedPhoneticOrgName.isEmpty
         && fp.previousFamilyFolded.count >= 2
       {
         fullNameBuckets["prevfamily:\(fp.previousFamilyFolded)", default: []].append(index)
@@ -1627,14 +1625,21 @@ enum DuplicateDetector {
     return true
   }
 
-  private static func hasPrimaryPersonIdentity(_ fp: ContactFingerprint) -> Bool {
+  private static func hasPrimaryStructuredPersonOrNickname(_ fp: ContactFingerprint) -> Bool {
     if !fp.foldedPersonFullName.isEmpty
       || !fp.middleFolded.isEmpty
-      || !fp.previousFamilyFolded.isEmpty
       || !fp.prefixFolded.isEmpty
       || !fp.suffixFolded.isEmpty
       || !fp.nicknameFolded.isEmpty
     {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func hasPrimaryPersonIdentity(_ fp: ContactFingerprint) -> Bool {
+    if hasPrimaryStructuredPersonOrNickname(fp) || !fp.previousFamilyFolded.isEmpty {
       return true
     } else {
       return false
@@ -1682,9 +1687,17 @@ enum DuplicateDetector {
       && (!fp.foldedOrgName.isEmpty || !fp.foldedPhoneticOrgName.isEmpty)
     {
       return true
-    } else {
-      return false
     }
+
+    if !hasPrimaryStructuredPersonOrNickname(fp) && !fp.foldedOrgName.isEmpty {
+      return true
+    }
+
+    if isPhoneticOrgOnlyCard(fp) {
+      return true
+    }
+
+    return false
   }
 
   private static func withoutOrganizationIdentity(_ fp: ContactFingerprint) -> ContactFingerprint {
@@ -1938,9 +1951,8 @@ enum DuplicateDetector {
     phoneticOnly: ContactFingerprint
   ) -> NameCompatibility {
     let primaryIsOrg =
-      (primary.isOrganizationCard && !primary.foldedOrgName.isEmpty)
-      || (!hasPrimaryPersonIdentity(primary)
-        && (!primary.foldedOrgName.isEmpty || primary.isOrganizationCard))
+      isOrganizationPrimaryCard(primary)
+      || (!hasPrimaryPersonIdentity(primary) && primary.isOrganizationCard)
     let phoneticIsOrg = isPhoneticOrgOnlyCard(phoneticOnly)
     if primaryIsOrg != phoneticIsOrg {
       return .organizationAndPerson
@@ -2158,6 +2170,18 @@ enum DuplicateDetector {
 
     if hasUnverifiedOrphanPhoneticPersonComponent(a, b) {
       return .distinctNames
+    }
+
+    if !hasPrimaryStructuredPersonOrNickname(a) && !hasPrimaryStructuredPersonOrNickname(b) {
+      if !a.foldedPhoneticOrgName.isEmpty || !b.foldedPhoneticOrgName.isEmpty {
+        if (a.foldedPhoneticOrgName.isEmpty && !hasPhoneticPersonIdentity(b))
+          || (b.foldedPhoneticOrgName.isEmpty && !hasPhoneticPersonIdentity(a))
+        {
+          return .organizationAndPerson
+        }
+
+        return .distinctNames
+      }
     }
 
     let aHasGivenOrFamily = !a.foldedPersonFullName.isEmpty
@@ -3147,24 +3171,31 @@ enum ContactMerger {
       )
     }
 
-    func cardHasPrimaryPersonIdentity(_ card: CNContact) -> Bool {
+    func cardHasPrimaryStructuredPersonOrNickname(_ card: CNContact) -> Bool {
       let prefix = safeString(card, key: CNContactNamePrefixKey) { $0.namePrefix }
       let given = safeString(card, key: CNContactGivenNameKey) { $0.givenName }
       let middle = safeString(card, key: CNContactMiddleNameKey) { $0.middleName }
       let family = safeString(card, key: CNContactFamilyNameKey) { $0.familyName }
       let suffix = safeString(card, key: CNContactNameSuffixKey) { $0.nameSuffix }
-      let prevFamily = safeString(card, key: CNContactPreviousFamilyNameKey) {
-        $0.previousFamilyName
-      }
       let nickname = safeString(card, key: CNContactNicknameKey) { $0.nickname }
       if !prefix.isEmpty
         || !given.isEmpty
         || !middle.isEmpty
         || !family.isEmpty
         || !suffix.isEmpty
-        || !prevFamily.isEmpty
         || !nickname.isEmpty
       {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    func cardHasPrimaryPersonIdentity(_ card: CNContact) -> Bool {
+      let prevFamily = safeString(card, key: CNContactPreviousFamilyNameKey) {
+        $0.previousFamilyName
+      }
+      if cardHasPrimaryStructuredPersonOrNickname(card) || !prevFamily.isEmpty {
         return true
       } else {
         return false
@@ -3218,7 +3249,7 @@ enum ContactMerger {
         return true
       }
 
-      if cardHasPrimaryPersonIdentity(card) {
+      if cardHasPrimaryStructuredPersonOrNickname(card) {
         return false
       } else {
         return true
@@ -5248,7 +5279,7 @@ enum ContactMerger {
           return true
         }
 
-        if hasMergedPrimaryPersonIdentity() {
+        if hasMergedPrimaryStructuredPersonOrNickname() {
           return false
         } else {
           return true

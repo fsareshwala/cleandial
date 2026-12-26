@@ -241,8 +241,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   phonetic/Furigana person and organization fingerprints across Hiragana, fullwidth/halfwidth
   Katakana, and non-Kana diacritics on mixed Latin+Kana strings while preserving voiced Kana
   dakuten/handakuten distinctions, buckets and compares
-  organization-primary `.organization` cards by their organization/phonetic-organization identity
-  even when contact-person `givenName`/`familyName` fields are populated, and blocks
+  organization-primary `.organization` cards and `organizationName`-formatted `.person` cards
+  lacking structured person or `nickname` fields (including those carrying `previousFamilyName` or
+  pure phonetic-only organization names) by their organization/phonetic-organization identity
+  even when contact-person `givenName`/`familyName`/`previousFamilyName` fields are populated, and
+  blocks
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email,
   compatible primary or phonetic-only names—including phonetic-only or `.organization`-with-rep
@@ -378,7 +381,8 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `contactType` normalization [normalizing nameless survivors to match absorbed
   person or organization identities in 1:1 parity with **Winning Name** while keeping
   phonetic-only `.person` survivors and `AbsorbedRank1` phonetic-only `.person` anchors as
-  `.person`, normalizing org-only and phonetic-only-organization
+  `.person`, normalizing org-only (including `previousFamilyName`+`organizationName` `.person`
+  cards lacking structured person/`nickname` fields) and phonetic-only-organization
   `.person`-typed survivors (and `AbsorbedRank1` anchors behind nameless survivors) to
   `.organization` while anchoring `organizationIdentityAnchorCard` so incompatible `.person` or
   `.organization` donors never erase `phoneticOrganizationName` and backfilled contact-person
