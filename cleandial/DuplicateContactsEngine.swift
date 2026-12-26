@@ -1,4 +1,5 @@
 import Contacts
+import CryptoKit
 import Foundation
 import PhoneNumberKit
 
@@ -156,44 +157,351 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     }.joined(separator: ",")
 
     let survivor = mergeOperation.survivorMutableContact
-    let survivorPhones: String
-    if survivor.isKeyAvailable(CNContactPhoneNumbersKey) {
-      survivorPhones = survivor.phoneNumbers.map { entry in
-        "\(entry.label ?? "")=\(entry.value.stringValue)"
-      }.joined(separator: ",")
-    } else {
-      survivorPhones = ""
-    }
-
-    let survivorEmails: String
-    if survivor.isKeyAvailable(CNContactEmailAddressesKey) {
-      survivorEmails = survivor.emailAddresses.map { entry in
-        "\(entry.label ?? "")=\(entry.value)"
-      }.joined(separator: ",")
-    } else {
-      survivorEmails = ""
-    }
+    let survivorFingerprint = Self.completeContactFieldFingerprint(
+      for: survivor,
+      includeIdentifier: false
+    )
+    let sourceFingerprints = sourceContacts.map { card in
+      Self.completeContactFieldFingerprint(for: card, includeIdentifier: true)
+    }.sorted().joined(separator: "|")
 
     let absorbedIDs = mergeOperation.absorbedIdentifiers.sorted().joined(separator: ",")
 
     return [
+      ignoreSignature,
       confidenceToken,
       reason,
       mergeOperation.survivorIdentifier,
       absorbedIDs,
       mergeOperation.photoDonorIdentifier ?? "",
       mergedPreview.displayName,
+      mergedPreview.automaticDisplayName,
       mergedPreview.organizationSummary ?? "",
       mergedPreview.birthdaySummary ?? "",
       "\(mergedPreview.hasPhoto)",
       "\(mergedPreview.extraFieldsCount)",
+      mergedPreview.conciseSummary,
       previewPhones,
       previewEmails,
       previewAddresses,
-      survivorPhones,
-      survivorEmails,
+      survivorFingerprint,
+      sourceFingerprints,
       sourcePart,
     ].joined(separator: "||")
+  }
+
+  private static func encodeConfirmationAtom(_ value: String) -> String {
+    return "\(value.utf8.count):\(value)"
+  }
+
+  private static func confirmationSHA256Hex(for data: Data) -> String {
+    let digest = SHA256.hash(data: data)
+    var hex = ""
+    hex.reserveCapacity(64)
+    for byte in digest {
+      hex += String(format: "%02x", byte)
+    }
+
+    return hex
+  }
+
+  private static func serializeBirthdayForConfirmation(_ components: DateComponents) -> String {
+    let calendarID: String
+    if let calendar = components.calendar {
+      calendarID = String(describing: calendar.identifier)
+    } else {
+      calendarID = "nil"
+    }
+
+    let leap: String
+    if components.isLeapMonth == true {
+      leap = "leap"
+    } else {
+      leap = "std"
+    }
+
+    let era: String
+    if IncompleteCardsEngine.hasDefinedDateComponent(components.era), let eraVal = components.era {
+      era = "\(eraVal)"
+    } else {
+      era = ""
+    }
+
+    let year: String
+    if IncompleteCardsEngine.hasDefinedDateComponent(components.year), let yearVal = components.year
+    {
+      year = "\(yearVal)"
+    } else {
+      year = ""
+    }
+
+    let month: String
+    if IncompleteCardsEngine.hasDefinedDateComponent(components.month),
+      let monthVal = components.month
+    {
+      month = "\(monthVal)"
+    } else {
+      month = ""
+    }
+
+    let day: String
+    if IncompleteCardsEngine.hasDefinedDateComponent(components.day), let dayVal = components.day {
+      day = "\(dayVal)"
+    } else {
+      day = ""
+    }
+
+    return "\(encodeConfirmationAtom(calendarID)),\(leap),\(era),\(year),\(month),\(day)"
+  }
+
+  private static func completeContactFieldFingerprint(
+    for contact: CNContact,
+    includeIdentifier: Bool
+  ) -> String {
+    var tokens: [String] = []
+    if includeIdentifier {
+      tokens.append("id=\(encodeConfirmationAtom(contact.identifier))")
+    }
+
+    if contact.isKeyAvailable(CNContactTypeKey) {
+      switch contact.contactType {
+      case .person:
+        tokens.append("type=person")
+      case .organization:
+        tokens.append("type=org")
+      @unknown default:
+        tokens.append("type=\(contact.contactType.rawValue)")
+      }
+    }
+
+    let scalarFields: [(label: String, key: String, extractor: (CNContact) -> String)] = [
+      ("prefix", CNContactNamePrefixKey, { $0.namePrefix }),
+      ("given", CNContactGivenNameKey, { $0.givenName }),
+      ("middle", CNContactMiddleNameKey, { $0.middleName }),
+      ("family", CNContactFamilyNameKey, { $0.familyName }),
+      ("prevFamily", CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
+      ("suffix", CNContactNameSuffixKey, { $0.nameSuffix }),
+      ("nickname", CNContactNicknameKey, { $0.nickname }),
+      ("phoneticGiven", CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
+      ("phoneticMiddle", CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
+      ("phoneticFamily", CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
+      ("org", CNContactOrganizationNameKey, { $0.organizationName }),
+      ("phoneticOrg", CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
+      ("dept", CNContactDepartmentNameKey, { $0.departmentName }),
+      ("job", CNContactJobTitleKey, { $0.jobTitle }),
+    ]
+
+    for field in scalarFields where contact.isKeyAvailable(field.key) {
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(field.extractor(contact))
+      if !trimmed.isEmpty {
+        tokens.append("\(field.label)=\(encodeConfirmationAtom(trimmed))")
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactBirthdayKey),
+      let birthday = contact.birthday,
+      IncompleteCardsEngine.isNonEmptyBirthdayComponents(birthday)
+    {
+      tokens.append("bday=\(serializeBirthdayForConfirmation(birthday))")
+    }
+
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey),
+      let altBirthday = contact.nonGregorianBirthday,
+      IncompleteCardsEngine.isNonEmptyBirthdayComponents(altBirthday)
+    {
+      tokens.append("altBday=\(serializeBirthdayForConfirmation(altBirthday))")
+    }
+
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
+      for entry in contact.phoneNumbers {
+        let trimmedPhone = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.stringValue)
+        if !trimmedPhone.isEmpty {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          tokens.append(
+            "phone=\(encodeConfirmationAtom(label)),\(encodeConfirmationAtom(trimmedPhone))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactEmailAddressesKey) {
+      for entry in contact.emailAddresses {
+        let cleanedEmail = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
+        if !cleanedEmail.isEmpty {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          tokens.append(
+            "email=\(encodeConfirmationAtom(label)),\(encodeConfirmationAtom(cleanedEmail))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactPostalAddressesKey) {
+      for entry in contact.postalAddresses {
+        let addr = entry.value
+        let subfields = [
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.street),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.subLocality),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.city),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.subAdministrativeArea),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.state),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.postalCode),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.country),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.isoCountryCode),
+        ]
+        let hasNonEmptySubfield = subfields.contains { field in
+          if field.isEmpty {
+            return false
+          } else {
+            return true
+          }
+        }
+
+        if hasNonEmptySubfield {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let encodedSubfields = subfields
+            .map { encodeConfirmationAtom($0) }
+            .joined(separator: ",")
+          tokens.append("postal=\(encodeConfirmationAtom(label)),\(encodedSubfields)")
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactUrlAddressesKey) {
+      for entry in contact.urlAddresses {
+        let rawURL = String(entry.value)
+        if CountryCodeResolver.canonicalNonEmptyURLKey(rawURL) != nil {
+          let cleanedURL = CountryCodeResolver.cleanEmailOrURLString(rawURL)
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          tokens.append(
+            "url=\(encodeConfirmationAtom(label)),\(encodeConfirmationAtom(cleanedURL))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactSocialProfilesKey) {
+      for entry in contact.socialProfiles {
+        let profile = entry.value
+        if IncompleteCardsEngine.isNonEmptySocialProfile(profile) {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let service = CountryCodeResolver.trimInvisibleAndWhitespace(profile.service)
+          let username = CountryCodeResolver.trimInvisibleAndWhitespace(profile.username)
+          let urlString = CountryCodeResolver.cleanEmailOrURLString(profile.urlString)
+          let userIdentifier = CountryCodeResolver.trimInvisibleAndWhitespace(
+            profile.userIdentifier
+          )
+          let encodedParts = [label, service, username, urlString, userIdentifier]
+            .map { encodeConfirmationAtom($0) }
+            .joined(separator: ",")
+          tokens.append("social=\(encodedParts)")
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactInstantMessageAddressesKey) {
+      for entry in contact.instantMessageAddresses {
+        let im = entry.value
+        if IncompleteCardsEngine.isNonEmptyInstantMessage(im) {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let service = CountryCodeResolver.trimInvisibleAndWhitespace(im.service)
+          let username = CountryCodeResolver.trimInvisibleAndWhitespace(im.username)
+          let encodedParts = [label, service, username]
+            .map { encodeConfirmationAtom($0) }
+            .joined(separator: ",")
+          tokens.append("im=\(encodedParts)")
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactRelationsKey) {
+      for entry in contact.contactRelations {
+        if IncompleteCardsEngine.isNonEmptyContactRelation(entry.value) {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let name = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.name)
+          tokens.append(
+            "rel=\(encodeConfirmationAtom(label)),\(encodeConfirmationAtom(name))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactDatesKey) {
+      for entry in contact.dates {
+        let dateValue = entry.value
+        if dateValue.year != NSDateComponentUndefined
+          || dateValue.month != NSDateComponentUndefined
+          || dateValue.day != NSDateComponentUndefined
+        {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let calendarID: String
+          if let calendar = dateValue.calendar {
+            calendarID = String(describing: calendar.identifier)
+          } else {
+            calendarID = "nil"
+          }
+
+          let leap: String
+          if dateValue.isLeapMonth {
+            leap = "leap"
+          } else {
+            leap = "std"
+          }
+
+          let era: String
+          if dateValue.era != NSDateComponentUndefined {
+            era = "\(dateValue.era)"
+          } else {
+            era = ""
+          }
+
+          let year: String
+          if dateValue.year != NSDateComponentUndefined {
+            year = "\(dateValue.year)"
+          } else {
+            year = ""
+          }
+
+          let month: String
+          if dateValue.month != NSDateComponentUndefined {
+            month = "\(dateValue.month)"
+          } else {
+            month = ""
+          }
+
+          let day: String
+          if dateValue.day != NSDateComponentUndefined {
+            day = "\(dateValue.day)"
+          } else {
+            day = ""
+          }
+
+          tokens.append(
+            "date=\(encodeConfirmationAtom(label)),\(encodeConfirmationAtom(calendarID)),\(leap),\(era),\(year),\(month),\(day)"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactImageDataAvailableKey) && contact.imageDataAvailable {
+      tokens.append("imgAvail=1")
+    }
+
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
+      let thumbnailData = contact.thumbnailImageData,
+      !thumbnailData.isEmpty
+    {
+      tokens.append("thumb=\(thumbnailData.count):\(confirmationSHA256Hex(for: thumbnailData))")
+    }
+
+    if contact.isKeyAvailable(CNContactImageDataKey),
+      let imageData = contact.imageData,
+      !imageData.isEmpty
+    {
+      tokens.append("img=\(imageData.count):\(confirmationSHA256Hex(for: imageData))")
+    }
+
+    return tokens.joined(separator: ";")
   }
 
   /// Returns a copy of `customization` whose winner overrides and exclusion sets match the live

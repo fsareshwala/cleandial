@@ -252,8 +252,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   refreshes),
   and **Reset**. Both `"Merge N Duplicate Groups"` and single-group
   `"Merge These N Cards"` CTAs (disabled during active scans and country re-evaluations) snapshot
-  confirmed target IDs and `confirmationSignature`s (capturing confidence, reason, survivor/absorbed
-  IDs, and country-dependent merged preview/survivor output without altering country-independent
+  confirmed target IDs and `confirmationSignature`s (deterministically serializing
+  `ignoreSignature`, confidence, reason, survivor/absorbed/photo-donor IDs, country-dependent
+  `mergedPreview`, and complete field fingerprints across all scalar/phonetic/work attributes,
+  Gregorian/non-Gregorian birthdays, dates, phones, emails, 8-subfield postal addresses, URLs,
+  social/IM profiles, contact relations, `contactType`, and photo SHA-256 digests on both
+  `survivorMutableContact` and every source card without altering country-independent
   `ignoreSignature` digests in `IgnoredSuggestionsStore`) at confirmation-dialog presentation time
   (reconciling or auto-dismissing across background refreshes and country changes if
   `confirmationSignature` changes or groups disappear, without merging mutated or newly arrived

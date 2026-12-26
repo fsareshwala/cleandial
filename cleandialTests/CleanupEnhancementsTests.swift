@@ -13854,4 +13854,432 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.incompleteCardItems.count == 1)
     #expect(viewModel.incompleteCardItems.first?.id == namelessCardA.identifier)
   }
+
+  @MainActor
+  @Test
+  func duplicateConfirmationSignatureDetectsSecondaryScalarNonGregorianAndRichMetadataEditsAcrossPrimaryAndAbsorbedCards()
+    async throws
+  {
+    // Seed a primary survivor card and an absorbed duplicate card where both already carry rich
+    // fields (URL, social, IM, relation, date, non-Gregorian birthday, photo, org/job) so in-place
+    // value edits do not alter coarse badge counts ("Photo", "Birthday", "1 URL") or
+    // extraFieldsCount, and verify confirmationSignature changes while ignoreSignature stays stable!
+    let primaryMutable = CNMutableContact()
+    primaryMutable.givenName = "Elena"
+    primaryMutable.familyName = "Gilbert"
+    primaryMutable.organizationName = "Mystic Hospital"
+    primaryMutable.departmentName = "Emergency"
+    primaryMutable.jobTitle = "Resident"
+    primaryMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0190")
+      )
+    ]
+    primaryMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "elena@mystic.org" as NSString)
+    ]
+    let primaryAddr = CNMutablePostalAddress()
+    primaryAddr.street = "10 Maple Ave"
+    primaryAddr.city = "San Francisco"
+    primaryAddr.state = "CA"
+    primaryAddr.postalCode = "94107"
+    primaryAddr.country = "United States"
+    primaryAddr.isoCountryCode = "US"
+    primaryMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: primaryAddr.copy() as! CNPostalAddress)
+    ]
+    primaryMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "https://mystic.org/elena" as NSString)
+    ]
+    primaryMutable.socialProfiles = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNSocialProfile(
+          urlString: "https://twitter.com/elena_v1",
+          username: "elena_v1",
+          userIdentifier: "u-1",
+          service: CNSocialProfileServiceTwitter
+        )
+      )
+    ]
+    primaryMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNInstantMessageAddress(
+          username: "elena_im_1",
+          service: CNInstantMessageServiceJabber
+        )
+      )
+    ]
+    primaryMutable.contactRelations = [
+      CNLabeledValue(
+        label: CNLabelContactRelationBrother,
+        value: CNContactRelation(name: "Jeremy")
+      )
+    ]
+    let primaryDate = NSDateComponents()
+    primaryDate.year = 2021
+    primaryDate.month = 6
+    primaryDate.day = 15
+    primaryMutable.dates = [CNLabeledValue(label: CNLabelDateAnniversary, value: primaryDate)]
+    primaryMutable.imageData = Data([0x89, 0x50, 0x4E, 0x47, 0x10])
+    let primaryCard = primaryMutable.copy() as! CNContact
+
+    let absorbedMutable = CNMutableContact()
+    absorbedMutable.givenName = "Elena"
+    absorbedMutable.familyName = "Gilbert"
+    absorbedMutable.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0190")
+      )
+    ]
+    absorbedMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "https://blog.example.com/v1" as NSString)
+    ]
+    absorbedMutable.socialProfiles = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNSocialProfile(
+          urlString: "https://flickr.com/elena_a1",
+          username: "elena_a1",
+          userIdentifier: "f-1",
+          service: CNSocialProfileServiceFlickr
+        )
+      )
+    ]
+    absorbedMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNInstantMessageAddress(
+          username: "elena_skype_1",
+          service: CNInstantMessageServiceSkype
+        )
+      )
+    ]
+    absorbedMutable.contactRelations = [
+      CNLabeledValue(
+        label: CNLabelContactRelationAssistant,
+        value: CNContactRelation(name: "Bonnie")
+      )
+    ]
+    let absorbedDate = NSDateComponents()
+    absorbedDate.month = 9
+    absorbedDate.day = 3
+    absorbedMutable.dates = [CNLabeledValue(label: CNLabelOther, value: absorbedDate)]
+    absorbedMutable.imageData = Data([0x89, 0x50, 0x4E, 0x47, 0x20])
+    let absorbedCard = absorbedMutable.copy() as! CNContact
+
+    let baseGroup = try #require(
+      DuplicateDetector.detectGroups(from: [primaryCard, absorbedCard], defaultRegionCode: "US")
+        .first
+    )
+    #expect(baseGroup.confidence == .high)
+    #expect(baseGroup.mergeOperation.survivorIdentifier == primaryCard.identifier)
+    let baselineIgnoreSig = baseGroup.ignoreSignature
+    let baselineConfirmSig = baseGroup.confirmationSignature
+
+    // 1. Primary-card edits across secondary scalars, phonetics, nonGregorianBirthday, postal
+    // subfields, URLs, social profiles, IMs, relations, dates, and same-size photo bytes must all
+    // change confirmationSignature while keeping ignoreSignature identical.
+    let primaryMutations: [(CNMutableContact) -> Void] = [
+      { $0.departmentName = "Cardiology" },
+      { $0.previousFamilyName = " Petrova " },
+      { $0.nickname = "Lena" },
+      { $0.phoneticGivenName = "エレナ" },
+      { $0.phoneticMiddleName = "マリー" },
+      { $0.phoneticFamilyName = "ギルバート" },
+      { $0.phoneticOrganizationName = "ミスティック" },
+      {
+        var lunar = DateComponents()
+        lunar.calendar = Calendar(identifier: .chinese)
+        lunar.month = 4
+        lunar.day = 8
+        $0.nonGregorianBirthday = lunar
+      },
+      {
+        let addr = primaryAddr.mutableCopy() as! CNMutablePostalAddress
+        addr.subAdministrativeArea = "San Francisco County"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        $0.urlAddresses = [
+          CNLabeledValue(label: CNLabelWork, value: "https://mystic.org/elena-md" as NSString)
+        ]
+      },
+      {
+        $0.socialProfiles = [
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: CNSocialProfile(
+              urlString: "https://twitter.com/elena_v2",
+              username: "elena_v2",
+              userIdentifier: "u-1",
+              service: CNSocialProfileServiceTwitter
+            )
+          )
+        ]
+      },
+      {
+        $0.instantMessageAddresses = [
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: CNInstantMessageAddress(
+              username: "elena_im_2",
+              service: CNInstantMessageServiceJabber
+            )
+          )
+        ]
+      },
+      {
+        $0.contactRelations = [
+          CNLabeledValue(
+            label: CNLabelContactRelationBrother,
+            value: CNContactRelation(name: "Jeremy Gilbert")
+          )
+        ]
+      },
+      {
+        let updatedDate = NSDateComponents()
+        updatedDate.year = 2022
+        updatedDate.month = 6
+        updatedDate.day = 15
+        $0.dates = [CNLabeledValue(label: CNLabelDateAnniversary, value: updatedDate)]
+      },
+      {
+        $0.imageData = Data([0x89, 0x50, 0x4E, 0x47, 0x11])
+      },
+    ]
+
+    for mutatePrimary in primaryMutations {
+      let editedMutable = primaryCard.mutableCopy() as! CNMutableContact
+      mutatePrimary(editedMutable)
+      let editedPrimary = editedMutable.copy() as! CNContact
+      let updatedGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: [editedPrimary, absorbedCard],
+          defaultRegionCode: "US"
+        ).first
+      )
+      #expect(updatedGroup.confidence == .high)
+      #expect(updatedGroup.ignoreSignature == baselineIgnoreSig)
+      #expect(updatedGroup.confirmationSignature != baselineConfirmSig)
+    }
+
+    // 2. Absorbed-card edits across secondary scalars (even when overshadowed by primary's
+    // departmentName), backfilled scalars (previousFamilyName, nickname, phonetics),
+    // nonGregorianBirthday, URLs, social profiles, IMs, relations, dates, and photo bytes must
+    // also change confirmationSignature while keeping ignoreSignature identical!
+    let absorbedMutations: [(CNMutableContact) -> Void] = [
+      { $0.departmentName = "Pediatrics" },
+      { $0.previousFamilyName = "Petrova" },
+      { $0.nickname = "Lena" },
+      { $0.phoneticFamilyName = "ギルバート" },
+      {
+        var hebrew = DateComponents()
+        hebrew.calendar = Calendar(identifier: .hebrew)
+        hebrew.month = 7
+        hebrew.day = 1
+        $0.nonGregorianBirthday = hebrew
+      },
+      {
+        $0.urlAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: "https://blog.example.com/v2" as NSString)
+        ]
+      },
+      {
+        $0.socialProfiles = [
+          CNLabeledValue(
+            label: CNLabelHome,
+            value: CNSocialProfile(
+              urlString: "https://flickr.com/elena_a2",
+              username: "elena_a2",
+              userIdentifier: "f-1",
+              service: CNSocialProfileServiceFlickr
+            )
+          )
+        ]
+      },
+      {
+        $0.instantMessageAddresses = [
+          CNLabeledValue(
+            label: CNLabelHome,
+            value: CNInstantMessageAddress(
+              username: "elena_skype_2",
+              service: CNInstantMessageServiceSkype
+            )
+          )
+        ]
+      },
+      {
+        $0.contactRelations = [
+          CNLabeledValue(
+            label: CNLabelContactRelationAssistant,
+            value: CNContactRelation(name: "Caroline")
+          )
+        ]
+      },
+      {
+        let updatedDate = NSDateComponents()
+        updatedDate.month = 9
+        updatedDate.day = 19
+        $0.dates = [CNLabeledValue(label: CNLabelOther, value: updatedDate)]
+      },
+      {
+        $0.imageData = Data([0x89, 0x50, 0x4E, 0x47, 0x21])
+      },
+    ]
+
+    for mutateAbsorbed in absorbedMutations {
+      let editedMutable = absorbedCard.mutableCopy() as! CNMutableContact
+      mutateAbsorbed(editedMutable)
+      let editedAbsorbed = editedMutable.copy() as! CNContact
+      let updatedGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: [primaryCard, editedAbsorbed],
+          defaultRegionCode: "US"
+        ).first
+      )
+      #expect(updatedGroup.confidence == .high)
+      #expect(updatedGroup.ignoreSignature == baselineIgnoreSig)
+      #expect(updatedGroup.confirmationSignature != baselineConfirmSig)
+    }
+
+    // 3. End-to-end ViewModel integration: external secondary-scalar / rich-metadata edits on
+    // either the primary or absorbed card invalidate pending single-group and batch merge
+    // confirmations, while normal unmutated merges succeed cleanly!
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let siblingDup1 = makeTestCNContact(
+      givenName: "Damon",
+      familyName: "Salvatore",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0195")],
+      emails: [(label: CNLabelHome, value: "damon@mystic.org")]
+    )
+    let siblingDup2 = makeTestCNContact(
+      givenName: "Damon",
+      familyName: "Salvatore",
+      phones: [(label: CNLabelWork, value: "+1 415-555-0195")],
+      emails: [(label: CNLabelHome, value: "damon@mystic.org")]
+    )
+
+    func setStoreContacts(_ cards: [CNContact]) {
+      store.allRecords =
+        cards
+        .flatMap(makePhoneContacts)
+        .map(StreamedContactRecord.phoneEntry)
+    }
+
+    setStoreContacts([primaryCard, absorbedCard, siblingDup1, siblingDup2])
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(viewModel.duplicateGroups.count == 2)
+
+    let elenaGroup = try #require(
+      viewModel.duplicateGroups.first { group in
+        return group.mergedPreview.displayName == "Elena Gilbert"
+      }
+    )
+
+    // 3a. Single-group confirmation invalidated by primary-card departmentName edit.
+    let singleSnap1 = try #require(
+      viewModel.prepareSingleDuplicateMergeConfirmation(for: elenaGroup.id)
+    )
+    #expect(singleSnap1.id == elenaGroup.id)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+
+    let primaryEditedDeptMutable = primaryCard.mutableCopy() as! CNMutableContact
+    primaryEditedDeptMutable.departmentName = "Neurology"
+    let primaryEditedDept = primaryEditedDeptMutable.copy() as! CNContact
+    setStoreContacts([primaryEditedDept, absorbedCard, siblingDup1, siblingDup2])
+    await viewModel.getContacts()
+
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // 3b. Single-group confirmation invalidated by absorbed-card URL + nonGregorianBirthday edit.
+    let elenaAfterDept = try #require(
+      viewModel.duplicateGroups.first { group in
+        return group.id == elenaGroup.id
+      }
+    )
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: elenaAfterDept.id) != nil)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+
+    let absorbedEditedMetaMutable = absorbedCard.mutableCopy() as! CNMutableContact
+    var lunarBday = DateComponents()
+    lunarBday.calendar = Calendar(identifier: .chinese)
+    lunarBday.month = 5
+    lunarBday.day = 5
+    absorbedEditedMetaMutable.nonGregorianBirthday = lunarBday
+    absorbedEditedMetaMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "https://blog.example.com/updated" as NSString)
+    ]
+    let absorbedEditedMeta = absorbedEditedMetaMutable.copy() as! CNContact
+    setStoreContacts([primaryEditedDept, absorbedEditedMeta, siblingDup1, siblingDup2])
+    await viewModel.getContacts()
+
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    // 3c. Batch confirmation across both groups: editing absorbed card's IM handle on Elena's
+    // group prunes Elena's mutated group while merging Damon's unmutated group cleanly!
+    let batchSnap = viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(batchSnap.count == 2)
+
+    let absorbedEditedIMMutable = absorbedEditedMeta.mutableCopy() as! CNMutableContact
+    absorbedEditedIMMutable.instantMessageAddresses = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNInstantMessageAddress(
+          username: "elena_new_handle",
+          service: CNInstantMessageServiceSkype
+        )
+      )
+    ]
+    let absorbedEditedIM = absorbedEditedIMMutable.copy() as! CNContact
+    setStoreContacts([primaryEditedDept, absorbedEditedIM, siblingDup1, siblingDup2])
+    await viewModel.getContacts()
+
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(store.mergedBatches.count == 1)
+    #expect(store.mergedBatches[0].count == 1)
+    #expect(
+      [siblingDup1.identifier, siblingDup2.identifier].contains(
+        store.mergedBatches[0][0].survivorIdentifier
+      )
+    )
+
+    // 3d. Normal unmutated single-group confirmation on Elena's latest state succeeds cleanly and
+    // carries the updated absorbed IM handle into survivorMutableContact!
+    setStoreContacts([primaryEditedDept, absorbedEditedIM])
+    await viewModel.getContacts()
+    let latestElenaGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: latestElenaGroup.id) != nil)
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(store.mergedBatches.count == 2)
+    let mergedElenaSurvivor = store.mergedBatches[1][0].survivorMutableContact
+    #expect(mergedElenaSurvivor.departmentName == "Neurology")
+    #expect(
+      mergedElenaSurvivor.instantMessageAddresses.map(\.value.username).contains("elena_new_handle")
+    )
+  }
 }
