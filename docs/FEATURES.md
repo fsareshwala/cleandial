@@ -272,7 +272,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   fields when a `previousFamilyName`-only or
   phonetic-only person or organization card wins, resetting `nickname`/`previousFamilyName` to the
   winning person card before
-  compatible-donor backfill, capturing `automaticDisplayName` after default phonetic
+  compatible-donor backfill, clearing orphan phonetic-only survivor fields when an absorbed donor
+  supplies a primary identity on Automatic merges, capturing `automaticDisplayName` after default
+  phonetic and `contactType`
   reconciliation, and reconciling phonetic/Furigana fields per matching name component—or
   backfilling compatible phonetic-only person/organization donors when the merged card has no
   primary identity, including **Make Primary** on a nameless card—so
@@ -328,10 +330,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   while rejecting `subAdministrativeArea` conflicts so preview rows keep unique `selectionKey`s, and
   treating whitespace- or invisible-format-only
   postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],
-  `.organization` → `.person`
-  normalization only when a `.person` card actually carries a person identity [preserving
-  `contactType == .organization` when an `.organization` card with contact-person fields absorbs a
-  nameless card], distinct field unions, and `AGENTS.md §3` lazy full-res photos), atomically
+  symmetric `.organization` ↔ `.person`
+  `contactType` normalization [normalizing nameless or phonetic-only survivors to match absorbed
+  person or organization identities in 1:1 parity with **Winning Name**, and switching primary
+  `.organization` survivors to `.person` only when a `.person` card actually carries a person
+  identity so `.organization` cards with contact-person fields preserve `contactType ==
+  .organization` when absorbing nameless cards], distinct field unions, and `AGENTS.md §3` lazy
+  full-res photos), atomically
   deletes absorbed cards in one `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while
   giving field-level merge control without restricted notes entitlements.
