@@ -264,7 +264,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   groups) and run
   `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
-  (`settingLabel`/`settingValue`; scores survivorship and builds titles, source summaries/URL
+  (`settingLabel`/`settingValue`; guards every `CNContact` and `CNMutableContact` property read and
+  write—including deferred `CNContactImageDataKey` writes, partial structured/phonetic name-key
+  backfills/upgrades, and `.organization` → `.person` checks—with `isKeyAvailable(_:)` across
+  `ContactMerger`, `CardPolishEngine`, `InvalidNumberAnalyzer`, and `ContactStoreService` so
+  mixed-key or partial-key records never throw `CNPropertyNotFetchedException` while still
+  recording `photoDonorIdentifier` for save-time full-resolution re-fetch; scores survivorship and
+  builds titles, source summaries/URL
   badges, and merged social/IM/relation/URL/postal/date unions from non-blank, non-invisible-only,
   non-slash-only entries only, treats
   component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,

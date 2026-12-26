@@ -14282,4 +14282,810 @@ struct CleanupEnhancementsTests {
       mergedElenaSurvivor.instantMessageAddresses.map(\.value.username).contains("elena_new_handle")
     )
   }
+
+  // MARK: - Partial-Key CNContact / CNMutableContact Safety Tests
+
+  @Test func mixedAndPartialKeyContactsNeverReadOrWriteUnfetchedMutableProperties() throws {
+    let recorder = PartialKeyViolationRecorder()
+
+    // 0. Sanity-check the spy itself: reading or writing an unfetched key on a mutableCopy()
+    // records an explicit CNPropertyNotFetchedException violation.
+    let probeRecorder = PartialKeyViolationRecorder()
+    let probe = PartialKeySpyMutableContact(
+      customIdentifier: "probe-partial",
+      availableKeys: [CNContactGivenNameKey],
+      backing: PartialKeyContactBacking(givenName: "Probe"),
+      recorder: probeRecorder
+    )
+    let probeCopy = try #require(probe.mutableCopy() as? CNMutableContact)
+    #expect(!probeCopy.isKeyAvailable(CNContactImageDataKey))
+    #expect(!probeCopy.isKeyAvailable(CNContactFamilyNameKey))
+    _ = probeCopy.familyName
+    probeCopy.imageData = Data([0x01])
+    #expect(
+      probeRecorder.violations == [
+        "read:\(CNContactFamilyNameKey)",
+        "write:\(CNContactImageDataKey)",
+      ]
+    )
+
+    // 1a. Mixed-key photo fallback: bulk-enumerated survivor (without CNContactImageDataKey) +
+    // full-key donor (with CNContactImageDataKey and non-nil imageData).
+    let bulkKeysWithoutFullImage: Set<String> = [
+      CNContactTypeKey,
+      CNContactNamePrefixKey,
+      CNContactGivenNameKey,
+      CNContactMiddleNameKey,
+      CNContactFamilyNameKey,
+      CNContactPreviousFamilyNameKey,
+      CNContactNameSuffixKey,
+      CNContactNicknameKey,
+      CNContactPhoneticGivenNameKey,
+      CNContactPhoneticMiddleNameKey,
+      CNContactPhoneticFamilyNameKey,
+      CNContactPhoneticOrganizationNameKey,
+      CNContactOrganizationNameKey,
+      CNContactDepartmentNameKey,
+      CNContactJobTitleKey,
+      CNContactBirthdayKey,
+      CNContactNonGregorianBirthdayKey,
+      CNContactPhoneNumbersKey,
+      CNContactEmailAddressesKey,
+      CNContactPostalAddressesKey,
+      CNContactUrlAddressesKey,
+      CNContactRelationsKey,
+      CNContactSocialProfilesKey,
+      CNContactInstantMessageAddressesKey,
+      CNContactDatesKey,
+      CNContactImageDataAvailableKey,
+      CNContactThumbnailImageDataKey,
+    ]
+
+    let sharedPhone = CNLabeledValue(
+      label: CNLabelPhoneNumberMobile,
+      value: CNPhoneNumber(stringValue: "+1 415-555-0140")
+    )
+    let extraPhone = CNLabeledValue(
+      label: CNLabelWork,
+      value: CNPhoneNumber(stringValue: "+1 415-555-0141")
+    )
+    let survivorEmail = CNLabeledValue(
+      label: CNLabelWork,
+      value: "nora@example.com" as NSString
+    )
+    let survivorAddr = CNMutablePostalAddress()
+    survivorAddr.street = "500 Howard St"
+    survivorAddr.city = "San Francisco"
+    survivorAddr.state = "CA"
+    survivorAddr.postalCode = "94105"
+    survivorAddr.isoCountryCode = "US"
+
+    let bulkSurvivorNoPhoto = PartialKeySpyMutableContact(
+      customIdentifier: "bulk-survivor-no-photo",
+      availableKeys: bulkKeysWithoutFullImage,
+      backing: PartialKeyContactBacking(
+        givenName: "Nora",
+        familyName: "Allen",
+        organizationName: "Central Labs",
+        jobTitle: "Scientist",
+        imageDataAvailable: false,
+        phoneNumbers: [sharedPhone, extraPhone],
+        emailAddresses: [survivorEmail],
+        postalAddresses: [
+          CNLabeledValue(label: CNLabelWork, value: survivorAddr.copy() as! CNPostalAddress)
+        ]
+      ),
+      recorder: recorder
+    )
+
+    let donorPhotoBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    let fullKeyDonorMutable = CNMutableContact()
+    fullKeyDonorMutable.givenName = "Nora"
+    fullKeyDonorMutable.familyName = "Allen"
+    fullKeyDonorMutable.phoneNumbers = [sharedPhone]
+    fullKeyDonorMutable.imageData = donorPhotoBytes
+    let fullKeyDonor = try #require(fullKeyDonorMutable.copy() as? CNContact)
+
+    let mixedPhotoGroups = DuplicateDetector.detectGroups(
+      from: [bulkSurvivorNoPhoto, fullKeyDonor],
+      defaultRegionCode: "US"
+    )
+    let mixedPhotoGroup = try #require(mixedPhotoGroups.first)
+    _ = mixedPhotoGroup.confirmationSignature
+    #expect(recorder.violations.isEmpty)
+    #expect(mixedPhotoGroup.mergeOperation.survivorIdentifier == bulkSurvivorNoPhoto.identifier)
+    #expect(mixedPhotoGroup.mergeOperation.photoDonorIdentifier == fullKeyDonor.identifier)
+    #expect(mixedPhotoGroup.mergedPreview.hasPhoto)
+    #expect(!mixedPhotoGroup.mergeOperation.survivorMutableContact.isKeyAvailable(CNContactImageDataKey))
+
+    // 1b. Explicit preferredPhotoSourceID customization when both bulk-enumerated survivor
+    // (photo via thumbnail/imageDataAvailable, no CNContactImageDataKey) and full-key donor have photos.
+    let bulkSurvivorWithThumb = PartialKeySpyMutableContact(
+      customIdentifier: "bulk-survivor-thumb",
+      availableKeys: bulkKeysWithoutFullImage,
+      backing: PartialKeyContactBacking(
+        givenName: "Nora",
+        familyName: "Allen",
+        organizationName: "Central Labs",
+        jobTitle: "Director",
+        thumbnailImageData: Data([0xFF, 0xD8, 0xFF]),
+        imageDataAvailable: true,
+        phoneNumbers: [sharedPhone, extraPhone],
+        emailAddresses: [survivorEmail]
+      ),
+      recorder: recorder
+    )
+
+    let baseThumbGroup = ContactMerger.makeDuplicateGroup(
+      from: [bulkSurvivorWithThumb, fullKeyDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "US"
+    )
+    var chooseDonorPhoto = DuplicateMergeCustomization()
+    chooseDonorPhoto.preferredPhotoSourceID = fullKeyDonor.identifier
+    let customizedThumbGroup = ContactMerger.rebuildDuplicateGroup(
+      baseThumbGroup,
+      with: chooseDonorPhoto,
+      defaultRegionCode: "US"
+    )
+    _ = customizedThumbGroup.confirmationSignature
+    #expect(recorder.violations.isEmpty)
+    #expect(customizedThumbGroup.mergeOperation.survivorIdentifier == bulkSurvivorWithThumb.identifier)
+    #expect(customizedThumbGroup.mergeOperation.photoDonorIdentifier == fullKeyDonor.identifier)
+    #expect(customizedThumbGroup.mergedPreview.hasPhoto)
+
+    // 1c. When survivor DOES have CNContactImageDataKey loaded, donor imageData is still copied in-memory.
+    let fullKeySurvivorMutable = CNMutableContact()
+    fullKeySurvivorMutable.givenName = "Nora"
+    fullKeySurvivorMutable.familyName = "Allen"
+    fullKeySurvivorMutable.organizationName = "Central Labs"
+    fullKeySurvivorMutable.jobTitle = "Scientist"
+    fullKeySurvivorMutable.phoneNumbers = [sharedPhone, extraPhone]
+    fullKeySurvivorMutable.emailAddresses = [survivorEmail]
+    fullKeySurvivorMutable.postalAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: survivorAddr.copy() as! CNPostalAddress)
+    ]
+    let fullKeySurvivor = try #require(fullKeySurvivorMutable.copy() as? CNContact)
+    let fullKeyGroup = ContactMerger.makeDuplicateGroup(
+      from: [fullKeySurvivor, fullKeyDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "US"
+    )
+    #expect(fullKeyGroup.mergeOperation.survivorIdentifier == fullKeySurvivor.identifier)
+    #expect(fullKeyGroup.mergeOperation.photoDonorIdentifier == fullKeyDonor.identifier)
+    #expect(fullKeyGroup.mergeOperation.survivorMutableContact.imageData == donorPhotoBytes)
+
+    // 2a. Partial name-key survivor: only CNContactGivenNameKey + CNContactPhoneNumbersKey
+    // (empty givenName backfill and 1-letter initial upgrade, with phonetic donor).
+    let richPersonDonorMutable = CNMutableContact()
+    richPersonDonorMutable.givenName = "Daniel"
+    richPersonDonorMutable.middleName = "Michael"
+    richPersonDonorMutable.familyName = "Craig"
+    richPersonDonorMutable.phoneticGivenName = "ダニエル"
+    richPersonDonorMutable.phoneticMiddleName = "マイケル"
+    richPersonDonorMutable.phoneticFamilyName = "クレイグ"
+    richPersonDonorMutable.organizationName = "MI6"
+    richPersonDonorMutable.phoneticOrganizationName = "エムアイシックス"
+    richPersonDonorMutable.phoneNumbers = [sharedPhone]
+    let richPersonDonor = try #require(richPersonDonorMutable.copy() as? CNContact)
+
+    let givenOnlyEmptySurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "given-only-empty",
+      availableKeys: [CNContactGivenNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        givenName: "",
+        phoneNumbers: [sharedPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    var forceGivenEmptyPrimary = DuplicateMergeCustomization()
+    forceGivenEmptyPrimary.preferredSurvivorID = givenOnlyEmptySurvivor.identifier
+    let givenBackfilledGroup = ContactMerger.makeDuplicateGroup(
+      from: [givenOnlyEmptySurvivor, richPersonDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      customization: forceGivenEmptyPrimary,
+      defaultRegionCode: "US"
+    )
+    _ = givenBackfilledGroup.confirmationSignature
+    #expect(recorder.violations.isEmpty)
+    #expect(givenBackfilledGroup.mergeOperation.survivorMutableContact.givenName == "Daniel")
+
+    let givenInitialOnlySurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "given-only-initial",
+      availableKeys: [CNContactGivenNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        givenName: "D.",
+        phoneNumbers: [sharedPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    var forceGivenInitialPrimary = DuplicateMergeCustomization()
+    forceGivenInitialPrimary.preferredSurvivorID = givenInitialOnlySurvivor.identifier
+    let givenUpgradedGroup = ContactMerger.makeDuplicateGroup(
+      from: [givenInitialOnlySurvivor, richPersonDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      customization: forceGivenInitialPrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(recorder.violations.isEmpty)
+    #expect(givenUpgradedGroup.mergeOperation.survivorMutableContact.givenName == "Daniel")
+
+    // 2b. Partial name-key survivor: only CNContactFamilyNameKey + CNContactPhoneNumbersKey.
+    let familyOnlyEmptySurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "family-only-empty",
+      availableKeys: [CNContactFamilyNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        familyName: "",
+        phoneNumbers: [sharedPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    var forceFamilyPrimary = DuplicateMergeCustomization()
+    forceFamilyPrimary.preferredSurvivorID = familyOnlyEmptySurvivor.identifier
+    let familyBackfilledGroup = ContactMerger.makeDuplicateGroup(
+      from: [familyOnlyEmptySurvivor, richPersonDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      customization: forceFamilyPrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(recorder.violations.isEmpty)
+    #expect(familyBackfilledGroup.mergeOperation.survivorMutableContact.familyName == "Craig")
+
+    // 2c. Partial name-key survivor: only CNContactMiddleNameKey + CNContactPhoneNumbersKey
+    // (both empty backfill and 1-letter initial upgrade).
+    let middleOnlyEmptySurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "middle-only-empty",
+      availableKeys: [CNContactMiddleNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        middleName: "",
+        phoneNumbers: [sharedPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    var forceMiddleEmptyPrimary = DuplicateMergeCustomization()
+    forceMiddleEmptyPrimary.preferredSurvivorID = middleOnlyEmptySurvivor.identifier
+    let middleBackfilledGroup = ContactMerger.makeDuplicateGroup(
+      from: [middleOnlyEmptySurvivor, richPersonDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      customization: forceMiddleEmptyPrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(recorder.violations.isEmpty)
+    #expect(middleBackfilledGroup.mergeOperation.survivorMutableContact.middleName == "Michael")
+
+    let middleInitialOnlySurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "middle-only-initial",
+      availableKeys: [CNContactMiddleNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        middleName: "M.",
+        phoneNumbers: [sharedPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    var forceMiddleInitialPrimary = DuplicateMergeCustomization()
+    forceMiddleInitialPrimary.preferredSurvivorID = middleInitialOnlySurvivor.identifier
+    let middleUpgradedGroup = ContactMerger.makeDuplicateGroup(
+      from: [middleInitialOnlySurvivor, richPersonDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      customization: forceMiddleInitialPrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(recorder.violations.isEmpty)
+    #expect(middleUpgradedGroup.mergeOperation.survivorMutableContact.middleName == "Michael")
+
+    // 2d. Organization-typed survivor without givenName/middleName/familyName keys fetched, plus
+    // phonetic-only survivor without givenName fetched (preserving existing phonetic value).
+    let orgPartialSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "org-partial-survivor",
+      availableKeys: [CNContactTypeKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        organizationName: "MI6",
+        phoneNumbers: [sharedPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    var forceOrgPrimary = DuplicateMergeCustomization()
+    forceOrgPrimary.preferredSurvivorID = orgPartialSurvivor.identifier
+    let orgPartialGroup = ContactMerger.makeDuplicateGroup(
+      from: [orgPartialSurvivor, richPersonDonor],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      customization: forceOrgPrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(recorder.violations.isEmpty)
+    #expect(orgPartialGroup.mergeOperation.survivorMutableContact.contactType == .organization)
+
+    let phoneticOnlySurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "phonetic-only-survivor",
+      availableKeys: [CNContactPhoneticGivenNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        phoneticGivenName: "ケンジ",
+        phoneNumbers: [sharedPhone, extraPhone]
+      ),
+      recorder: recorder
+    )
+    var forcePhoneticPrimary = DuplicateMergeCustomization()
+    forcePhoneticPrimary.preferredSurvivorID = phoneticOnlySurvivor.identifier
+    forcePhoneticPrimary.preferredNameSourceID = richPersonDonor.identifier
+    let phoneticPartialGroup = ContactMerger.makeDuplicateGroup(
+      from: [phoneticOnlySurvivor, richPersonDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      customization: forcePhoneticPrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(recorder.violations.isEmpty)
+    #expect(
+      phoneticPartialGroup.mergeOperation.survivorMutableContact.phoneticGivenName == "ケンジ"
+    )
+
+    // 3. Sibling partial-key guards across ContactStoreService, InvalidNumberAnalyzer, and CardPolishEngine.
+    let phonelessKeyContact = PartialKeySpyMutableContact(
+      customIdentifier: "no-phones-key",
+      availableKeys: [CNContactGivenNameKey],
+      backing: PartialKeyContactBacking(givenName: "john smith"),
+      recorder: recorder
+    )
+    let updatedNil = ContactStoreService.makeUpdatedContact(
+      from: phonelessKeyContact,
+      replacing: sharedPhone,
+      with: "+1 415 555 0140"
+    )
+    #expect(updatedNil == nil)
+
+    let vanityPhone = CNLabeledValue(
+      label: CNLabelWork,
+      value: CNPhoneNumber(stringValue: "1-800-FLOWERS")
+    )
+    let partialContactModel = Contact(
+      deviceContact: phonelessKeyContact,
+      devicePhoneNumber: vanityPhone,
+      defaultRegionCode: "US"
+    )
+    let invalidItem = InvalidNumberAnalyzer.analyzeSingle(
+      contact: partialContactModel,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let repairedNil = InvalidNumberAnalyzer.makeRepairedContact(for: invalidItem)
+    #expect(repairedNil == nil)
+
+    let polishItems = CardPolishEngine.detectItems(
+      from: [phonelessKeyContact],
+      defaultRegionCode: "US"
+    )
+    #expect(polishItems.isEmpty)
+    #expect(recorder.violations.isEmpty)
+  }
+}
+
+// MARK: - Partial-Key CNContact / CNMutableContact Test Spy
+
+private final class PartialKeyViolationRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var recordedViolations: [String] = []
+
+  var violations: [String] {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    return recordedViolations
+  }
+
+  func record(_ violation: String) {
+    lock.lock()
+    recordedViolations.append(violation)
+    lock.unlock()
+  }
+}
+
+private struct PartialKeyContactBacking {
+  var contactType: CNContactType = .person
+  var namePrefix: String = ""
+  var givenName: String = ""
+  var middleName: String = ""
+  var familyName: String = ""
+  var previousFamilyName: String = ""
+  var nameSuffix: String = ""
+  var nickname: String = ""
+  var organizationName: String = ""
+  var departmentName: String = ""
+  var jobTitle: String = ""
+  var phoneticGivenName: String = ""
+  var phoneticMiddleName: String = ""
+  var phoneticFamilyName: String = ""
+  var phoneticOrganizationName: String = ""
+  var birthday: DateComponents?
+  var nonGregorianBirthday: DateComponents?
+  var note: String = ""
+  var imageData: Data?
+  var thumbnailImageData: Data?
+  var imageDataAvailable: Bool = false
+  var phoneNumbers: [CNLabeledValue<CNPhoneNumber>] = []
+  var emailAddresses: [CNLabeledValue<NSString>] = []
+  var postalAddresses: [CNLabeledValue<CNPostalAddress>] = []
+  var urlAddresses: [CNLabeledValue<NSString>] = []
+  var contactRelations: [CNLabeledValue<CNContactRelation>] = []
+  var socialProfiles: [CNLabeledValue<CNSocialProfile>] = []
+  var instantMessageAddresses: [CNLabeledValue<CNInstantMessageAddress>] = []
+  var dates: [CNLabeledValue<NSDateComponents>] = []
+}
+
+private final class PartialKeySpyMutableContact: CNMutableContact {
+  private let customIdentifier: String
+  private let availableKeys: Set<String>
+  private var backing: PartialKeyContactBacking
+  private let recorder: PartialKeyViolationRecorder
+
+  init(
+    customIdentifier: String,
+    availableKeys: Set<String>,
+    backing: PartialKeyContactBacking,
+    recorder: PartialKeyViolationRecorder
+  ) {
+    self.customIdentifier = customIdentifier
+    self.availableKeys = availableKeys
+    self.backing = backing
+    self.recorder = recorder
+    super.init()
+  }
+
+  required init?(coder: NSCoder) {
+    return nil
+  }
+
+  private func verifyFetched(_ key: String, access: String) {
+    if key != CNContactIdentifierKey && !availableKeys.contains(key) {
+      recorder.record("\(access):\(key)")
+    }
+  }
+
+  override var identifier: String {
+    return customIdentifier
+  }
+
+  override func isKeyAvailable(_ key: String) -> Bool {
+    if key == CNContactIdentifierKey {
+      return true
+    } else {
+      return availableKeys.contains(key)
+    }
+  }
+
+  override func copy(with zone: NSZone? = nil) -> Any {
+    return PartialKeySpyMutableContact(
+      customIdentifier: customIdentifier,
+      availableKeys: availableKeys,
+      backing: backing,
+      recorder: recorder
+    )
+  }
+
+  override func mutableCopy(with zone: NSZone? = nil) -> Any {
+    return PartialKeySpyMutableContact(
+      customIdentifier: customIdentifier,
+      availableKeys: availableKeys,
+      backing: backing,
+      recorder: recorder
+    )
+  }
+
+  override var contactType: CNContactType {
+    get {
+      verifyFetched(CNContactTypeKey, access: "read")
+      return backing.contactType
+    }
+    set {
+      verifyFetched(CNContactTypeKey, access: "write")
+      backing.contactType = newValue
+    }
+  }
+
+  override var namePrefix: String {
+    get {
+      verifyFetched(CNContactNamePrefixKey, access: "read")
+      return backing.namePrefix
+    }
+    set {
+      verifyFetched(CNContactNamePrefixKey, access: "write")
+      backing.namePrefix = newValue
+    }
+  }
+
+  override var givenName: String {
+    get {
+      verifyFetched(CNContactGivenNameKey, access: "read")
+      return backing.givenName
+    }
+    set {
+      verifyFetched(CNContactGivenNameKey, access: "write")
+      backing.givenName = newValue
+    }
+  }
+
+  override var middleName: String {
+    get {
+      verifyFetched(CNContactMiddleNameKey, access: "read")
+      return backing.middleName
+    }
+    set {
+      verifyFetched(CNContactMiddleNameKey, access: "write")
+      backing.middleName = newValue
+    }
+  }
+
+  override var familyName: String {
+    get {
+      verifyFetched(CNContactFamilyNameKey, access: "read")
+      return backing.familyName
+    }
+    set {
+      verifyFetched(CNContactFamilyNameKey, access: "write")
+      backing.familyName = newValue
+    }
+  }
+
+  override var previousFamilyName: String {
+    get {
+      verifyFetched(CNContactPreviousFamilyNameKey, access: "read")
+      return backing.previousFamilyName
+    }
+    set {
+      verifyFetched(CNContactPreviousFamilyNameKey, access: "write")
+      backing.previousFamilyName = newValue
+    }
+  }
+
+  override var nameSuffix: String {
+    get {
+      verifyFetched(CNContactNameSuffixKey, access: "read")
+      return backing.nameSuffix
+    }
+    set {
+      verifyFetched(CNContactNameSuffixKey, access: "write")
+      backing.nameSuffix = newValue
+    }
+  }
+
+  override var nickname: String {
+    get {
+      verifyFetched(CNContactNicknameKey, access: "read")
+      return backing.nickname
+    }
+    set {
+      verifyFetched(CNContactNicknameKey, access: "write")
+      backing.nickname = newValue
+    }
+  }
+
+  override var organizationName: String {
+    get {
+      verifyFetched(CNContactOrganizationNameKey, access: "read")
+      return backing.organizationName
+    }
+    set {
+      verifyFetched(CNContactOrganizationNameKey, access: "write")
+      backing.organizationName = newValue
+    }
+  }
+
+  override var departmentName: String {
+    get {
+      verifyFetched(CNContactDepartmentNameKey, access: "read")
+      return backing.departmentName
+    }
+    set {
+      verifyFetched(CNContactDepartmentNameKey, access: "write")
+      backing.departmentName = newValue
+    }
+  }
+
+  override var jobTitle: String {
+    get {
+      verifyFetched(CNContactJobTitleKey, access: "read")
+      return backing.jobTitle
+    }
+    set {
+      verifyFetched(CNContactJobTitleKey, access: "write")
+      backing.jobTitle = newValue
+    }
+  }
+
+  override var phoneticGivenName: String {
+    get {
+      verifyFetched(CNContactPhoneticGivenNameKey, access: "read")
+      return backing.phoneticGivenName
+    }
+    set {
+      verifyFetched(CNContactPhoneticGivenNameKey, access: "write")
+      backing.phoneticGivenName = newValue
+    }
+  }
+
+  override var phoneticMiddleName: String {
+    get {
+      verifyFetched(CNContactPhoneticMiddleNameKey, access: "read")
+      return backing.phoneticMiddleName
+    }
+    set {
+      verifyFetched(CNContactPhoneticMiddleNameKey, access: "write")
+      backing.phoneticMiddleName = newValue
+    }
+  }
+
+  override var phoneticFamilyName: String {
+    get {
+      verifyFetched(CNContactPhoneticFamilyNameKey, access: "read")
+      return backing.phoneticFamilyName
+    }
+    set {
+      verifyFetched(CNContactPhoneticFamilyNameKey, access: "write")
+      backing.phoneticFamilyName = newValue
+    }
+  }
+
+  override var phoneticOrganizationName: String {
+    get {
+      verifyFetched(CNContactPhoneticOrganizationNameKey, access: "read")
+      return backing.phoneticOrganizationName
+    }
+    set {
+      verifyFetched(CNContactPhoneticOrganizationNameKey, access: "write")
+      backing.phoneticOrganizationName = newValue
+    }
+  }
+
+  override var birthday: DateComponents? {
+    get {
+      verifyFetched(CNContactBirthdayKey, access: "read")
+      return backing.birthday
+    }
+    set {
+      verifyFetched(CNContactBirthdayKey, access: "write")
+      backing.birthday = newValue
+    }
+  }
+
+  override var nonGregorianBirthday: DateComponents? {
+    get {
+      verifyFetched(CNContactNonGregorianBirthdayKey, access: "read")
+      return backing.nonGregorianBirthday
+    }
+    set {
+      verifyFetched(CNContactNonGregorianBirthdayKey, access: "write")
+      backing.nonGregorianBirthday = newValue
+    }
+  }
+
+  override var note: String {
+    get {
+      verifyFetched(CNContactNoteKey, access: "read")
+      return backing.note
+    }
+    set {
+      verifyFetched(CNContactNoteKey, access: "write")
+      backing.note = newValue
+    }
+  }
+
+  override var imageData: Data? {
+    get {
+      verifyFetched(CNContactImageDataKey, access: "read")
+      return backing.imageData
+    }
+    set {
+      verifyFetched(CNContactImageDataKey, access: "write")
+      backing.imageData = newValue
+    }
+  }
+
+  override var thumbnailImageData: Data? {
+    verifyFetched(CNContactThumbnailImageDataKey, access: "read")
+    return backing.thumbnailImageData
+  }
+
+  override var imageDataAvailable: Bool {
+    verifyFetched(CNContactImageDataAvailableKey, access: "read")
+    return backing.imageDataAvailable
+  }
+
+  override var phoneNumbers: [CNLabeledValue<CNPhoneNumber>] {
+    get {
+      verifyFetched(CNContactPhoneNumbersKey, access: "read")
+      return backing.phoneNumbers
+    }
+    set {
+      verifyFetched(CNContactPhoneNumbersKey, access: "write")
+      backing.phoneNumbers = newValue
+    }
+  }
+
+  override var emailAddresses: [CNLabeledValue<NSString>] {
+    get {
+      verifyFetched(CNContactEmailAddressesKey, access: "read")
+      return backing.emailAddresses
+    }
+    set {
+      verifyFetched(CNContactEmailAddressesKey, access: "write")
+      backing.emailAddresses = newValue
+    }
+  }
+
+  override var postalAddresses: [CNLabeledValue<CNPostalAddress>] {
+    get {
+      verifyFetched(CNContactPostalAddressesKey, access: "read")
+      return backing.postalAddresses
+    }
+    set {
+      verifyFetched(CNContactPostalAddressesKey, access: "write")
+      backing.postalAddresses = newValue
+    }
+  }
+
+  override var urlAddresses: [CNLabeledValue<NSString>] {
+    get {
+      verifyFetched(CNContactUrlAddressesKey, access: "read")
+      return backing.urlAddresses
+    }
+    set {
+      verifyFetched(CNContactUrlAddressesKey, access: "write")
+      backing.urlAddresses = newValue
+    }
+  }
+
+  override var contactRelations: [CNLabeledValue<CNContactRelation>] {
+    get {
+      verifyFetched(CNContactRelationsKey, access: "read")
+      return backing.contactRelations
+    }
+    set {
+      verifyFetched(CNContactRelationsKey, access: "write")
+      backing.contactRelations = newValue
+    }
+  }
+
+  override var socialProfiles: [CNLabeledValue<CNSocialProfile>] {
+    get {
+      verifyFetched(CNContactSocialProfilesKey, access: "read")
+      return backing.socialProfiles
+    }
+    set {
+      verifyFetched(CNContactSocialProfilesKey, access: "write")
+      backing.socialProfiles = newValue
+    }
+  }
+
+  override var instantMessageAddresses: [CNLabeledValue<CNInstantMessageAddress>] {
+    get {
+      verifyFetched(CNContactInstantMessageAddressesKey, access: "read")
+      return backing.instantMessageAddresses
+    }
+    set {
+      verifyFetched(CNContactInstantMessageAddressesKey, access: "write")
+      backing.instantMessageAddresses = newValue
+    }
+  }
+
+  override var dates: [CNLabeledValue<NSDateComponents>] {
+    get {
+      verifyFetched(CNContactDatesKey, access: "read")
+      return backing.dates
+    }
+    set {
+      verifyFetched(CNContactDatesKey, access: "write")
+      backing.dates = newValue
+    }
+  }
 }

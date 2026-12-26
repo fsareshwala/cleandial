@@ -197,6 +197,10 @@ enum InvalidNumberAnalyzer {
       return nil
     }
 
+    guard mutable.isKeyAvailable(CNContactPhoneNumbersKey) else {
+      return nil
+    }
+
     guard
       let targetIndex = findPhoneIndex(
         of: item.contact.devicePhoneNumber,

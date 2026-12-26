@@ -2141,7 +2141,7 @@ enum ContactMerger {
       mutableGetter: (CNMutableContact) -> String,
       setter: (CNMutableContact, String) -> Void
     ) {
-      guard survivor.isKeyAvailable(key) else {
+      guard survivor.isKeyAvailable(key) && merged.isKeyAvailable(key) else {
         return
       }
 
@@ -2260,6 +2260,17 @@ enum ContactMerger {
       return true
     }
 
+    func mergedRawString(
+      key: String,
+      extractor: (CNMutableContact) -> String
+    ) -> String {
+      guard merged.isKeyAvailable(key) else {
+        return ""
+      }
+
+      return extractor(merged)
+    }
+
     func mergedPersonString(
       key: String,
       extractor: (CNMutableContact) -> String
@@ -2268,7 +2279,9 @@ enum ContactMerger {
         return ""
       }
 
-      return CountryCodeResolver.trimInvisibleAndWhitespace(extractor(merged))
+      return CountryCodeResolver.trimInvisibleAndWhitespace(
+        mergedRawString(key: key, extractor: extractor)
+      )
     }
 
     func isDonorPersonNameCompatible(_ donor: CNContact) -> Bool {
@@ -2479,7 +2492,7 @@ enum ContactMerger {
       mutableGetter: (CNMutableContact) -> String,
       setter: (CNMutableContact, String) -> Void
     ) {
-      guard survivor.isKeyAvailable(key) else {
+      guard survivor.isKeyAvailable(key) && merged.isKeyAvailable(key) else {
         return
       }
 
@@ -2534,6 +2547,7 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactGivenNameKey)
+      && merged.isKeyAvailable(CNContactGivenNameKey)
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
       && !merged.givenName.isEmpty
     {
@@ -2541,6 +2555,7 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
+      && merged.isKeyAvailable(CNContactMiddleNameKey)
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.middleName).isEmpty
       && !merged.middleName.isEmpty
     {
@@ -2548,6 +2563,7 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactFamilyNameKey)
+      && merged.isKeyAvailable(CNContactFamilyNameKey)
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.familyName).isEmpty
       && !merged.familyName.isEmpty
     {
@@ -2558,6 +2574,9 @@ enum ContactMerger {
       survivor.isKeyAvailable(CNContactGivenNameKey)
       && survivor.isKeyAvailable(CNContactMiddleNameKey)
       && survivor.isKeyAvailable(CNContactFamilyNameKey)
+      && merged.isKeyAvailable(CNContactGivenNameKey)
+      && merged.isKeyAvailable(CNContactMiddleNameKey)
+      && merged.isKeyAvailable(CNContactFamilyNameKey)
     if canReadAllPersonNameKeys {
       let survivorTokens = personNameTokens(
         given: merged.givenName,
@@ -2628,13 +2647,16 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactGivenNameKey)
+      && merged.isKeyAvailable(CNContactGivenNameKey)
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
     {
-      let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
+      let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
+      let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
+      let existingFamilyTokens = foldToken(currentFamily).split(separator: " ").map(String.init)
       let existingTokens = personNameTokens(
         given: merged.givenName,
-        middle: merged.middleName,
-        family: merged.familyName
+        middle: currentMiddle,
+        family: currentFamily
       )
       for donor in absorbed
       where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
@@ -2652,11 +2674,14 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactFamilyNameKey)
+      && merged.isKeyAvailable(CNContactFamilyNameKey)
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.familyName).isEmpty
     {
+      let currentGiven = mergedRawString(key: CNContactGivenNameKey) { $0.givenName }
+      let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
       let existingTokens = personNameTokens(
-        given: merged.givenName,
-        middle: merged.middleName,
+        given: currentGiven,
+        middle: currentMiddle,
         family: merged.familyName
       )
       for donor in absorbed
@@ -2674,10 +2699,13 @@ enum ContactMerger {
     }
 
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
+      && merged.isKeyAvailable(CNContactMiddleNameKey)
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.middleName).isEmpty
     {
-      let givenTokens = foldToken(merged.givenName).split(separator: " ").map(String.init)
-      let familyTokens = foldToken(merged.familyName).split(separator: " ").map(String.init)
+      let currentGiven = mergedRawString(key: CNContactGivenNameKey) { $0.givenName }
+      let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
+      let givenTokens = foldToken(currentGiven).split(separator: " ").map(String.init)
+      let familyTokens = foldToken(currentFamily).split(separator: " ").map(String.init)
       let exactBoundaryTokens = Set(givenTokens).union(familyTokens)
       let interiorTokens = Set(givenTokens.dropFirst()).union(familyTokens.dropLast())
       for donor in absorbed
@@ -2700,10 +2728,13 @@ enum ContactMerger {
     // Upgrade 1-letter initial given/middle names (e.g. "D." -> "Daniel", "M." -> "Michelle")
     // when a compatible absorbed duplicate card carries the expanded name, stripping any trailing
     // tokens that already appear in middleName or familyName so names never duplicate.
-    if survivor.isKeyAvailable(CNContactGivenNameKey) {
+    if survivor.isKeyAvailable(CNContactGivenNameKey)
+      && merged.isKeyAvailable(CNContactGivenNameKey)
+    {
       let currentGivenFolded = foldToken(merged.givenName)
       if isSingleLetterInitial(currentGivenFolded) {
-        let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ")
+        let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
+        let existingFamilyTokens = foldToken(currentFamily).split(separator: " ")
           .map(String.init)
         for donor in absorbed
         where donor.isKeyAvailable(CNContactGivenNameKey) && isDonorPersonNameCompatible(donor) {
@@ -2711,7 +2742,8 @@ enum ContactMerger {
           var words = donorGiven.split(whereSeparator: { $0.isWhitespace }).map(String.init)
           words = trimTrailingMatchingWords(words, matchingSuffixTokens: existingFamilyTokens)
 
-          let existingMiddleFolded = foldToken(merged.middleName)
+          let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
+          let existingMiddleFolded = foldToken(currentMiddle)
           var upgradedMiddleFromGiven: String?
           if !existingMiddleFolded.isEmpty && words.count > 1 {
             let trailingWord = words[words.count - 1]
@@ -2720,6 +2752,7 @@ enum ContactMerger {
               if isSingleLetterInitial(existingMiddleFolded)
                 && trailingFolded.count > 1
                 && survivor.isKeyAvailable(CNContactMiddleNameKey)
+                && merged.isKeyAvailable(CNContactMiddleNameKey)
               {
                 upgradedMiddleFromGiven = trailingWord
               }
@@ -2733,7 +2766,9 @@ enum ContactMerger {
           if cleanedGivenFolded.count > 1 && cleanedGivenFolded.hasPrefix(currentGivenFolded) {
             merged.givenName = cleanedDonorGiven
             newlyAddedFieldCount += 1
-            if let upgradedMiddleFromGiven {
+            if let upgradedMiddleFromGiven,
+              merged.isKeyAvailable(CNContactMiddleNameKey)
+            {
               merged.middleName = upgradedMiddleFromGiven
               newlyAddedFieldCount += 1
             }
@@ -2744,10 +2779,13 @@ enum ContactMerger {
       }
     }
 
-    if survivor.isKeyAvailable(CNContactMiddleNameKey) {
+    if survivor.isKeyAvailable(CNContactMiddleNameKey)
+      && merged.isKeyAvailable(CNContactMiddleNameKey)
+    {
       let currentMiddleFolded = foldToken(merged.middleName)
       if isSingleLetterInitial(currentMiddleFolded) {
-        let existingFamilyTokens = foldToken(merged.familyName).split(separator: " ")
+        let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
+        let existingFamilyTokens = foldToken(currentFamily).split(separator: " ")
           .map(String.init)
         for donor in absorbed
         where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
@@ -2814,10 +2852,13 @@ enum ContactMerger {
 
     // If an organization card won survivorship over a person card, switch contactType to .person
     // once person name fields are populated so iOS Contacts renders the person's full name.
-    if survivor.isKeyAvailable(CNContactTypeKey) && merged.contactType == .organization {
-      let hasPersonName =
-        !CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
-        || !CountryCodeResolver.trimInvisibleAndWhitespace(merged.familyName).isEmpty
+    if survivor.isKeyAvailable(CNContactTypeKey)
+      && merged.isKeyAvailable(CNContactTypeKey)
+      && merged.contactType == .organization
+    {
+      let currentGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
+      let currentFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
+      let hasPersonName = !currentGiven.isEmpty || !currentFamily.isEmpty
       let anyPersonCard = ([survivor] + absorbed).contains { card in
         return card.isKeyAvailable(CNContactTypeKey) && card.contactType == .person
       }
@@ -2888,40 +2929,57 @@ enum ContactMerger {
         || (!sourceHasStructuredPersonName && sourceNickname.isEmpty && !sourceOrg.isEmpty)
       {
         winningOrgNameCard = nameSource
-        if survivor.isKeyAvailable(CNContactOrganizationNameKey) {
+        if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+          && merged.isKeyAvailable(CNContactOrganizationNameKey)
+        {
           merged.organizationName = sourceOrg
         }
 
-        if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
+        if !sourceNickname.isEmpty
+          && survivor.isKeyAvailable(CNContactNicknameKey)
+          && merged.isKeyAvailable(CNContactNicknameKey)
+        {
           merged.nickname = sourceNickname
         }
 
-        if survivor.isKeyAvailable(CNContactTypeKey) {
+        if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .organization
         }
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
-        if survivor.isKeyAvailable(CNContactNamePrefixKey) {
+        if survivor.isKeyAvailable(CNContactNamePrefixKey)
+          && merged.isKeyAvailable(CNContactNamePrefixKey)
+        {
           merged.namePrefix = sourcePrefix
         }
 
-        if survivor.isKeyAvailable(CNContactGivenNameKey) {
+        if survivor.isKeyAvailable(CNContactGivenNameKey)
+          && merged.isKeyAvailable(CNContactGivenNameKey)
+        {
           merged.givenName = sourceGiven
         }
 
-        if survivor.isKeyAvailable(CNContactMiddleNameKey) {
+        if survivor.isKeyAvailable(CNContactMiddleNameKey)
+          && merged.isKeyAvailable(CNContactMiddleNameKey)
+        {
           merged.middleName = sourceMiddle
         }
 
-        if survivor.isKeyAvailable(CNContactFamilyNameKey) {
+        if survivor.isKeyAvailable(CNContactFamilyNameKey)
+          && merged.isKeyAvailable(CNContactFamilyNameKey)
+        {
           merged.familyName = sourceFamily
         }
 
-        if survivor.isKeyAvailable(CNContactNameSuffixKey) {
+        if survivor.isKeyAvailable(CNContactNameSuffixKey)
+          && merged.isKeyAvailable(CNContactNameSuffixKey)
+        {
           merged.nameSuffix = sourceSuffix
         }
 
-        if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey) {
+        if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey)
+          && merged.isKeyAvailable(CNContactPreviousFamilyNameKey)
+        {
           merged.previousFamilyName = safeString(
             nameSource,
             key: CNContactPreviousFamilyNameKey
@@ -2930,7 +2988,9 @@ enum ContactMerger {
           }
         }
 
-        if survivor.isKeyAvailable(CNContactNicknameKey) {
+        if survivor.isKeyAvailable(CNContactNicknameKey)
+          && merged.isKeyAvailable(CNContactNicknameKey)
+        {
           merged.nickname = sourceNickname
         }
 
@@ -2952,32 +3012,47 @@ enum ContactMerger {
           setter: { $0.nickname = $1 }
         )
 
-        if survivor.isKeyAvailable(CNContactTypeKey) {
+        if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .person
         }
-      } else if !sourceNickname.isEmpty && survivor.isKeyAvailable(CNContactNicknameKey) {
+      } else if !sourceNickname.isEmpty
+        && survivor.isKeyAvailable(CNContactNicknameKey)
+        && merged.isKeyAvailable(CNContactNicknameKey)
+      {
         winningPersonNameCard = nameSource
-        if survivor.isKeyAvailable(CNContactNamePrefixKey) {
+        if survivor.isKeyAvailable(CNContactNamePrefixKey)
+          && merged.isKeyAvailable(CNContactNamePrefixKey)
+        {
           merged.namePrefix = ""
         }
 
-        if survivor.isKeyAvailable(CNContactGivenNameKey) {
+        if survivor.isKeyAvailable(CNContactGivenNameKey)
+          && merged.isKeyAvailable(CNContactGivenNameKey)
+        {
           merged.givenName = ""
         }
 
-        if survivor.isKeyAvailable(CNContactMiddleNameKey) {
+        if survivor.isKeyAvailable(CNContactMiddleNameKey)
+          && merged.isKeyAvailable(CNContactMiddleNameKey)
+        {
           merged.middleName = ""
         }
 
-        if survivor.isKeyAvailable(CNContactFamilyNameKey) {
+        if survivor.isKeyAvailable(CNContactFamilyNameKey)
+          && merged.isKeyAvailable(CNContactFamilyNameKey)
+        {
           merged.familyName = ""
         }
 
-        if survivor.isKeyAvailable(CNContactNameSuffixKey) {
+        if survivor.isKeyAvailable(CNContactNameSuffixKey)
+          && merged.isKeyAvailable(CNContactNameSuffixKey)
+        {
           merged.nameSuffix = ""
         }
 
-        if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey) {
+        if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey)
+          && merged.isKeyAvailable(CNContactPreviousFamilyNameKey)
+        {
           merged.previousFamilyName = safeString(
             nameSource,
             key: CNContactPreviousFamilyNameKey
@@ -2988,12 +3063,15 @@ enum ContactMerger {
 
         merged.nickname = sourceNickname
 
-        if !sourceOrg.isEmpty && survivor.isKeyAvailable(CNContactOrganizationNameKey) {
+        if !sourceOrg.isEmpty
+          && survivor.isKeyAvailable(CNContactOrganizationNameKey)
+          && merged.isKeyAvailable(CNContactOrganizationNameKey)
+        {
           winningOrgNameCard = nameSource
           merged.organizationName = sourceOrg
         }
 
-        if survivor.isKeyAvailable(CNContactTypeKey) {
+        if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .person
         }
       }
@@ -3002,13 +3080,17 @@ enum ContactMerger {
     func reconcilePhoneticComponent(
       nameKey: String,
       phoneticKey: String,
-      mergedComponentValue: String,
+      mergedNameGetter: (CNMutableContact) -> String,
       primarySource: CNContact,
       nameGetter: (CNContact) -> String,
       phoneticGetter: (CNContact) -> String,
       phoneticSetter: (CNMutableContact, String) -> Void
     ) {
-      guard survivor.isKeyAvailable(phoneticKey) else {
+      guard
+        survivor.isKeyAvailable(phoneticKey),
+        merged.isKeyAvailable(phoneticKey),
+        merged.isKeyAvailable(nameKey)
+      else {
         return
       }
 
@@ -3017,7 +3099,9 @@ enum ContactMerger {
         key: phoneticKey,
         extractor: phoneticGetter
       )
-      let trimmedMergedName = normalizeInvisiblePersonToken(mergedComponentValue)
+      let trimmedMergedName = normalizeInvisiblePersonToken(
+        mergedRawString(key: nameKey, extractor: mergedNameGetter)
+      )
       let primarySourceName = normalizeInvisiblePersonToken(
         safeString(primarySource, key: nameKey, extractor: nameGetter)
       )
@@ -3058,7 +3142,7 @@ enum ContactMerger {
     reconcilePhoneticComponent(
       nameKey: CNContactGivenNameKey,
       phoneticKey: CNContactPhoneticGivenNameKey,
-      mergedComponentValue: merged.givenName,
+      mergedNameGetter: { $0.givenName },
       primarySource: winningPersonNameCard,
       nameGetter: { $0.givenName },
       phoneticGetter: { $0.phoneticGivenName },
@@ -3067,7 +3151,7 @@ enum ContactMerger {
     reconcilePhoneticComponent(
       nameKey: CNContactMiddleNameKey,
       phoneticKey: CNContactPhoneticMiddleNameKey,
-      mergedComponentValue: merged.middleName,
+      mergedNameGetter: { $0.middleName },
       primarySource: winningPersonNameCard,
       nameGetter: { $0.middleName },
       phoneticGetter: { $0.phoneticMiddleName },
@@ -3076,7 +3160,7 @@ enum ContactMerger {
     reconcilePhoneticComponent(
       nameKey: CNContactFamilyNameKey,
       phoneticKey: CNContactPhoneticFamilyNameKey,
-      mergedComponentValue: merged.familyName,
+      mergedNameGetter: { $0.familyName },
       primarySource: winningPersonNameCard,
       nameGetter: { $0.familyName },
       phoneticGetter: { $0.phoneticFamilyName },
@@ -3085,7 +3169,7 @@ enum ContactMerger {
     reconcilePhoneticComponent(
       nameKey: CNContactOrganizationNameKey,
       phoneticKey: CNContactPhoneticOrganizationNameKey,
-      mergedComponentValue: merged.organizationName,
+      mergedNameGetter: { $0.organizationName },
       primarySource: winningOrgNameCard,
       nameGetter: { $0.organizationName },
       phoneticGetter: { $0.phoneticOrganizationName },
@@ -3094,7 +3178,9 @@ enum ContactMerger {
 
     // 2. Birthdays (including enriching a yearless month/day birthday with a donor's birth year;
     // component-empty DateComponents() values are treated as absent and cleared to nil).
-    if survivor.isKeyAvailable(CNContactBirthdayKey) {
+    if survivor.isKeyAvailable(CNContactBirthdayKey)
+      && merged.isKeyAvailable(CNContactBirthdayKey)
+    {
       if !IncompleteCardsEngine.isNonEmptyBirthdayComponents(merged.birthday) {
         merged.birthday = nil
         for donor in absorbed where donor.isKeyAvailable(CNContactBirthdayKey) {
@@ -3152,7 +3238,9 @@ enum ContactMerger {
       }
     }
 
-    if survivor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
+    if survivor.isKeyAvailable(CNContactNonGregorianBirthdayKey)
+      && merged.isKeyAvailable(CNContactNonGregorianBirthdayKey)
+    {
       if !IncompleteCardsEngine.isNonEmptyBirthdayComponents(merged.nonGregorianBirthday) {
         merged.nonGregorianBirthday = nil
         for donor in absorbed where donor.isKeyAvailable(CNContactNonGregorianBirthdayKey) {
@@ -3248,7 +3336,8 @@ enum ContactMerger {
       } else {
         photoDonorID = chosenPhotoCard.identifier
         newlyAddedFieldCount += 1
-        if chosenPhotoCard.isKeyAvailable(CNContactImageDataKey),
+        if merged.isKeyAvailable(CNContactImageDataKey),
+          chosenPhotoCard.isKeyAvailable(CNContactImageDataKey),
           let data = chosenPhotoCard.imageData
         {
           merged.imageData = data
@@ -3259,7 +3348,10 @@ enum ContactMerger {
         photoDonorID = donor.identifier
         resultingHasPhoto = true
         newlyAddedFieldCount += 1
-        if donor.isKeyAvailable(CNContactImageDataKey), let data = donor.imageData {
+        if merged.isKeyAvailable(CNContactImageDataKey),
+          donor.isKeyAvailable(CNContactImageDataKey),
+          let data = donor.imageData
+        {
           merged.imageData = data
         }
 
@@ -3414,7 +3506,9 @@ enum ContactMerger {
       ingestPhones(from: donor, isSurvivor: false)
     }
 
-    if survivor.isKeyAvailable(CNContactPhoneNumbersKey) {
+    if survivor.isKeyAvailable(CNContactPhoneNumbersKey)
+      && merged.isKeyAvailable(CNContactPhoneNumbersKey)
+    {
       merged.phoneNumbers = mergedPhones
     }
 
@@ -3468,7 +3562,9 @@ enum ContactMerger {
       ingestEmails(from: donor, isSurvivor: false)
     }
 
-    if survivor.isKeyAvailable(CNContactEmailAddressesKey) {
+    if survivor.isKeyAvailable(CNContactEmailAddressesKey)
+      && merged.isKeyAvailable(CNContactEmailAddressesKey)
+    {
       merged.emailAddresses = mergedEmails
     }
 
@@ -3477,7 +3573,10 @@ enum ContactMerger {
     var newlyAddedAddressIndices: Set<Int> = []
 
     func ingestAddressesSafely() {
-      guard survivor.isKeyAvailable(CNContactPostalAddressesKey) else {
+      guard
+        survivor.isKeyAvailable(CNContactPostalAddressesKey),
+        merged.isKeyAvailable(CNContactPostalAddressesKey)
+      else {
         return
       }
 
@@ -3542,7 +3641,9 @@ enum ContactMerger {
     // 7. URLs, Social Profiles, Instant Messages, Contact Relations & Dates
     var extraFieldsCount = 0
 
-    if survivor.isKeyAvailable(CNContactUrlAddressesKey) {
+    if survivor.isKeyAvailable(CNContactUrlAddressesKey)
+      && merged.isKeyAvailable(CNContactUrlAddressesKey)
+    {
       var urls: [CNLabeledValue<NSString>] = []
       var seenURLs: Set<String> = []
       for (idx, card) in ([survivor] + absorbed).enumerated()
@@ -3575,7 +3676,9 @@ enum ContactMerger {
       merged.urlAddresses = urls
     }
 
-    if survivor.isKeyAvailable(CNContactSocialProfilesKey) {
+    if survivor.isKeyAvailable(CNContactSocialProfilesKey)
+      && merged.isKeyAvailable(CNContactSocialProfilesKey)
+    {
       var socials: [CNLabeledValue<CNSocialProfile>] = []
       var seenSocials: Set<String> = []
       for (idx, card) in ([survivor] + absorbed).enumerated()
@@ -3610,7 +3713,9 @@ enum ContactMerger {
       merged.socialProfiles = socials
     }
 
-    if survivor.isKeyAvailable(CNContactInstantMessageAddressesKey) {
+    if survivor.isKeyAvailable(CNContactInstantMessageAddressesKey)
+      && merged.isKeyAvailable(CNContactInstantMessageAddressesKey)
+    {
       var ims: [CNLabeledValue<CNInstantMessageAddress>] = []
       var seenIMs: Set<String> = []
       for (idx, card) in ([survivor] + absorbed).enumerated()
@@ -3639,7 +3744,9 @@ enum ContactMerger {
       merged.instantMessageAddresses = ims
     }
 
-    if survivor.isKeyAvailable(CNContactRelationsKey) {
+    if survivor.isKeyAvailable(CNContactRelationsKey)
+      && merged.isKeyAvailable(CNContactRelationsKey)
+    {
       var relations: [CNLabeledValue<CNContactRelation>] = []
       var seenRelations: Set<String> = []
       for (idx, card) in ([survivor] + absorbed).enumerated()
@@ -3676,7 +3783,9 @@ enum ContactMerger {
       merged.contactRelations = relations
     }
 
-    if survivor.isKeyAvailable(CNContactDatesKey) {
+    if survivor.isKeyAvailable(CNContactDatesKey)
+      && merged.isKeyAvailable(CNContactDatesKey)
+    {
       var dates: [CNLabeledValue<NSDateComponents>] = []
       var dateIndexByKey: [String: Int] = [:]
       for (idx, card) in ([survivor] + absorbed).enumerated()
@@ -3780,7 +3889,9 @@ enum ContactMerger {
     effectiveCustomization.excludedEmailKeys = effectiveExcludedEmails
     effectiveCustomization.excludedAddressKeys = effectiveExcludedAddresses
 
-    if survivor.isKeyAvailable(CNContactPhoneNumbersKey) {
+    if survivor.isKeyAvailable(CNContactPhoneNumbersKey)
+      && merged.isKeyAvailable(CNContactPhoneNumbersKey)
+    {
       var includedPhones: [CNLabeledValue<CNPhoneNumber>] = []
       for (idx, item) in mergedPhones.enumerated() {
         if !effectiveExcludedPhones.contains(phoneSelectionKeys[idx]) {
@@ -3791,7 +3902,9 @@ enum ContactMerger {
       merged.phoneNumbers = includedPhones
     }
 
-    if survivor.isKeyAvailable(CNContactEmailAddressesKey) {
+    if survivor.isKeyAvailable(CNContactEmailAddressesKey)
+      && merged.isKeyAvailable(CNContactEmailAddressesKey)
+    {
       var includedEmails: [CNLabeledValue<NSString>] = []
       for (idx, item) in mergedEmails.enumerated() {
         if !effectiveExcludedEmails.contains(emailSelectionKeys[idx]) {
@@ -3802,7 +3915,9 @@ enum ContactMerger {
       merged.emailAddresses = includedEmails
     }
 
-    if survivor.isKeyAvailable(CNContactPostalAddressesKey) {
+    if survivor.isKeyAvailable(CNContactPostalAddressesKey)
+      && merged.isKeyAvailable(CNContactPostalAddressesKey)
+    {
       var includedAddresses: [CNLabeledValue<CNPostalAddress>] = []
       for (idx, item) in mergedAddresses.enumerated() {
         if !effectiveExcludedAddresses.contains(addressSelectionKeys[idx]) {

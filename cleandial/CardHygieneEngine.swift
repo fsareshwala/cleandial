@@ -183,7 +183,10 @@ enum CardPolishEngine {
     var requiresReview = false
 
     // 1. Same-card duplicate phone numbers & smart phone label upgrades.
-    if contact.isKeyAvailable(CNContactPhoneNumbersKey) && !contact.phoneNumbers.isEmpty {
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey)
+      && mutable.isKeyAvailable(CNContactPhoneNumbersKey)
+      && !contact.phoneNumbers.isEmpty
+    {
       let phoneOutcome = polishPhoneNumbers(
         on: contact,
         defaultRegionCode: defaultRegionCode,
@@ -198,7 +201,10 @@ enum CardPolishEngine {
     }
 
     // 2. Same-card duplicate emails, whitespace trimming & ALL-CAPS email normalization.
-    if contact.isKeyAvailable(CNContactEmailAddressesKey) && !contact.emailAddresses.isEmpty {
+    if contact.isKeyAvailable(CNContactEmailAddressesKey)
+      && mutable.isKeyAvailable(CNContactEmailAddressesKey)
+      && !contact.emailAddresses.isEmpty
+    {
       let emailOutcome = polishEmails(contact.emailAddresses)
       if emailOutcome.didChange {
         mutable.emailAddresses = emailOutcome.updatedEmails
@@ -980,7 +986,10 @@ enum CardPolishEngine {
     guard
       contact.isKeyAvailable(CNContactGivenNameKey),
       contact.isKeyAvailable(CNContactMiddleNameKey),
-      contact.isKeyAvailable(CNContactFamilyNameKey)
+      contact.isKeyAvailable(CNContactFamilyNameKey),
+      mutable.isKeyAvailable(CNContactGivenNameKey),
+      mutable.isKeyAvailable(CNContactMiddleNameKey),
+      mutable.isKeyAvailable(CNContactFamilyNameKey)
     else {
       return ([], false, false)
     }
@@ -1076,7 +1085,7 @@ enum CardPolishEngine {
     mutable.givenName = casedGiven
     mutable.middleName = casedMiddle
     mutable.familyName = casedFamily
-    if didChangeOrg {
+    if didChangeOrg && mutable.isKeyAvailable(CNContactOrganizationNameKey) {
       mutable.organizationName = newOrg
     }
 

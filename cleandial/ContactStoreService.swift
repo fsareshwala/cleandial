@@ -1249,7 +1249,10 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     copyBulkMergedFields(from: operation.survivorMutableContact, to: targetMutable)
-    targetMutable.imageData = donorImage
+    if targetMutable.isKeyAvailable(CNContactImageDataKey) {
+      targetMutable.imageData = donorImage
+    }
+
     return targetMutable
   }
 
@@ -1497,6 +1500,10 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     guard let mutableContact = deviceContact.mutableCopy() as? CNMutableContact else {
+      return (nil, 0)
+    }
+
+    guard mutableContact.isKeyAvailable(CNContactPhoneNumbersKey) else {
       return (nil, 0)
     }
 
