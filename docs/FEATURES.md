@@ -295,7 +295,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   .organization`, clearing overridden `organizationName`, keeping `phoneticOrganizationName`, and
   backfilling compatible sibling phonetic-rep readings across both **Winning Name** and **Make
   Primary**), single-component `.person`, and `previousFamilyName`-, `nickname`-, and
-  affix-only person merges
+  affix-only person merges (including `.person` cards that carry `phoneticOrganizationName` with an
+  empty `organizationName` across exact-duplicate, nameless-card, survivorship, **Make Primary**,
+  and **Winning Name** merges, while clearing orphan pure phonetic-only organization or
+  incompatible organization/person `phoneticOrganizationName` values)
   across both survivorship orders and **Winning Name** while clearing overridden phonetic
   survivor fields when **Winning Name** selects a different identity, capturing
   `automaticDisplayName` after default

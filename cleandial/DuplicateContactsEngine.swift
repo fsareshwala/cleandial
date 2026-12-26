@@ -5491,8 +5491,49 @@ enum ContactMerger {
           let keepOrgCardPhoneticIdentity =
             cardHasOrganizationIdentity(primarySource)
             && (!merged.isKeyAvailable(CNContactTypeKey) || merged.contactType == .organization)
-          if primarySourceName.isEmpty && (keepPhoneticOnlyOrg || keepOrgCardPhoneticIdentity) {
+          let keepPersonOwnedPhoneticOrg =
+            hasMergedPrimaryPersonIdentity()
+            && !isMergedOrganizationPrimaryIdentity()
+            && cardHasPrimaryPersonIdentity(primarySource)
+            && !cardHasOrganizationIdentity(primarySource)
+            && isDonorPersonNameCompatible(primarySource)
+          if primarySourceName.isEmpty
+            && (keepPhoneticOnlyOrg || keepOrgCardPhoneticIdentity || keepPersonOwnedPhoneticOrg)
+          {
             resolvedPhonetic = primarySourcePhonetic
+          }
+
+          if resolvedPhonetic.isEmpty
+            && hasMergedPrimaryPersonIdentity()
+            && !isMergedOrganizationPrimaryIdentity()
+          {
+            for card in allGroupCards
+            where card.identifier != primarySource.identifier
+              && isFallbackPhoneticDonorCompatible(
+                card,
+                forNameKey: nameKey,
+                primarySource: primarySource
+              )
+            {
+              let cardName = normalizeInvisiblePersonToken(
+                safeString(card, key: nameKey, extractor: nameGetter)
+              )
+              if cardName.isEmpty {
+                let candidatePhonetic = safeString(
+                  card,
+                  key: phoneticKey,
+                  extractor: phoneticGetter
+                )
+                if !candidatePhonetic.isEmpty {
+                  resolvedPhonetic = candidatePhonetic
+                  if cardHasPrimaryPersonIdentity(card) {
+                    recordAcceptedPersonDonor(card)
+                  }
+
+                  break
+                }
+              }
+            }
           }
         } else if primarySourceName.isEmpty
           && !(nameKey == CNContactMiddleNameKey && didSubsumeMiddleName)
@@ -6643,13 +6684,6 @@ enum ContactMerger {
           personSource: winningPersonNameCard,
           orgSource: winningOrgNameCard
         )
-        if !sourceIsPhoneticOnlyOrgCard
-          && survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
-          && merged.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
-        {
-          merged.phoneticOrganizationName = ""
-        }
-
         backfillCompatibleEmptyComponentPersonPhonetics(from: allGroupCards)
       } else if sourceIsPhoneticOnlyOrgCard {
         winningOrgNameCard = nameSource
