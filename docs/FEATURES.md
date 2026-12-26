@@ -334,10 +334,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   badges, and donor backfill, gates
   person-name attribute backfilling to compatible non-conflicting donors [seeding initial person
   identity from the highest-ranked primary or phonetic-only person-identity card when the primary
-  survivor lacks primary person/organization fields—treating phonetic-only `.person` survivors and
-  `AbsorbedRank1` phonetic-only `.person` anchors behind truly nameless survivors as genuine person
-  anchors that block organization anchoring and suppress `organizationName` backfill unless primary
-  structured person/nickname fields are verified and populated—so lower-ranked conflicting cards in
+  survivor lacks primary person/organization fields—treating `previousFamilyName`-only and
+  phonetic-only `.person` survivors, **Make Primary** cards, and `AbsorbedRank1` anchors behind
+  truly nameless survivors as genuine person anchors that block organization anchoring and suppress
+  `organizationName`/`phoneticOrganizationName` backfill while primary structured person/nickname
+  fields remain unpopulated—so lower-ranked conflicting cards in
   3+-card groups never usurp higher-ranked absorbed cards, clearing invisible-only
   survivor name/scalar slots so they never block donor backfill, aligning partial-person
   `previousFamilyName`/`nickname`/affix/middle-name-only initial-or-prefix/employer-`organizationName`

@@ -21874,6 +21874,384 @@ struct CleanupEnhancementsTests {
         == primaryPurePhoneticSonyGroup.mergedPreview.displayName
     )
   }
+
+  @Test
+  func previousFamilyNameOnlyPersonCardsWithoutFuriganaSuppressOrganizationBackfillAndPreserveDisplayParity()
+    throws
+  {
+    let usPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0148")
+      )
+    ]
+    let extraUSPhones = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0148")
+      ),
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0149")
+      ),
+    ]
+
+    func makePrevFamilyAnchorTestCard(
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      familyName: String = "",
+      previousFamilyName: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>] = usPhone,
+      emails: [String] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.previousFamilyName = previousFamilyName
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = phones
+      mutable.emailAddresses = emails.map { email in
+        return CNLabeledValue(label: CNLabelWork, value: email as NSString)
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    let smithPrevOnlySurvivor = makePrevFamilyAnchorTestCard(
+      previousFamilyName: "Smith",
+      organizationName: " \u{200B} ",
+      emails: ["s1@example.com", "s2@example.com"],
+      hasPhoto: true
+    )
+    let smithPrevWithFuriganaSurvivor = makePrevFamilyAnchorTestCard(
+      previousFamilyName: "Smith",
+      phoneticFamilyName: "スミス",
+      emails: ["s1@example.com", "s2@example.com"],
+      hasPhoto: true
+    )
+    let smithPrevOnlyPlain = makePrevFamilyAnchorTestCard(
+      previousFamilyName: "Smith"
+    )
+
+    let acmeOrgDonor = makePrevFamilyAnchorTestCard(
+      contactType: .organization,
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ"
+    )
+    let acmePersonTypedOrgOnlyDonor = makePrevFamilyAnchorTestCard(
+      contactType: .person,
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ"
+    )
+    let bobJonesEmployerDonor = makePrevFamilyAnchorTestCard(
+      givenName: "Bob",
+      familyName: "Jones",
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ"
+    )
+    let momEmployerDonor = makePrevFamilyAnchorTestCard(
+      nickname: "Mom",
+      organizationName: "School",
+      phoneticOrganizationName: "スクール"
+    )
+    let bouvierEmployerDonor = makePrevFamilyAnchorTestCard(
+      previousFamilyName: "Bouvier",
+      organizationName: "School",
+      phoneticOrganizationName: "スクール"
+    )
+    let smithWithOrgDonor = makePrevFamilyAnchorTestCard(
+      previousFamilyName: "Smith",
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ"
+    )
+    let phoneticOnlyOrgDonor = makePrevFamilyAnchorTestCard(
+      contactType: .organization,
+      phoneticOrganizationName: "アクメ"
+    )
+
+    // 1. previousFamilyName-only .person survivor without Furigana ("Smith") suppresses
+    // organizationName and phoneticOrganizationName backfill across org-primary, org-only,
+    // phonetic-only org, conflicting person+org, and unenriched same-previousFamilyName+org donors,
+    // matching Winning Name on "Smith" and Furigana-bearing previousFamilyName-only survivors.
+    let unenrichedOrgBearingDonors = [
+      acmeOrgDonor,
+      acmePersonTypedOrgOnlyDonor,
+      bobJonesEmployerDonor,
+      momEmployerDonor,
+      bouvierEmployerDonor,
+      smithWithOrgDonor,
+      phoneticOnlyOrgDonor,
+    ]
+    for donor in unenrichedOrgBearingDonors {
+      let group = try #require(
+        DuplicateDetector.detectGroups(
+          from: [smithPrevOnlySurvivor, donor],
+          defaultRegionCode: "US"
+        ).first
+      )
+      let merged = group.mergeOperation.survivorMutableContact
+      #expect(group.mergeOperation.survivorIdentifier == smithPrevOnlySurvivor.identifier)
+      #expect(merged.contactType == .person)
+      #expect(merged.previousFamilyName == "Smith")
+      #expect(merged.givenName.isEmpty)
+      #expect(merged.familyName.isEmpty)
+      #expect(merged.nickname.isEmpty)
+      #expect(merged.organizationName.isEmpty)
+      #expect(merged.phoneticOrganizationName.isEmpty)
+      #expect(group.mergedPreview.displayName == "Smith")
+      #expect(group.mergedPreview.automaticDisplayName == "Smith")
+      #expect(Contact.resolvedIdentityName(for: merged.copy() as! CNContact) == "Smith")
+
+      var winSmith = DuplicateMergeCustomization()
+      winSmith.preferredNameSourceID = smithPrevOnlySurvivor.identifier
+      let smithWonGroup = ContactMerger.rebuildDuplicateGroup(
+        group,
+        with: winSmith,
+        defaultRegionCode: "US"
+      )
+      let smithWonMerged = smithWonGroup.mergeOperation.survivorMutableContact
+      #expect(merged.contactType == smithWonMerged.contactType)
+      #expect(merged.previousFamilyName == smithWonMerged.previousFamilyName)
+      #expect(merged.organizationName == smithWonMerged.organizationName)
+      #expect(merged.phoneticOrganizationName == smithWonMerged.phoneticOrganizationName)
+      #expect(group.mergedPreview.displayName == smithWonGroup.mergedPreview.displayName)
+
+      let furiganaParityGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: [smithPrevWithFuriganaSurvivor, donor],
+          defaultRegionCode: "US"
+        ).first
+      )
+      let furiganaMerged = furiganaParityGroup.mergeOperation.survivorMutableContact
+      #expect(furiganaMerged.organizationName.isEmpty)
+      #expect(furiganaMerged.phoneticOrganizationName.isEmpty)
+      #expect(furiganaParityGroup.mergedPreview.displayName == "Smith")
+    }
+
+    // 2. Make Primary on a previousFamilyName-only .person card without Furigana ("Smith") over a
+    // richer organization or person-with-employer automatic survivor preserves "Smith" in 1:1
+    // parity with Winning Name on "Smith".
+    let richAcmeSurvivor = makePrevFamilyAnchorTestCard(
+      contactType: .organization,
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ",
+      phones: extraUSPhones,
+      emails: ["hq@acme.example", "support@acme.example"],
+      hasPhoto: true
+    )
+    let richBobEmployerSurvivor = makePrevFamilyAnchorTestCard(
+      givenName: "Bob",
+      familyName: "Jones",
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ",
+      phones: extraUSPhones,
+      emails: ["bob1@acme.example", "bob2@acme.example"],
+      hasPhoto: true
+    )
+
+    for richSurvivor in [richAcmeSurvivor, richBobEmployerSurvivor] {
+      let baseGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: [richSurvivor, smithPrevOnlyPlain],
+          defaultRegionCode: "US"
+        ).first
+      )
+      #expect(baseGroup.mergeOperation.survivorIdentifier == richSurvivor.identifier)
+
+      var makeSmithPrimary = DuplicateMergeCustomization()
+      makeSmithPrimary.preferredSurvivorID = smithPrevOnlyPlain.identifier
+      let smithPrimaryGroup = ContactMerger.rebuildDuplicateGroup(
+        baseGroup,
+        with: makeSmithPrimary,
+        defaultRegionCode: "US"
+      )
+
+      var pickSmithWinningName = DuplicateMergeCustomization()
+      pickSmithWinningName.preferredNameSourceID = smithPrevOnlyPlain.identifier
+      let smithWinningNameGroup = ContactMerger.rebuildDuplicateGroup(
+        baseGroup,
+        with: pickSmithWinningName,
+        defaultRegionCode: "US"
+      )
+
+      let primaryMerged = smithPrimaryGroup.mergeOperation.survivorMutableContact
+      let winningMerged = smithWinningNameGroup.mergeOperation.survivorMutableContact
+      #expect(smithPrimaryGroup.mergeOperation.survivorIdentifier == smithPrevOnlyPlain.identifier)
+      #expect(primaryMerged.contactType == .person)
+      #expect(primaryMerged.previousFamilyName == "Smith")
+      #expect(primaryMerged.givenName.isEmpty)
+      #expect(primaryMerged.familyName.isEmpty)
+      #expect(primaryMerged.organizationName.isEmpty)
+      #expect(primaryMerged.phoneticOrganizationName.isEmpty)
+      #expect(smithPrimaryGroup.mergedPreview.displayName == "Smith")
+      #expect(smithPrimaryGroup.mergedPreview.automaticDisplayName == "Smith")
+      #expect(primaryMerged.contactType == winningMerged.contactType)
+      #expect(primaryMerged.previousFamilyName == winningMerged.previousFamilyName)
+      #expect(primaryMerged.organizationName == winningMerged.organizationName)
+      #expect(primaryMerged.phoneticOrganizationName == winningMerged.phoneticOrganizationName)
+      #expect(
+        smithPrimaryGroup.mergedPreview.displayName
+          == smithWinningNameGroup.mergedPreview.displayName
+      )
+    }
+
+    // 3. In 3+-card groups where a truly nameless card wins survivorship and AbsorbedRank1 is a
+    // previousFamilyName-only .person card without Furigana ("Smith"), AbsorbedRank1 anchors
+    // person identity and blocks lower-ranked organizationName / phoneticOrganizationName backfill
+    // while still accepting compatible empty-component Furigana from a sibling "Smith" card.
+    let namelessPhotoSurvivor = makePrevFamilyAnchorTestCard(
+      phones: extraUSPhones,
+      emails: ["a@example.com", "b@example.com", "c@example.com", "d@example.com"],
+      hasPhoto: true
+    )
+    let smithPrevRank1 = makePrevFamilyAnchorTestCard(
+      previousFamilyName: "Smith",
+      phones: extraUSPhones,
+      emails: ["a@example.com", "b@example.com", "c@example.com", "d@example.com"]
+    )
+    let smithFuriganaSibling = makePrevFamilyAnchorTestCard(
+      previousFamilyName: "Smith",
+      phoneticFamilyName: "スミス"
+    )
+
+    for conflictingRank2 in [acmeOrgDonor, bobJonesEmployerDonor, phoneticOnlyOrgDonor] {
+      let threeCardConflictGroup = ContactMerger.makeDuplicateGroup(
+        from: [namelessPhotoSurvivor, smithPrevRank1, conflictingRank2],
+        reason: "Shared phone, different names",
+        confidence: .needsReview,
+        defaultRegionCode: "US"
+      )
+      let mergedConflict = threeCardConflictGroup.mergeOperation.survivorMutableContact
+      #expect(
+        threeCardConflictGroup.mergeOperation.survivorIdentifier
+          == namelessPhotoSurvivor.identifier
+      )
+      #expect(mergedConflict.contactType == .person)
+      #expect(mergedConflict.previousFamilyName == "Smith")
+      #expect(mergedConflict.givenName.isEmpty)
+      #expect(mergedConflict.familyName.isEmpty)
+      #expect(mergedConflict.organizationName.isEmpty)
+      #expect(mergedConflict.phoneticOrganizationName.isEmpty)
+      #expect(threeCardConflictGroup.mergedPreview.displayName == "Smith")
+      #expect(threeCardConflictGroup.mergedPreview.automaticDisplayName == "Smith")
+    }
+
+    let fourCardWithCompatibleFuriganaGroup = ContactMerger.makeDuplicateGroup(
+      from: [namelessPhotoSurvivor, smithPrevRank1, acmeOrgDonor, smithFuriganaSibling],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "US"
+    )
+    let mergedFourCard = fourCardWithCompatibleFuriganaGroup.mergeOperation.survivorMutableContact
+    #expect(mergedFourCard.contactType == .person)
+    #expect(mergedFourCard.previousFamilyName == "Smith")
+    #expect(mergedFourCard.phoneticFamilyName == "スミス")
+    #expect(mergedFourCard.organizationName.isEmpty)
+    #expect(mergedFourCard.phoneticOrganizationName.isEmpty)
+    #expect(fourCardWithCompatibleFuriganaGroup.mergedPreview.displayName == "Smith")
+
+    // 4. Once a compatible donor enriches structured person fields ("Jane Smith") onto merged,
+    // organizationName and phoneticOrganizationName backfill normally across 2-card and 3+-card
+    // groups, and nameless/organization merges without conflicting person identity remain intact.
+    let janeSmithWithAcme = makePrevFamilyAnchorTestCard(
+      givenName: "Jane",
+      familyName: "Smith",
+      organizationName: "Acme Corp",
+      phoneticFamilyName: "スミス",
+      phoneticOrganizationName: "アクメ"
+    )
+
+    let twoCardEnrichedGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [smithPrevOnlySurvivor, janeSmithWithAcme],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(twoCardEnrichedGroup.confidence == .high)
+    let twoCardEnrichedMerged = twoCardEnrichedGroup.mergeOperation.survivorMutableContact
+    #expect(twoCardEnrichedMerged.contactType == .person)
+    #expect(twoCardEnrichedMerged.givenName == "Jane")
+    #expect(twoCardEnrichedMerged.familyName == "Smith")
+    #expect(twoCardEnrichedMerged.previousFamilyName == "Smith")
+    #expect(twoCardEnrichedMerged.organizationName == "Acme Corp")
+    #expect(twoCardEnrichedMerged.phoneticFamilyName == "スミス")
+    #expect(twoCardEnrichedMerged.phoneticOrganizationName == "アクメ")
+    #expect(twoCardEnrichedGroup.mergedPreview.displayName == "Jane Smith")
+
+    let threeCardEnrichedGroup = ContactMerger.makeDuplicateGroup(
+      from: [namelessPhotoSurvivor, smithPrevRank1, janeSmithWithAcme],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "US"
+    )
+    let threeCardEnrichedMerged = threeCardEnrichedGroup.mergeOperation.survivorMutableContact
+    #expect(threeCardEnrichedMerged.contactType == .person)
+    #expect(threeCardEnrichedMerged.givenName == "Jane")
+    #expect(threeCardEnrichedMerged.familyName == "Smith")
+    #expect(threeCardEnrichedMerged.previousFamilyName == "Smith")
+    #expect(threeCardEnrichedMerged.organizationName == "Acme Corp")
+    #expect(threeCardEnrichedMerged.phoneticFamilyName == "スミス")
+    #expect(threeCardEnrichedMerged.phoneticOrganizationName == "アクメ")
+    #expect(threeCardEnrichedGroup.mergedPreview.displayName == "Jane Smith")
+
+    let namelessPlain = makePrevFamilyAnchorTestCard()
+    let namelessPlusOwnPrevAndOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessPhotoSurvivor, smithWithOrgDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let ownPrevAndOrgPlusNamelessGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [smithWithOrgDonor, namelessPlain],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let mergedFromNamelessAnchor =
+      namelessPlusOwnPrevAndOrgGroup.mergeOperation.survivorMutableContact
+    let mergedFromOwnCardSurvivor =
+      ownPrevAndOrgPlusNamelessGroup.mergeOperation.survivorMutableContact
+    #expect(mergedFromNamelessAnchor.previousFamilyName == "Smith")
+    #expect(mergedFromNamelessAnchor.organizationName == "Acme Corp")
+    #expect(mergedFromNamelessAnchor.phoneticOrganizationName == "アクメ")
+    #expect(
+      mergedFromNamelessAnchor.previousFamilyName == mergedFromOwnCardSurvivor.previousFamilyName
+    )
+    #expect(mergedFromNamelessAnchor.organizationName == mergedFromOwnCardSurvivor.organizationName)
+    #expect(
+      mergedFromNamelessAnchor.phoneticOrganizationName
+        == mergedFromOwnCardSurvivor.phoneticOrganizationName
+    )
+    #expect(
+      namelessPlusOwnPrevAndOrgGroup.mergedPreview.displayName
+        == ownPrevAndOrgPlusNamelessGroup.mergedPreview.displayName
+    )
+    #expect(namelessPlusOwnPrevAndOrgGroup.mergedPreview.displayName == "Acme Corp")
+
+    let namelessPlusAcmeOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessPhotoSurvivor, acmeOrgDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let mergedNamelessOrg = namelessPlusAcmeOrgGroup.mergeOperation.survivorMutableContact
+    #expect(mergedNamelessOrg.contactType == .organization)
+    #expect(mergedNamelessOrg.organizationName == "Acme Corp")
+    #expect(mergedNamelessOrg.phoneticOrganizationName == "アクメ")
+    #expect(namelessPlusAcmeOrgGroup.mergedPreview.displayName == "Acme Corp")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

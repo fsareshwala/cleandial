@@ -4984,6 +4984,17 @@ enum ContactMerger {
       }
     }
 
+    func hasMergedPrimaryPersonIdentity() -> Bool {
+      let prevFamily = mergedPersonString(key: CNContactPreviousFamilyNameKey) {
+        $0.previousFamilyName
+      }
+      if hasMergedPrimaryStructuredPersonOrNickname() || !prevFamily.isEmpty {
+        return true
+      } else {
+        return false
+      }
+    }
+
     func hasMergedAnyPhoneticPersonFields() -> Bool {
       let pGiven = CountryCodeResolver.cleanEmailOrURLString(
         mergedPersonString(key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
@@ -5025,7 +5036,10 @@ enum ContactMerger {
         }
       }
     } else if hasMergedPrimaryStructuredPersonOrNickname()
-      || (!hasMergedAnyPhoneticPersonFields() && phoneticPersonAnchorCard == nil)
+      || (!hasMergedPrimaryPersonIdentity()
+        && primaryPersonAnchorCard == nil
+        && !hasMergedAnyPhoneticPersonFields()
+        && phoneticPersonAnchorCard == nil)
     {
       fillScalarIfEmpty(
         key: CNContactOrganizationNameKey,
@@ -5033,7 +5047,30 @@ enum ContactMerger {
         mutableGetter: { $0.organizationName },
         setter: { $0.organizationName = $1 }
       )
+    } else if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+      && merged.isKeyAvailable(CNContactOrganizationNameKey)
+    {
+      let currentOrg = merged.organizationName
+      if CountryCodeResolver.trimInvisibleAndWhitespace(currentOrg).isEmpty {
+        if !currentOrg.isEmpty {
+          merged.organizationName = ""
+        }
+
+        if let personAnchor = primaryPersonAnchorCard,
+          personAnchor.identifier != survivor.identifier,
+          personAnchor.isKeyAvailable(CNContactOrganizationNameKey)
+        {
+          let anchorOrg = CountryCodeResolver.trimInvisibleAndWhitespace(
+            personAnchor.organizationName
+          )
+          if !anchorOrg.isEmpty {
+            merged.organizationName = anchorOrg
+            newlyAddedFieldCount += 1
+          }
+        }
+      }
     }
+
     fillScalarIfEmpty(
       key: CNContactDepartmentNameKey,
       getter: { $0.departmentName },
@@ -5108,30 +5145,6 @@ enum ContactMerger {
       mutableGetter: { $0.phoneticOrganizationName },
       setter: { $0.phoneticOrganizationName = $1 }
     )
-
-    func hasMergedPrimaryPersonIdentity() -> Bool {
-      let prefix = mergedPersonString(key: CNContactNamePrefixKey) { $0.namePrefix }
-      let given = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
-      let middle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
-      let family = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
-      let suffix = mergedPersonString(key: CNContactNameSuffixKey) { $0.nameSuffix }
-      let prevFamily = mergedPersonString(key: CNContactPreviousFamilyNameKey) {
-        $0.previousFamilyName
-      }
-      let nickname = mergedPersonString(key: CNContactNicknameKey) { $0.nickname }
-      if !prefix.isEmpty
-        || !given.isEmpty
-        || !middle.isEmpty
-        || !family.isEmpty
-        || !suffix.isEmpty
-        || !prevFamily.isEmpty
-        || !nickname.isEmpty
-      {
-        return true
-      } else {
-        return false
-      }
-    }
 
     func hasMergedCorePersonName() -> Bool {
       let given = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
@@ -5845,6 +5858,15 @@ enum ContactMerger {
         return cardHasPrimaryPersonIdentity(card)
       }) {
         winningPersonNameCard = topPersonDonor
+      }
+
+      if organizationIdentityAnchorCard == nil
+        && mergedPersonString(
+          key: CNContactOrganizationNameKey,
+          extractor: { $0.organizationName }
+        ).isEmpty
+      {
+        winningOrgNameCard = winningPersonNameCard
       }
     } else if !cardHasPrimaryPersonOrOrgIdentity(survivor)
       && !hasMergedPrimaryPersonIdentity()
