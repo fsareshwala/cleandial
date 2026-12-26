@@ -332,11 +332,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],
   symmetric `.organization` ↔ `.person`
   `contactType` normalization [normalizing nameless or phonetic-only survivors to match absorbed
-  person or organization identities in 1:1 parity with **Winning Name**, and switching primary
-  `.organization` survivors to `.person` only when a `.person` card actually carries a person
-  identity so `.organization` cards with contact-person fields preserve `contactType ==
-  .organization` when absorbing nameless cards], distinct field unions, and `AGENTS.md §3` lazy
-  full-res photos), atomically
+  person or organization identities in 1:1 parity with **Winning Name**, normalizing org-only
+  `.person`-typed survivors to `.organization` so backfilled contact-person fields never hijack
+  the organization title, and preserving `contactType == .organization` on primary and
+  phonetic-only `.organization` survivors—including those with contact-person or phonetic
+  contact-person fields—across nameless, duplicate, and `.person`-donor merges], distinct field
+  unions, and `AGENTS.md §3` lazy full-res photos), atomically
   deletes absorbed cards in one `CNSaveRequest`, and best-effort preserves `CNGroup` memberships.
 - **Rationale:** Linear-time transitive clustering protects shared landlines and homonyms while
   giving field-level merge control without restricted notes entitlements.

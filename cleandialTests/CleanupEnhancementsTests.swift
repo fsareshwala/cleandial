@@ -17412,6 +17412,311 @@ struct CleanupEnhancementsTests {
     )
     #expect(namelessPersonPlusPhoneticOrg.mergedPreview.displayName == "ソニー")
   }
+
+  @Test
+  func automaticMergePreservesOrganizationIdentityAcrossOrgOnlyPersonSurvivorsPhoneticOrgRepsAndPersonDonors()
+    throws
+  {
+    let usPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0181")
+      )
+    ]
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+81 3-5555-0181")
+      )
+    ]
+
+    func makeCard(
+      contactType: CNContactType,
+      givenName: String = "",
+      familyName: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>],
+      emails: [String] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = phones
+      mutable.emailAddresses = emails.map { addr in
+        CNLabeledValue(label: CNLabelWork, value: addr as NSString)
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Org-only .person-typed survivor ("Acme Plumbing" + photo) + matching .organization donor
+    // with contact-person ("Bob Builder" or nickname "Plumber"): .high auto-merge where Winning
+    // Name is hidden normalizes merged.contactType to .organization ("Acme Plumbing") rather than
+    // staying .person and displaying "Bob Builder" / "Plumber".
+    let acmeOrgOnlyPersonPhoto = makeCard(
+      contactType: .person,
+      organizationName: "Acme Plumbing",
+      phones: usPhone,
+      hasPhoto: true
+    )
+    let acmeOrgWithBobRep = makeCard(
+      contactType: .organization,
+      givenName: "Bob",
+      familyName: "Builder",
+      organizationName: "Acme Plumbing",
+      phones: usPhone
+    )
+    let acmeOrgWithPlumberNick = makeCard(
+      contactType: .organization,
+      nickname: "Plumber",
+      organizationName: "Acme Plumbing",
+      phones: usPhone
+    )
+
+    let orgOnlyPlusBobGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeOrgOnlyPersonPhoto, acmeOrgWithBobRep],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(orgOnlyPlusBobGroup.confidence == .high)
+    #expect(orgOnlyPlusBobGroup.isChecked)
+    #expect(
+      orgOnlyPlusBobGroup.mergeOperation.survivorIdentifier == acmeOrgOnlyPersonPhoto.identifier
+    )
+    #expect(
+      DuplicateGroupDetailSheet.makeDistinctNamedSourceCards(
+        from: orgOnlyPlusBobGroup.sourceSummaries
+      ).count == 1
+    )
+    let mergedOrgOnlyPlusBob = orgOnlyPlusBobGroup.mergeOperation.survivorMutableContact
+    #expect(mergedOrgOnlyPlusBob.contactType == .organization)
+    #expect(mergedOrgOnlyPlusBob.organizationName == "Acme Plumbing")
+    #expect(mergedOrgOnlyPlusBob.givenName == "Bob")
+    #expect(mergedOrgOnlyPlusBob.familyName == "Builder")
+    #expect(orgOnlyPlusBobGroup.mergedPreview.displayName == "Acme Plumbing")
+    #expect(orgOnlyPlusBobGroup.mergedPreview.automaticDisplayName == "Acme Plumbing")
+
+    let orgOnlyPlusNickGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmeOrgOnlyPersonPhoto, acmeOrgWithPlumberNick],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(orgOnlyPlusNickGroup.confidence == .high)
+    #expect(orgOnlyPlusNickGroup.isChecked)
+    let mergedOrgOnlyPlusNick = orgOnlyPlusNickGroup.mergeOperation.survivorMutableContact
+    #expect(mergedOrgOnlyPlusNick.contactType == .organization)
+    #expect(mergedOrgOnlyPlusNick.organizationName == "Acme Plumbing")
+    #expect(mergedOrgOnlyPlusNick.nickname == "Plumber")
+    #expect(orgOnlyPlusNickGroup.mergedPreview.displayName == "Acme Plumbing")
+    #expect(orgOnlyPlusNickGroup.mergedPreview.automaticDisplayName == "Acme Plumbing")
+
+    // 2. Phonetic-only .organization card ("ソニー") carrying phonetic contact-person ("ヤマダ タロウ")
+    // preserves contactType == .organization ("ソニー") across identical copies, nameless cards in
+    // both survivorship orders, and phonetic-org-only .person survivors.
+    let sonyPhoneticOrgWithRepA = makeCard(
+      contactType: .organization,
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phoneticOrganizationName: "ソニー",
+      phones: jpPhone
+    )
+    let sonyPhoneticOrgWithRepB = makeCard(
+      contactType: .organization,
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phoneticOrganizationName: "ソニー",
+      phones: jpPhone,
+      emails: ["info@sony.example.jp"]
+    )
+    let namelessJP = makeCard(
+      contactType: .person,
+      phones: jpPhone
+    )
+    let namelessJPWithPhoto = makeCard(
+      contactType: .person,
+      phones: jpPhone,
+      hasPhoto: true
+    )
+    let sonyPhoneticOrgOnlyPersonPhoto = makeCard(
+      contactType: .person,
+      phoneticOrganizationName: "ソニー",
+      phones: jpPhone,
+      hasPhoto: true
+    )
+
+    for pair in [
+      [sonyPhoneticOrgWithRepA, sonyPhoneticOrgWithRepB],
+      [sonyPhoneticOrgWithRepA, namelessJP],
+      [namelessJPWithPhoto, sonyPhoneticOrgWithRepA],
+      [sonyPhoneticOrgOnlyPersonPhoto, sonyPhoneticOrgWithRepA],
+    ] {
+      let group = try #require(
+        DuplicateDetector.detectGroups(from: pair, defaultRegionCode: "JP").first
+      )
+      #expect(group.confidence == .high)
+      #expect(group.isChecked)
+      let merged = group.mergeOperation.survivorMutableContact
+      #expect(merged.contactType == .organization)
+      #expect(merged.phoneticOrganizationName == "ソニー")
+      #expect(merged.phoneticFamilyName == "ヤマダ")
+      #expect(merged.phoneticGivenName == "タロウ")
+      #expect(group.mergedPreview.displayName == "ソニー")
+      #expect(group.mergedPreview.automaticDisplayName == "ソニー")
+    }
+
+    // 3. Primary .organization survivor with its own contact-person ("Acme Plumbing" + "Bob
+    // Builder", or phoneticOrganizationName "ソニー" + contact-person) paired with an unrelated
+    // .person donor ("Alice Smith" or "Mom", including Make Primary) preserves
+    // contactType == .organization ("Acme Plumbing" / "ソニー") while Winning Name keeps 1:1 parity.
+    let acmePrimaryWithBob = makeCard(
+      contactType: .organization,
+      givenName: "Bob",
+      familyName: "Builder",
+      organizationName: "Acme Plumbing",
+      phones: usPhone,
+      emails: ["dispatch@acme.example"],
+      hasPhoto: true
+    )
+    let aliceSmithDonor = makeCard(
+      contactType: .person,
+      givenName: "Alice",
+      familyName: "Smith",
+      phones: usPhone
+    )
+    let momDonorWithPhoto = makeCard(
+      contactType: .person,
+      nickname: "Mom",
+      phones: usPhone,
+      emails: ["mom1@example.com", "mom2@example.com"],
+      hasPhoto: true
+    )
+
+    let acmeVsAliceGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [acmePrimaryWithBob, aliceSmithDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(acmeVsAliceGroup.confidence == .needsReview)
+    #expect(acmeVsAliceGroup.mergeOperation.survivorIdentifier == acmePrimaryWithBob.identifier)
+    #expect(acmeVsAliceGroup.mergeOperation.survivorMutableContact.contactType == .organization)
+    #expect(acmeVsAliceGroup.mergedPreview.displayName == "Acme Plumbing")
+    #expect(acmeVsAliceGroup.mergedPreview.automaticDisplayName == "Acme Plumbing")
+
+    var chooseAliceName = DuplicateMergeCustomization()
+    chooseAliceName.preferredNameSourceID = aliceSmithDonor.identifier
+    let aliceWonGroup = ContactMerger.rebuildDuplicateGroup(
+      acmeVsAliceGroup,
+      with: chooseAliceName,
+      defaultRegionCode: "US"
+    )
+    #expect(aliceWonGroup.mergeOperation.survivorMutableContact.contactType == .person)
+    #expect(aliceWonGroup.mergeOperation.survivorMutableContact.givenName == "Alice")
+    #expect(aliceWonGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+    #expect(aliceWonGroup.mergedPreview.displayName == "Alice Smith")
+
+    var chooseAcmeName = DuplicateMergeCustomization()
+    chooseAcmeName.preferredNameSourceID = acmePrimaryWithBob.identifier
+    let acmeWonGroup = ContactMerger.rebuildDuplicateGroup(
+      acmeVsAliceGroup,
+      with: chooseAcmeName,
+      defaultRegionCode: "US"
+    )
+    #expect(acmeWonGroup.mergeOperation.survivorMutableContact.contactType == .organization)
+    #expect(acmeWonGroup.mergedPreview.displayName == "Acme Plumbing")
+
+    let acmePlainWithBob = makeCard(
+      contactType: .organization,
+      givenName: "Bob",
+      familyName: "Builder",
+      organizationName: "Acme Plumbing",
+      phones: usPhone
+    )
+    let momVsAcmeGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [momDonorWithPhoto, acmePlainWithBob],
+        defaultRegionCode: "US"
+      ).first
+    )
+    var makeAcmePrimary = DuplicateMergeCustomization()
+    makeAcmePrimary.preferredSurvivorID = acmePlainWithBob.identifier
+    let acmeMadePrimaryGroup = ContactMerger.rebuildDuplicateGroup(
+      momVsAcmeGroup,
+      with: makeAcmePrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(acmeMadePrimaryGroup.mergeOperation.survivorIdentifier == acmePlainWithBob.identifier)
+    #expect(
+      acmeMadePrimaryGroup.mergeOperation.survivorMutableContact.contactType == .organization
+    )
+    #expect(acmeMadePrimaryGroup.mergedPreview.displayName == "Acme Plumbing")
+    #expect(acmeMadePrimaryGroup.mergedPreview.automaticDisplayName == "Acme Plumbing")
+
+    var chooseMomOnAcmePrimary = makeAcmePrimary
+    chooseMomOnAcmePrimary.preferredNameSourceID = momDonorWithPhoto.identifier
+    let momWonOnAcmePrimary = ContactMerger.rebuildDuplicateGroup(
+      acmeMadePrimaryGroup,
+      with: chooseMomOnAcmePrimary,
+      defaultRegionCode: "US"
+    )
+    #expect(momWonOnAcmePrimary.mergeOperation.survivorMutableContact.contactType == .person)
+    #expect(momWonOnAcmePrimary.mergeOperation.survivorMutableContact.nickname == "Mom")
+    #expect(momWonOnAcmePrimary.mergedPreview.displayName == "Mom")
+
+    let sonyPhoneticOrgWithRepPhoto = makeCard(
+      contactType: .organization,
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phoneticOrganizationName: "ソニー",
+      phones: jpPhone,
+      hasPhoto: true
+    )
+    let aliceJP = makeCard(
+      contactType: .person,
+      givenName: "Alice",
+      familyName: "Smith",
+      phones: jpPhone
+    )
+    let sonyPhoneticRepVsAliceGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sonyPhoneticOrgWithRepPhoto, aliceJP],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(sonyPhoneticRepVsAliceGroup.confidence == .needsReview)
+    #expect(
+      sonyPhoneticRepVsAliceGroup.mergeOperation.survivorMutableContact.contactType
+        == .organization
+    )
+    #expect(sonyPhoneticRepVsAliceGroup.mergedPreview.displayName == "ソニー")
+    #expect(sonyPhoneticRepVsAliceGroup.mergedPreview.automaticDisplayName == "ソニー")
+
+    var chooseAliceJP = DuplicateMergeCustomization()
+    chooseAliceJP.preferredNameSourceID = aliceJP.identifier
+    let aliceWonOverSonyPhonetic = ContactMerger.rebuildDuplicateGroup(
+      sonyPhoneticRepVsAliceGroup,
+      with: chooseAliceJP,
+      defaultRegionCode: "JP"
+    )
+    #expect(aliceWonOverSonyPhonetic.mergeOperation.survivorMutableContact.contactType == .person)
+    #expect(aliceWonOverSonyPhonetic.mergedPreview.displayName == "Alice Smith")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
