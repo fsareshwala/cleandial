@@ -17193,12 +17193,27 @@ struct CleanupEnhancementsTests {
       tanakaPhotoVsSmithGroup.mergeOperation.survivorIdentifier == tanakaWithPhoto.identifier
     )
     #expect(
-      tanakaPhotoVsSmithGroup.mergeOperation.survivorMutableContact.previousFamilyName == "Smith"
+      tanakaPhotoVsSmithGroup.mergeOperation.survivorMutableContact.previousFamilyName.isEmpty
     )
     #expect(
-      tanakaPhotoVsSmithGroup.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty
+      tanakaPhotoVsSmithGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "タナカ"
     )
-    #expect(tanakaPhotoVsSmithGroup.mergedPreview.displayName == "Smith")
+    #expect(tanakaPhotoVsSmithGroup.mergedPreview.displayName == "タナカ")
+
+    var pickSmithOverTanaka = DuplicateMergeCustomization()
+    pickSmithOverTanaka.preferredNameSourceID = smithPrevOnly.identifier
+    let smithChosenOverTanaka = ContactMerger.rebuildDuplicateGroup(
+      tanakaPhotoVsSmithGroup,
+      with: pickSmithOverTanaka,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      smithChosenOverTanaka.mergeOperation.survivorMutableContact.previousFamilyName == "Smith"
+    )
+    #expect(
+      smithChosenOverTanaka.mergeOperation.survivorMutableContact.phoneticFamilyName.isEmpty
+    )
+    #expect(smithChosenOverTanaka.mergedPreview.displayName == "Smith")
     #expect(recorder.violations.isEmpty)
   }
 
@@ -17410,11 +17425,11 @@ struct CleanupEnhancementsTests {
         == "タロウ"
     )
 
-    // 2. Phonetic-only .person survivor ("ヤマダ タロウ" with photo) absorbing nickname "ママ" or
-    // primary .organization ("ソニー株式会社"), plus nameless .person survivor (with photo)
-    // absorbing primary or phonetic-only .organization ("ソニー株式会社" / "ソニー"): clears orphan
-    // person phonetics, normalizes contactType = .organization for organization identities, and
-    // maintains 1:1 parity with Winning Name.
+    // 2. Phonetic-only .person survivor ("ヤマダ タロウ" with photo) preserves its phonetic .person
+    // identity against unverified nickname "ママ" or primary .organization ("ソニー株式会社") until
+    // Winning Name explicitly picks the donor (clearing overridden person phonetics), while a
+    // truly nameless .person survivor (with photo) absorbs nickname "ママ" and primary or
+    // phonetic-only .organization ("ソニー株式会社" / "ソニー") in 1:1 parity with Winning Name.
     let phoneticYamadaPersonPhoto = makeMergeCard(
       contactType: .person,
       phoneticGivenName: "タロウ",
@@ -17436,36 +17451,64 @@ struct CleanupEnhancementsTests {
     )
 
     try assertAutomaticMatchesWinningName(
-      survivor: phoneticYamadaPersonPhoto,
+      survivor: namelessPersonPhoto,
       donor: mamaNickname,
       expectedContactType: .person
     )
-    let yamadaPlusMama = try #require(
+
+    let yamadaVsMamaGroup = try #require(
       DuplicateDetector.detectGroups(
         from: [phoneticYamadaPersonPhoto, mamaNickname],
         defaultRegionCode: "JP"
       ).first
-    ).mergeOperation.survivorMutableContact
-    #expect(yamadaPlusMama.phoneticGivenName.isEmpty)
-    #expect(yamadaPlusMama.phoneticMiddleName.isEmpty)
-    #expect(yamadaPlusMama.phoneticFamilyName.isEmpty)
-
-    try assertAutomaticMatchesWinningName(
-      survivor: phoneticYamadaPersonPhoto,
-      donor: sonyPrimaryOrg,
-      expectedContactType: .organization
     )
-    let yamadaPlusSonyOrg = try #require(
+    #expect(yamadaVsMamaGroup.confidence == .needsReview)
+    let yamadaPlusMama = yamadaVsMamaGroup.mergeOperation.survivorMutableContact
+    #expect(yamadaPlusMama.contactType == .person)
+    #expect(yamadaPlusMama.nickname.isEmpty)
+    #expect(yamadaPlusMama.phoneticGivenName == "タロウ")
+    #expect(yamadaPlusMama.phoneticMiddleName == "ケイ")
+    #expect(yamadaPlusMama.phoneticFamilyName == "ヤマダ")
+
+    var pickMamaOverYamada = DuplicateMergeCustomization()
+    pickMamaOverYamada.preferredNameSourceID = mamaNickname.identifier
+    let mamaChosenOverYamada = ContactMerger.rebuildDuplicateGroup(
+      yamadaVsMamaGroup,
+      with: pickMamaOverYamada,
+      defaultRegionCode: "JP"
+    ).mergeOperation.survivorMutableContact
+    #expect(mamaChosenOverYamada.contactType == .person)
+    #expect(mamaChosenOverYamada.nickname == "ママ")
+    #expect(mamaChosenOverYamada.phoneticGivenName.isEmpty)
+    #expect(mamaChosenOverYamada.phoneticMiddleName.isEmpty)
+    #expect(mamaChosenOverYamada.phoneticFamilyName.isEmpty)
+
+    let yamadaVsSonyOrgGroup = try #require(
       DuplicateDetector.detectGroups(
         from: [phoneticYamadaPersonPhoto, sonyPrimaryOrg],
         defaultRegionCode: "JP"
       ).first
+    )
+    #expect(yamadaVsSonyOrgGroup.confidence == .needsReview)
+    let yamadaPlusSonyOrg = yamadaVsSonyOrgGroup.mergeOperation.survivorMutableContact
+    #expect(yamadaPlusSonyOrg.contactType == .person)
+    #expect(yamadaPlusSonyOrg.organizationName.isEmpty)
+    #expect(yamadaPlusSonyOrg.phoneticGivenName == "タロウ")
+    #expect(yamadaPlusSonyOrg.phoneticMiddleName == "ケイ")
+    #expect(yamadaPlusSonyOrg.phoneticFamilyName == "ヤマダ")
+
+    var pickSonyOverYamada = DuplicateMergeCustomization()
+    pickSonyOverYamada.preferredNameSourceID = sonyPrimaryOrg.identifier
+    let sonyChosenOverYamada = ContactMerger.rebuildDuplicateGroup(
+      yamadaVsSonyOrgGroup,
+      with: pickSonyOverYamada,
+      defaultRegionCode: "JP"
     ).mergeOperation.survivorMutableContact
-    #expect(yamadaPlusSonyOrg.contactType == .organization)
-    #expect(yamadaPlusSonyOrg.organizationName == "ソニー株式会社")
-    #expect(yamadaPlusSonyOrg.phoneticGivenName.isEmpty)
-    #expect(yamadaPlusSonyOrg.phoneticMiddleName.isEmpty)
-    #expect(yamadaPlusSonyOrg.phoneticFamilyName.isEmpty)
+    #expect(sonyChosenOverYamada.contactType == .organization)
+    #expect(sonyChosenOverYamada.organizationName == "ソニー株式会社")
+    #expect(sonyChosenOverYamada.phoneticGivenName.isEmpty)
+    #expect(sonyChosenOverYamada.phoneticMiddleName.isEmpty)
+    #expect(sonyChosenOverYamada.phoneticFamilyName.isEmpty)
 
     let namelessPersonPlusPrimaryOrg = try #require(
       DuplicateDetector.detectGroups(
@@ -18325,20 +18368,51 @@ struct CleanupEnhancementsTests {
       #expect(mergedFromNameless.phoneticOrganizationName.isEmpty)
     }
 
-    // 2. Unrelated orphan phonetics on phonetic-only survivors ("タナカ" / "ソニー") are still
-    // replaced by the absorbed person donor's own phonetic reading ("サトウ") without leaking.
+    // 2. Conflicting phonetics on a phonetic-only .person survivor ("タナカ イチロウ") stay anchored
+    // against conflicting satoPrevPhonetic ("サトウ") until Winning Name selects satoPrevPhonetic
+    // (which replaces "タナカ イチロウ" with "サトウ" without leaking).
     let unrelatedTanakaPhoto = makePhoneticPartialCard(
       phoneticGivenName: "イチロウ",
       phoneticFamilyName: "タナカ",
       hasPhoto: true
     )
+    let tanakaVsSatoGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [unrelatedTanakaPhoto, satoPrevPhonetic],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(tanakaVsSatoGroup.confidence == .needsReview)
+    let preservedTanakaMerged = tanakaVsSatoGroup.mergeOperation.survivorMutableContact
+    #expect(preservedTanakaMerged.contactType == .person)
+    #expect(preservedTanakaMerged.previousFamilyName.isEmpty)
+    #expect(preservedTanakaMerged.phoneticGivenName == "イチロウ")
+    #expect(preservedTanakaMerged.phoneticFamilyName == "タナカ")
+
+    var pickSatoOverTanaka = DuplicateMergeCustomization()
+    pickSatoOverTanaka.preferredNameSourceID = satoPrevPhonetic.identifier
+    let satoChosenOverTanakaGroup = ContactMerger.rebuildDuplicateGroup(
+      tanakaVsSatoGroup,
+      with: pickSatoOverTanaka,
+      defaultRegionCode: "JP"
+    )
+    let satoChosenOverTanakaMerged =
+      satoChosenOverTanakaGroup.mergeOperation.survivorMutableContact
+    #expect(satoChosenOverTanakaMerged.contactType == .person)
+    #expect(satoChosenOverTanakaMerged.previousFamilyName == "佐藤")
+    #expect(satoChosenOverTanakaMerged.phoneticGivenName.isEmpty)
+    #expect(satoChosenOverTanakaMerged.phoneticMiddleName.isEmpty)
+    #expect(satoChosenOverTanakaMerged.phoneticFamilyName == "サトウ")
+    #expect(satoChosenOverTanakaMerged.phoneticOrganizationName.isEmpty)
+    #expect(satoChosenOverTanakaGroup.mergedPreview.displayName == "佐藤")
+
     let unrelatedSonyPhoto = makePhoneticPartialCard(
       contactType: .person,
       phoneticOrganizationName: "ソニー",
       hasPhoto: true
     )
 
-    for orphanSurvivor in [unrelatedTanakaPhoto, unrelatedSonyPhoto] {
+    for orphanSurvivor in [unrelatedSonyPhoto] {
       let group = try #require(
         DuplicateDetector.detectGroups(
           from: [orphanSurvivor, satoPrevPhonetic],
@@ -21033,6 +21107,267 @@ struct CleanupEnhancementsTests {
     #expect(mergedJeanVsJeanLuc.familyName == "Picard")
     #expect(mergedJeanVsJeanLuc.namePrefix.isEmpty)
     #expect(mergedJeanVsJeanLuc.nickname.isEmpty)
+  }
+
+  @Test
+  func phoneticOnlyPersonSurvivorsAndAbsorbedAnchorsRejectIncompatibleDonorsWhileEnrichingVerifiedPrimaryMatches()
+    throws
+  {
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+81 90-1234-5688")
+      )
+    ]
+    let extraJPPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+81 90-1234-5688")
+      ),
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+81 3-5555-0188")
+      ),
+    ]
+
+    func makePhoneticPersonAnchorTestCard(
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      familyName: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>] = jpPhone,
+      emails: [String] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = phones
+      mutable.emailAddresses = emails.map { email in
+        return CNLabeledValue(label: CNLabelWork, value: email as NSString)
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    let phoneticYamadaSurvivorPhoto = makePhoneticPersonAnchorTestCard(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: extraJPPhone,
+      hasPhoto: true
+    )
+    let expectedYamadaPhoneticTitle = try #require(
+      Contact.resolvedIdentityName(for: phoneticYamadaSurvivorPhoto)
+    )
+
+    // 1. Phonetic-only .person survivor rejects unverified primary-only .person donors (including
+    // employer organizationName that would otherwise format ahead of phonetic person names).
+    let unverifiedSuzukiDonor = makePhoneticPersonAnchorTestCard(
+      givenName: "花子",
+      familyName: "鈴木",
+      organizationName: "トヨタ自動車"
+    )
+    let unverifiedDonorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticYamadaSurvivorPhoto, unverifiedSuzukiDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(unverifiedDonorGroup.confidence == .needsReview)
+    let mergedUnverified = unverifiedDonorGroup.mergeOperation.survivorMutableContact
+    #expect(mergedUnverified.contactType == .person)
+    #expect(mergedUnverified.givenName.isEmpty)
+    #expect(mergedUnverified.familyName.isEmpty)
+    #expect(mergedUnverified.organizationName.isEmpty)
+    #expect(mergedUnverified.phoneticFamilyName == "ヤマダ")
+    #expect(mergedUnverified.phoneticGivenName == "タロウ")
+    #expect(unverifiedDonorGroup.mergedPreview.displayName == expectedYamadaPhoneticTitle)
+
+    // Make Primary on a lower-richness phonetic-only .person card maintains identical protection.
+    let phoneticYamadaPlain = makePhoneticPersonAnchorTestCard(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ"
+    )
+    let richUnverifiedSuzuki = makePhoneticPersonAnchorTestCard(
+      givenName: "花子",
+      familyName: "鈴木",
+      organizationName: "トヨタ自動車",
+      phones: extraJPPhone,
+      hasPhoto: true
+    )
+    let makePrimaryBaseGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [richUnverifiedSuzuki, phoneticYamadaPlain],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    var makePhoneticPrimary = DuplicateMergeCustomization()
+    makePhoneticPrimary.preferredSurvivorID = phoneticYamadaPlain.identifier
+    let makePrimaryPhoneticGroup = ContactMerger.rebuildDuplicateGroup(
+      makePrimaryBaseGroup,
+      with: makePhoneticPrimary,
+      defaultRegionCode: "JP"
+    )
+    let mergedMakePrimaryPhonetic = makePrimaryPhoneticGroup.mergeOperation.survivorMutableContact
+    #expect(mergedMakePrimaryPhonetic.contactType == .person)
+    #expect(mergedMakePrimaryPhonetic.givenName.isEmpty)
+    #expect(mergedMakePrimaryPhonetic.familyName.isEmpty)
+    #expect(mergedMakePrimaryPhonetic.organizationName.isEmpty)
+    #expect(mergedMakePrimaryPhonetic.phoneticFamilyName == "ヤマダ")
+    #expect(mergedMakePrimaryPhonetic.phoneticGivenName == "タロウ")
+    #expect(makePrimaryPhoneticGroup.mergedPreview.displayName == expectedYamadaPhoneticTitle)
+
+    // 2. Phonetic-only .person survivor rejects conflicting phonetic .person donors and
+    // .organization donors without backfilling organizationName or flipping contactType.
+    let conflictingPhoneticSuzukiDonor = makePhoneticPersonAnchorTestCard(
+      givenName: "花子",
+      familyName: "鈴木",
+      phoneticGivenName: "ハナコ",
+      phoneticFamilyName: "スズキ"
+    )
+    let conflictingPhoneticGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticYamadaSurvivorPhoto, conflictingPhoneticSuzukiDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(conflictingPhoneticGroup.confidence == .needsReview)
+    let mergedConflictingPhonetic =
+      conflictingPhoneticGroup.mergeOperation.survivorMutableContact
+    #expect(mergedConflictingPhonetic.contactType == .person)
+    #expect(mergedConflictingPhonetic.givenName.isEmpty)
+    #expect(mergedConflictingPhonetic.familyName.isEmpty)
+    #expect(mergedConflictingPhonetic.phoneticFamilyName == "ヤマダ")
+    #expect(mergedConflictingPhonetic.phoneticGivenName == "タロウ")
+    #expect(conflictingPhoneticGroup.mergedPreview.displayName == expectedYamadaPhoneticTitle)
+
+    let acmeOrgDonor = makePhoneticPersonAnchorTestCard(
+      contactType: .organization,
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ"
+    )
+    let orgDonorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticYamadaSurvivorPhoto, acmeOrgDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(orgDonorGroup.confidence == .needsReview)
+    let mergedOrgRejected = orgDonorGroup.mergeOperation.survivorMutableContact
+    #expect(mergedOrgRejected.contactType == .person)
+    #expect(mergedOrgRejected.organizationName.isEmpty)
+    #expect(mergedOrgRejected.phoneticOrganizationName.isEmpty)
+    #expect(mergedOrgRejected.phoneticFamilyName == "ヤマダ")
+    #expect(mergedOrgRejected.phoneticGivenName == "タロウ")
+    #expect(orgDonorGroup.mergedPreview.displayName == expectedYamadaPhoneticTitle)
+
+    // 3. Phonetic-only .person survivor accepts a verified same-reading primary .person donor whose
+    // Furigana matches, enriching primary person fields while preserving Furigana.
+    let verifiedYamadaPrimaryDonor = makePhoneticPersonAnchorTestCard(
+      givenName: "太郎",
+      familyName: "山田",
+      organizationName: "ソニー",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ"
+    )
+    let expectedVerifiedPrimaryTitle = try #require(
+      Contact.resolvedIdentityName(for: verifiedYamadaPrimaryDonor)
+    )
+    let verifiedGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticYamadaSurvivorPhoto, verifiedYamadaPrimaryDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(verifiedGroup.confidence == .high)
+    let mergedVerified = verifiedGroup.mergeOperation.survivorMutableContact
+    #expect(mergedVerified.contactType == .person)
+    #expect(mergedVerified.familyName == "山田")
+    #expect(mergedVerified.givenName == "太郎")
+    #expect(mergedVerified.organizationName == "ソニー")
+    #expect(mergedVerified.phoneticFamilyName == "ヤマダ")
+    #expect(mergedVerified.phoneticGivenName == "タロウ")
+    #expect(verifiedGroup.mergedPreview.displayName == expectedVerifiedPrimaryTitle)
+
+    // 4. In 3+-card groups where a truly nameless card wins survivorship and AbsorbedRank1 is a
+    // phonetic-only .person card, AbsorbedRank1 anchors person compatibility—blocking lower-ranked
+    // conflicting person/org cards while accepting lower-ranked verified same-reading donors.
+    let namelessPhotoSurvivor = makePhoneticPersonAnchorTestCard(
+      phones: extraJPPhone,
+      emails: ["a@example.jp", "b@example.jp", "c@example.jp", "d@example.jp"],
+      hasPhoto: true
+    )
+    let phoneticYamadaRank1 = makePhoneticPersonAnchorTestCard(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: extraJPPhone,
+      emails: ["a@example.jp", "b@example.jp", "c@example.jp", "d@example.jp"]
+    )
+    let threeCardOrgConflictGroup = ContactMerger.makeDuplicateGroup(
+      from: [namelessPhotoSurvivor, phoneticYamadaRank1, acmeOrgDonor],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let mergedThreeCardOrgConflict =
+      threeCardOrgConflictGroup.mergeOperation.survivorMutableContact
+    #expect(
+      threeCardOrgConflictGroup.mergeOperation.survivorIdentifier
+        == namelessPhotoSurvivor.identifier
+    )
+    #expect(mergedThreeCardOrgConflict.contactType == .person)
+    #expect(mergedThreeCardOrgConflict.organizationName.isEmpty)
+    #expect(mergedThreeCardOrgConflict.phoneticOrganizationName.isEmpty)
+    #expect(mergedThreeCardOrgConflict.phoneticFamilyName == "ヤマダ")
+    #expect(mergedThreeCardOrgConflict.phoneticGivenName == "タロウ")
+    #expect(threeCardOrgConflictGroup.mergedPreview.displayName == expectedYamadaPhoneticTitle)
+
+    let threeCardUnverifiedConflictGroup = ContactMerger.makeDuplicateGroup(
+      from: [namelessPhotoSurvivor, phoneticYamadaRank1, unverifiedSuzukiDonor],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let mergedThreeCardUnverified =
+      threeCardUnverifiedConflictGroup.mergeOperation.survivorMutableContact
+    #expect(mergedThreeCardUnverified.contactType == .person)
+    #expect(mergedThreeCardUnverified.givenName.isEmpty)
+    #expect(mergedThreeCardUnverified.familyName.isEmpty)
+    #expect(mergedThreeCardUnverified.organizationName.isEmpty)
+    #expect(mergedThreeCardUnverified.phoneticFamilyName == "ヤマダ")
+    #expect(mergedThreeCardUnverified.phoneticGivenName == "タロウ")
+    #expect(
+      threeCardUnverifiedConflictGroup.mergedPreview.displayName == expectedYamadaPhoneticTitle
+    )
+
+    let threeCardVerifiedEnrichGroup = ContactMerger.makeDuplicateGroup(
+      from: [namelessPhotoSurvivor, phoneticYamadaRank1, verifiedYamadaPrimaryDonor],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    let mergedThreeCardVerified =
+      threeCardVerifiedEnrichGroup.mergeOperation.survivorMutableContact
+    #expect(mergedThreeCardVerified.contactType == .person)
+    #expect(mergedThreeCardVerified.familyName == "山田")
+    #expect(mergedThreeCardVerified.givenName == "太郎")
+    #expect(mergedThreeCardVerified.organizationName == "ソニー")
+    #expect(mergedThreeCardVerified.phoneticFamilyName == "ヤマダ")
+    #expect(mergedThreeCardVerified.phoneticGivenName == "タロウ")
+    #expect(
+      threeCardVerifiedEnrichGroup.mergedPreview.displayName == expectedVerifiedPrimaryTitle
+    )
   }
 }
 

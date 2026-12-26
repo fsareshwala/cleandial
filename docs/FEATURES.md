@@ -275,14 +275,16 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   winning person card before
   compatible-donor backfill, anchoring `winningPersonNameCard` and `winningOrgNameCard` to the
   absorbed primary-person or primary/phonetic `.organization`
-  donor when a nameless or phonetic-only survivor absorbs an identity and preserving or
+  donor when a nameless survivor absorbs an identity (or when a phonetic-only `.person` survivor
+  absorbs a verified same-reading primary `.person` donor) and preserving or
   backfilling `phoneticOrganizationName`, compatible phonetic contact-person readings, and
   empty-component phonetic readings across primary and `phoneticOrganizationName`-identified
   `.organization` cards (including those with empty `organizationName` and primary contact-person
   fields), single-component `.person`, and `previousFamilyName`-, `nickname`-, and
   affix-only person merges
-  across both survivorship orders and **Winning Name** while clearing orphan phonetic-only
-  survivor fields, capturing `automaticDisplayName` after default
+  across both survivorship orders and **Winning Name** while clearing overridden phonetic
+  survivor fields when **Winning Name** selects a different identity, capturing
+  `automaticDisplayName` after default
   phonetic and `contactType`
   reconciliation, and reconciling phonetic/Furigana fields per matching name component from
   person- or organization-compatible donors only—or
@@ -328,15 +330,20 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,
   badges, and donor backfill, gates
   person-name attribute backfilling to compatible non-conflicting donors [seeding initial person
-  identity from the highest-ranked person-identity donor when the primary survivor has no primary
-  person/organization identity so lower-ranked conflicting cards in 3+-card groups never usurp
-  higher-ranked absorbed cards, clearing invisible-only
+  identity from the highest-ranked primary or phonetic-only person-identity card when the primary
+  survivor lacks primary person/organization fields—treating phonetic-only `.person` survivors and
+  `AbsorbedRank1` phonetic-only `.person` anchors behind truly nameless survivors as genuine person
+  anchors that block organization anchoring and suppress `organizationName` backfill unless primary
+  structured person/nickname fields are verified and populated—so lower-ranked conflicting cards in
+  3+-card groups never usurp higher-ranked absorbed cards, clearing invisible-only
   survivor name/scalar slots so they never block donor backfill, aligning partial-person
   `previousFamilyName`/`nickname`/affix/middle-name-only initial-or-prefix/employer-`organizationName`
   donor compatibility (expanding non-core initial/prefix `middleName` values and preserving
   `phoneticMiddleName` across expansions),
   phonetic-reading and unverified-orphan-phonetic conflict guards (seeding survivor/anchor
-  phonetic contact-person readings even when primary person fields are empty and requiring
+  phonetic person and contact-person readings even when primary person fields are empty—rejecting
+  unverified or conflicting primary/phonetic/organization donors while accepting verified
+  same-reading primary `.person` donors—and requiring
   matching organization and non-conflicting phonetic-organization identity before organization
   survivors absorb contact-person or company fields), one-sided generational suffix
   guards, single-component prefix/nickname guards, detachable-word-boundary unstructured
@@ -364,8 +371,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   treating whitespace- or invisible-format-only
   postal subfields as empty during subfield backfill and `isoCountryCode` preview fallback],
   symmetric `.organization` ↔ `.person`
-  `contactType` normalization [normalizing nameless or phonetic-only survivors to match absorbed
-  person or organization identities in 1:1 parity with **Winning Name**, normalizing org-only
+  `contactType` normalization [normalizing nameless survivors to match absorbed
+  person or organization identities in 1:1 parity with **Winning Name** while keeping
+  phonetic-only `.person` survivors and `AbsorbedRank1` phonetic-only `.person` anchors as
+  `.person`, normalizing org-only
   `.person`-typed survivors to `.organization` so backfilled contact-person fields never hijack
   the organization title, and preserving `contactType == .organization` on primary and
   phonetic-only `.organization` survivors—including those with contact-person or phonetic
