@@ -340,8 +340,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   matching organization and non-conflicting phonetic-organization identity before organization
   survivors absorb contact-person or company fields), one-sided generational suffix
   guards, single-component prefix/nickname guards, detachable-word-boundary unstructured
-  `givenName`/`familyName` decomposition (never slicing internal apostrophes, hyphens, or non-Kana
-  middle dots such as `"O'Neill"`, `"Jean-Luc"`, or `"Col·legi"`), period-delimited initial/surname
+  `givenName`/`familyName` decomposition and restructuring (never slicing internal apostrophes,
+  hyphens, or non-Kana middle dots such as `"O'Neill"`, `"Jean-Luc"`, or `"Col·legi"`, or treating
+  single-segment hyphenated `givenName` values as two detachable given+middle words, while clearing
+  subsumed `middleName` and empty-donor `phoneticMiddleName` slots when upgrading/backfilling
+  compound `givenName` values like `"Jean-Luc"` or multi-token/hyphenated `familyName` values like
+  `"Smith-Jones"` / `"Smith Jones"`), period-delimited initial/surname
   deduplication on dotted single-segment `givenName`/`middleName` values (`"J.R."`, `"J.Ewing"`),
   and
   punctuation-folded dakuten-preserving Kana component matching and middle-dot/cross-script token

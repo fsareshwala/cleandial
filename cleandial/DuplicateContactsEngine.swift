@@ -3336,6 +3336,7 @@ enum ContactMerger {
     var acceptedPhoneticGiven = ""
     var acceptedPhoneticMiddle = ""
     var acceptedPhoneticFamily = ""
+    var didSubsumeMiddleName = false
 
     func seedPhoneticPersonCompatibility(from card: CNContact?) {
       if let card {
@@ -3392,7 +3393,7 @@ enum ContactMerger {
         acceptedPhoneticGiven = dPGiven
       }
 
-      if acceptedPhoneticMiddle.isEmpty && !dPMiddle.isEmpty {
+      if !didSubsumeMiddleName && acceptedPhoneticMiddle.isEmpty && !dPMiddle.isEmpty {
         acceptedPhoneticMiddle = dPMiddle
       }
 
@@ -3780,6 +3781,8 @@ enum ContactMerger {
         return true
       }
 
+      var effRawTGiven = rawTGiven
+      var effRawDGiven = rawDGiven
       var effTGiven = tGiven
       var effTFamily = tFamily
       var effDGiven = dGiven
@@ -3793,6 +3796,7 @@ enum ContactMerger {
         ) {
           let foldedDetachedGiven = foldPersonComparisonToken(detachedGiven)
           if !foldedDetachedGiven.isEmpty {
+            effRawDGiven = detachedGiven
             effDGiven = foldedDetachedGiven
             effDFamily = effTFamily
           }
@@ -3805,6 +3809,7 @@ enum ContactMerger {
         ) {
           let foldedDetachedGiven = foldPersonComparisonToken(detachedGiven)
           if !foldedDetachedGiven.isEmpty {
+            effRawTGiven = detachedGiven
             effTGiven = foldedDetachedGiven
             effTFamily = effDFamily
           }
@@ -3921,17 +3926,37 @@ enum ContactMerger {
         return true
       }
 
-      let tGivenWords = effTGiven.split(separator: " ").map(String.init)
-      let dGivenWords = effDGiven.split(separator: " ").map(String.init)
-      if dGivenWords.count == 2 && tGivenWords.count == 1 {
-        if tokensOverlapInitialOrExact(tGivenWords[0], dGivenWords[0])
-          && (tMiddle.isEmpty || tokensOverlapInitialOrExact(tMiddle, dGivenWords[1]))
+      let tGivenSegments = splitPersonWordSegments(in: effRawTGiven)
+        .map { segment in
+          return foldPersonComparisonToken(segment.word)
+        }
+        .filter { folded in
+          if folded.isEmpty {
+            return false
+          } else {
+            return true
+          }
+        }
+      let dGivenSegments = splitPersonWordSegments(in: effRawDGiven)
+        .map { segment in
+          return foldPersonComparisonToken(segment.word)
+        }
+        .filter { folded in
+          if folded.isEmpty {
+            return false
+          } else {
+            return true
+          }
+        }
+      if dGivenSegments.count == 2 && tGivenSegments.count == 1 {
+        if tokensOverlapInitialOrExact(tGivenSegments[0], dGivenSegments[0])
+          && (tMiddle.isEmpty || tokensOverlapInitialOrExact(tMiddle, dGivenSegments[1]))
         {
           return true
         }
-      } else if tGivenWords.count == 2 && dGivenWords.count == 1 {
-        if tokensOverlapInitialOrExact(dGivenWords[0], tGivenWords[0])
-          && (dMiddle.isEmpty || tokensOverlapInitialOrExact(dMiddle, tGivenWords[1]))
+      } else if tGivenSegments.count == 2 && dGivenSegments.count == 1 {
+        if tokensOverlapInitialOrExact(dGivenSegments[0], tGivenSegments[0])
+          && (dMiddle.isEmpty || tokensOverlapInitialOrExact(dMiddle, tGivenSegments[1]))
         {
           return true
         }
@@ -3993,6 +4018,20 @@ enum ContactMerger {
       }
 
       return joined.split(separator: " ").map(String.init)
+    }
+
+    func personNameWordSegmentTokens(given: String, middle: String, family: String) -> [String] {
+      var segments: [String] = []
+      for field in [given, middle, family] {
+        for wordSegment in splitPersonWordSegments(in: field) {
+          let folded = foldPersonComparisonToken(wordSegment.word)
+          if !folded.isEmpty {
+            segments.append(folded)
+          }
+        }
+      }
+
+      return segments
     }
 
     func populatedNameFieldCount(given: String, middle: String, family: String) -> Int {
@@ -4169,7 +4208,7 @@ enum ContactMerger {
       && merged.isKeyAvailable(CNContactMiddleNameKey)
       && merged.isKeyAvailable(CNContactFamilyNameKey)
     if canReadAllPersonNameKeys {
-      let survivorTokens = personNameTokens(
+      let survivorSegments = personNameWordSegmentTokens(
         given: merged.givenName,
         middle: merged.middleName,
         family: merged.familyName
@@ -4179,7 +4218,7 @@ enum ContactMerger {
         middle: merged.middleName,
         family: merged.familyName
       )
-      if !survivorTokens.isEmpty {
+      if !survivorSegments.isEmpty {
         for donor in absorbed
         where donor.isKeyAvailable(CNContactGivenNameKey)
           && donor.isKeyAvailable(CNContactMiddleNameKey)
@@ -4189,7 +4228,7 @@ enum ContactMerger {
           let donorGiven = CountryCodeResolver.trimInvisibleAndWhitespace(donor.givenName)
           let donorMiddle = CountryCodeResolver.trimInvisibleAndWhitespace(donor.middleName)
           let donorFamily = CountryCodeResolver.trimInvisibleAndWhitespace(donor.familyName)
-          let donorTokens = personNameTokens(
+          let donorSegments = personNameWordSegmentTokens(
             given: donorGiven,
             middle: donorMiddle,
             family: donorFamily
@@ -4199,7 +4238,7 @@ enum ContactMerger {
             middle: donorMiddle,
             family: donorFamily
           )
-          if donorTokens == survivorTokens && donorFieldCount > survivorFieldCount {
+          if donorSegments == survivorSegments && donorFieldCount > survivorFieldCount {
             merged.givenName = donorGiven
             merged.middleName = donorMiddle
             merged.familyName = donorFamily
@@ -4356,6 +4395,76 @@ enum ContactMerger {
       return (cleaned, upgradedMiddle)
     }
 
+    func doesCompoundComponentSubsumeMiddle(
+      rawMiddle: String,
+      rawCompoundField: String,
+      atLeadingEdge: Bool
+    ) -> Bool {
+      let middleFolded = foldPersonComparisonToken(rawMiddle)
+      let middleTokens = middleFolded.split(separator: " ").map(String.init)
+      let compoundFolded = foldPersonComparisonToken(rawCompoundField)
+      let compoundTokens = compoundFolded.split(separator: " ").map(String.init)
+      guard !middleTokens.isEmpty && compoundTokens.count > middleTokens.count else {
+        return false
+      }
+
+      let edgeSlice: [String]
+      if atLeadingEdge {
+        edgeSlice = Array(compoundTokens.prefix(middleTokens.count))
+      } else {
+        edgeSlice = Array(compoundTokens.suffix(middleTokens.count))
+      }
+
+      if edgeSlice == middleTokens {
+        return true
+      }
+
+      if middleTokens.count == 1 {
+        let mToken = middleTokens[0]
+        let cToken = edgeSlice[0]
+        if isSingleLetterInitial(mToken) && cToken.count > 1 && cToken.hasPrefix(mToken) {
+          return true
+        }
+
+        if !containsKanaScalar(rawMiddle)
+          && !containsKanaScalar(rawCompoundField)
+          && cToken.count > mToken.count
+          && cToken.hasPrefix(mToken)
+          && canMatchAsAlphabeticPrefix(mToken, cToken)
+        {
+          return true
+        }
+      }
+
+      return false
+    }
+
+    func clearSubsumedMergedMiddleName(from donor: CNContact) {
+      guard
+        survivor.isKeyAvailable(CNContactMiddleNameKey),
+        merged.isKeyAvailable(CNContactMiddleNameKey)
+      else {
+        return
+      }
+
+      merged.middleName = ""
+      didSubsumeMiddleName = true
+      let donorPhoneticMiddle = safeString(
+        donor,
+        key: CNContactPhoneticMiddleNameKey
+      ) {
+        $0.phoneticMiddleName
+      }
+      if donorPhoneticMiddle.isEmpty {
+        acceptedPhoneticMiddle = ""
+        if survivor.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+        {
+          merged.phoneticMiddleName = ""
+        }
+      }
+    }
+
     if survivor.isKeyAvailable(CNContactGivenNameKey)
       && merged.isKeyAvailable(CNContactGivenNameKey)
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.givenName).isEmpty
@@ -4387,6 +4496,16 @@ enum ContactMerger {
           merged.givenName = candidate
           recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
+          if safeString(donor, key: CNContactMiddleNameKey, extractor: { $0.middleName }).isEmpty
+            && doesCompoundComponentSubsumeMiddle(
+              rawMiddle: currentMiddle,
+              rawCompoundField: candidate,
+              atLeadingEdge: false
+            )
+          {
+            clearSubsumedMergedMiddleName(from: donor)
+          }
+
           break
         }
       }
@@ -4397,6 +4516,9 @@ enum ContactMerger {
       && CountryCodeResolver.trimInvisibleAndWhitespace(merged.familyName).isEmpty
     {
       let currentGiven = mergedRawString(key: CNContactGivenNameKey) { $0.givenName }
+      let existingGivenTokens = foldPersonComparisonToken(currentGiven)
+        .split(separator: " ")
+        .map(String.init)
       let currentMiddle = mergedRawString(key: CNContactMiddleNameKey) { $0.middleName }
       let existingTokens = personNameTokens(
         given: currentGiven,
@@ -4405,7 +4527,19 @@ enum ContactMerger {
       )
       for donor in absorbed
       where donor.isKeyAvailable(CNContactFamilyNameKey) && isDonorPersonNameCompatible(donor) {
-        let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(donor.familyName)
+        let rawCandidate = CountryCodeResolver.trimInvisibleAndWhitespace(donor.familyName)
+        let candidate: String
+        if safeString(donor, key: CNContactGivenNameKey, extractor: { $0.givenName }).isEmpty,
+          let detachedFamily = detachLeadingMatchingPersonWords(
+            from: rawCandidate,
+            matchingPrefixTokens: existingGivenTokens
+          )
+        {
+          candidate = CountryCodeResolver.trimInvisibleAndWhitespace(detachedFamily)
+        } else {
+          candidate = rawCandidate
+        }
+
         let candidateTokens = foldPersonComparisonToken(candidate)
           .split(separator: " ")
           .map(String.init)
@@ -4415,6 +4549,16 @@ enum ContactMerger {
           merged.familyName = candidate
           recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
+          if safeString(donor, key: CNContactMiddleNameKey, extractor: { $0.middleName }).isEmpty
+            && doesCompoundComponentSubsumeMiddle(
+              rawMiddle: currentMiddle,
+              rawCompoundField: candidate,
+              atLeadingEdge: true
+            )
+          {
+            clearSubsumedMergedMiddleName(from: donor)
+          }
+
           break
         }
       }
@@ -4454,7 +4598,37 @@ enum ContactMerger {
           return tokensOverlapInitialOrExact(token, candidateFolded)
         }
 
-        if !candidateFolded.isEmpty && !duplicatesBoundary && !overlapsInterior {
+        let donorGiven = safeString(donor, key: CNContactGivenNameKey) { $0.givenName }
+        let donorFamily = safeString(donor, key: CNContactFamilyNameKey) { $0.familyName }
+        let subsumedByCompoundGiven =
+          doesCompoundComponentSubsumeMiddle(
+            rawMiddle: candidate,
+            rawCompoundField: currentGiven,
+            atLeadingEdge: false
+          )
+          && !doesCompoundComponentSubsumeMiddle(
+            rawMiddle: candidate,
+            rawCompoundField: donorGiven,
+            atLeadingEdge: false
+          )
+        let subsumedByCompoundFamily =
+          doesCompoundComponentSubsumeMiddle(
+            rawMiddle: candidate,
+            rawCompoundField: currentFamily,
+            atLeadingEdge: true
+          )
+          && !doesCompoundComponentSubsumeMiddle(
+            rawMiddle: candidate,
+            rawCompoundField: donorFamily,
+            atLeadingEdge: true
+          )
+        let subsumedByCompoundBoundary = subsumedByCompoundGiven || subsumedByCompoundFamily
+
+        if !candidateFolded.isEmpty
+          && !duplicatesBoundary
+          && !overlapsInterior
+          && !subsumedByCompoundBoundary
+        {
           merged.middleName = candidate
           recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
@@ -4514,6 +4688,16 @@ enum ContactMerger {
             if let upgradedMiddleFromGiven, canUpgradeMiddle {
               merged.middleName = upgradedMiddleFromGiven
               newlyAddedFieldCount += 1
+            } else if canUpgradeMiddle
+              && safeString(donor, key: CNContactMiddleNameKey, extractor: { $0.middleName })
+                .isEmpty
+              && doesCompoundComponentSubsumeMiddle(
+                rawMiddle: currentMiddle,
+                rawCompoundField: cleanedDonorGiven,
+                atLeadingEdge: false
+              )
+            {
+              clearSubsumedMergedMiddleName(from: donor)
             }
 
             break
@@ -5125,6 +5309,7 @@ enum ContactMerger {
             resolvedPhonetic = primarySourcePhonetic
           }
         } else if primarySourceName.isEmpty
+          && !(nameKey == CNContactMiddleNameKey && didSubsumeMiddleName)
           && (cardHasPrimaryPersonOrOrgIdentity(primarySource)
             || !hasMergedPrimaryPersonOrOrgIdentity()
             || isCardCompatibleWithMergedOrganization(primarySource))
@@ -5446,7 +5631,8 @@ enum ContactMerger {
           curPGiven = dPGiven
         }
 
-        if mergedMiddle.isEmpty
+        if !didSubsumeMiddleName
+          && mergedMiddle.isEmpty
           && dMiddle.isEmpty
           && curPMiddle.isEmpty
           && !dPMiddle.isEmpty
@@ -5834,6 +6020,7 @@ enum ContactMerger {
     if let preferredNameID = reconciledPreferredNameSourceID,
       let nameSource = allGroupCards.first(where: { return $0.identifier == preferredNameID })
     {
+      didSubsumeMiddleName = false
       let sourcePrefix = safeString(nameSource, key: CNContactNamePrefixKey) { $0.namePrefix }
       let sourceGiven = safeString(nameSource, key: CNContactGivenNameKey) { $0.givenName }
       let sourceMiddle = safeString(nameSource, key: CNContactMiddleNameKey) { $0.middleName }

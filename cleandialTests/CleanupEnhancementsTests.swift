@@ -20697,6 +20697,343 @@ struct CleanupEnhancementsTests {
     #expect(mergedMiddleExpand.middleName == "Marie")
     #expect(mergedMiddleExpand.phoneticMiddleName == "マリー")
   }
+
+  @Test
+  func compoundGivenAndMultiTokenFamilyBackfillsSubsumeMiddleTokensAndPreserveHyphenatedGivenSegments()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0196")
+      )
+    ]
+
+    func makeCompoundNameCard(
+      namePrefix: String = "",
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      nickname: String = "",
+      phoneticGivenName: String = "",
+      phoneticMiddleName: String = "",
+      phoneticFamilyName: String = "",
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = .person
+      mutable.namePrefix = namePrefix
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.nickname = nickname
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticMiddleName = phoneticMiddleName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneNumbers = sharedPhone
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Compound givenName upgrades/backfills ("Jean-Luc") subsume matching trailing middleName
+    // ("Luc" or "L.") and clear orphan phoneticMiddleName when donor's middleName is empty.
+    let jInitialLucPicardPhoto = makeCompoundNameCard(
+      givenName: "J.",
+      middleName: "Luc",
+      familyName: "Picard",
+      phoneticMiddleName: "リュック",
+      hasPhoto: true
+    )
+    let jeanLucPicardDonor = makeCompoundNameCard(
+      givenName: "Jean-Luc",
+      familyName: "Picard",
+      phoneticGivenName: "ジャン＝リュック",
+      phoneticFamilyName: "ピカード"
+    )
+    let upgradeFullMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialLucPicardPhoto, jeanLucPicardDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(upgradeFullMiddleGroup.confidence == .high)
+    let mergedUpgradeFullMiddle = upgradeFullMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedUpgradeFullMiddle.givenName == "Jean-Luc")
+    #expect(mergedUpgradeFullMiddle.middleName.isEmpty)
+    #expect(mergedUpgradeFullMiddle.familyName == "Picard")
+    #expect(mergedUpgradeFullMiddle.phoneticGivenName == "ジャン＝リュック")
+    #expect(mergedUpgradeFullMiddle.phoneticMiddleName.isEmpty)
+    #expect(mergedUpgradeFullMiddle.phoneticFamilyName == "ピカード")
+    #expect(upgradeFullMiddleGroup.mergedPreview.displayName == "Jean-Luc Picard")
+
+    let jInitialLInitialPicardPhoto = makeCompoundNameCard(
+      givenName: "J.",
+      middleName: "L.",
+      familyName: "Picard",
+      hasPhoto: true
+    )
+    let upgradeInitialMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jInitialLInitialPicardPhoto, jeanLucPicardDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(upgradeInitialMiddleGroup.confidence == .high)
+    let mergedUpgradeInitialMiddle = upgradeInitialMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedUpgradeInitialMiddle.givenName == "Jean-Luc")
+    #expect(mergedUpgradeInitialMiddle.middleName.isEmpty)
+    #expect(mergedUpgradeInitialMiddle.familyName == "Picard")
+    #expect(upgradeInitialMiddleGroup.mergedPreview.displayName == "Jean-Luc Picard")
+
+    let emptyGivenLucPicardPhoto = makeCompoundNameCard(
+      middleName: "Luc",
+      familyName: "Picard",
+      phoneticMiddleName: "リュック",
+      hasPhoto: true
+    )
+    let backfillGivenFullMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [emptyGivenLucPicardPhoto, jeanLucPicardDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(backfillGivenFullMiddleGroup.confidence == .high)
+    let mergedBackfillGivenFull = backfillGivenFullMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedBackfillGivenFull.givenName == "Jean-Luc")
+    #expect(mergedBackfillGivenFull.middleName.isEmpty)
+    #expect(mergedBackfillGivenFull.familyName == "Picard")
+    #expect(mergedBackfillGivenFull.phoneticMiddleName.isEmpty)
+    #expect(backfillGivenFullMiddleGroup.mergedPreview.displayName == "Jean-Luc Picard")
+
+    let emptyGivenLInitialPicardPhoto = makeCompoundNameCard(
+      middleName: "L.",
+      familyName: "Picard",
+      hasPhoto: true
+    )
+    let backfillGivenInitialMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [emptyGivenLInitialPicardPhoto, jeanLucPicardDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(backfillGivenInitialMiddleGroup.confidence == .high)
+    let mergedBackfillGivenInitial =
+      backfillGivenInitialMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedBackfillGivenInitial.givenName == "Jean-Luc")
+    #expect(mergedBackfillGivenInitial.middleName.isEmpty)
+    #expect(mergedBackfillGivenInitial.familyName == "Picard")
+
+    // Single-token givenName expansions ("Jeffrey") never falsely subsume a distinct middle initial ("J.").
+    let jjAbramsPhoto = makeCompoundNameCard(
+      givenName: "J.",
+      middleName: "J.",
+      familyName: "Abrams",
+      hasPhoto: true
+    )
+    let jeffreyAbramsDonor = makeCompoundNameCard(
+      givenName: "Jeffrey",
+      familyName: "Abrams"
+    )
+    let jjAbramsGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jjAbramsPhoto, jeffreyAbramsDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jjAbramsGroup.confidence == .high)
+    #expect(jjAbramsGroup.mergeOperation.survivorMutableContact.givenName == "Jeffrey")
+    #expect(jjAbramsGroup.mergeOperation.survivorMutableContact.middleName == "J.")
+    #expect(jjAbramsGroup.mergeOperation.survivorMutableContact.familyName == "Abrams")
+
+    // 2. Symmetrically, multi-token or hyphenated familyName backfills ("Smith-Jones",
+    // "Smith Jones") subsume matching leading middleName ("Smith" or "S.").
+    let sarahSmithMiddlePhoto = makeCompoundNameCard(
+      givenName: "Sarah",
+      middleName: "Smith",
+      phoneticMiddleName: "スミス",
+      hasPhoto: true
+    )
+    let sarahSmithJonesHyphenDonor = makeCompoundNameCard(
+      givenName: "Sarah",
+      familyName: "Smith-Jones",
+      phoneticFamilyName: "スミス＝ジョーンズ"
+    )
+    let hyphenFamilyFullMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sarahSmithMiddlePhoto, sarahSmithJonesHyphenDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(hyphenFamilyFullMiddleGroup.confidence == .high)
+    let mergedHyphenFamilyFull = hyphenFamilyFullMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedHyphenFamilyFull.givenName == "Sarah")
+    #expect(mergedHyphenFamilyFull.middleName.isEmpty)
+    #expect(mergedHyphenFamilyFull.familyName == "Smith-Jones")
+    #expect(mergedHyphenFamilyFull.phoneticMiddleName.isEmpty)
+    #expect(mergedHyphenFamilyFull.phoneticFamilyName == "スミス＝ジョーンズ")
+    #expect(hyphenFamilyFullMiddleGroup.mergedPreview.displayName == "Sarah Smith-Jones")
+
+    let sarahSInitialMiddlePhoto = makeCompoundNameCard(
+      givenName: "Sarah",
+      middleName: "S.",
+      hasPhoto: true
+    )
+    let hyphenFamilyInitialMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sarahSInitialMiddlePhoto, sarahSmithJonesHyphenDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(hyphenFamilyInitialMiddleGroup.confidence == .high)
+    let mergedHyphenFamilyInitial =
+      hyphenFamilyInitialMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedHyphenFamilyInitial.givenName == "Sarah")
+    #expect(mergedHyphenFamilyInitial.middleName.isEmpty)
+    #expect(mergedHyphenFamilyInitial.familyName == "Smith-Jones")
+
+    let sarahSmithJonesSpaceDonor = makeCompoundNameCard(
+      givenName: "Sarah",
+      familyName: "Smith Jones"
+    )
+    let spaceFamilyFullMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sarahSmithMiddlePhoto, sarahSmithJonesSpaceDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(spaceFamilyFullMiddleGroup.confidence == .high)
+    let mergedSpaceFamilyFull = spaceFamilyFullMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedSpaceFamilyFull.givenName == "Sarah")
+    #expect(mergedSpaceFamilyFull.middleName.isEmpty)
+    #expect(mergedSpaceFamilyFull.familyName == "Smith Jones")
+    #expect(spaceFamilyFullMiddleGroup.mergedPreview.displayName == "Sarah Smith Jones")
+
+    let spaceFamilyInitialMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sarahSInitialMiddlePhoto, sarahSmithJonesSpaceDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(spaceFamilyInitialMiddleGroup.confidence == .high)
+    let mergedSpaceFamilyInitial =
+      spaceFamilyInitialMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedSpaceFamilyInitial.givenName == "Sarah")
+    #expect(mergedSpaceFamilyInitial.middleName.isEmpty)
+    #expect(mergedSpaceFamilyInitial.familyName == "Smith Jones")
+
+    // Single-token familyName backfills ("Johnson") never falsely subsume a middle initial ("J.").
+    let sarahJMiddlePhoto = makeCompoundNameCard(
+      givenName: "Sarah",
+      middleName: "J.",
+      hasPhoto: true
+    )
+    let sarahJohnsonDonor = makeCompoundNameCard(
+      givenName: "Sarah",
+      familyName: "Johnson"
+    )
+    let sarahJohnsonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [sarahJMiddlePhoto, sarahJohnsonDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(sarahJohnsonGroup.confidence == .high)
+    #expect(sarahJohnsonGroup.mergeOperation.survivorMutableContact.givenName == "Sarah")
+    #expect(sarahJohnsonGroup.mergeOperation.survivorMutableContact.middleName == "J.")
+    #expect(sarahJohnsonGroup.mergeOperation.survivorMutableContact.familyName == "Johnson")
+
+    // 3. Single-segment hyphenated givenName ("Jean-Luc") is never split into givenName="Jean",
+    // middleName="Luc" or equated with "Jean Picard" to absorb affixes/nicknames.
+    let jeanLucSurvivorPhoto = makeCompoundNameCard(
+      givenName: "Jean-Luc",
+      familyName: "Picard",
+      hasPhoto: true
+    )
+    let jeanMiddleLucDonor = makeCompoundNameCard(
+      namePrefix: "Dr.",
+      givenName: "Jean",
+      middleName: "Luc",
+      familyName: "Picard",
+      nickname: "Johnny"
+    )
+    let hyphenVsSplitMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jeanLucSurvivorPhoto, jeanMiddleLucDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(hyphenVsSplitMiddleGroup.confidence == .needsReview)
+    let mergedHyphenVsSplit = hyphenVsSplitMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedHyphenVsSplit.givenName == "Jean-Luc")
+    #expect(mergedHyphenVsSplit.middleName.isEmpty)
+    #expect(mergedHyphenVsSplit.familyName == "Picard")
+    #expect(mergedHyphenVsSplit.namePrefix.isEmpty)
+    #expect(mergedHyphenVsSplit.nickname.isEmpty)
+
+    let unstructuredJeanLucPhoto = makeCompoundNameCard(
+      givenName: "Jean-Luc Picard",
+      hasPhoto: true
+    )
+    let unstructuredVsSplitMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [unstructuredJeanLucPhoto, jeanMiddleLucDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(unstructuredVsSplitMiddleGroup.confidence == .needsReview)
+    #expect(
+      unstructuredVsSplitMiddleGroup.mergeOperation.survivorMutableContact.givenName
+        == "Jean-Luc Picard"
+    )
+    #expect(unstructuredVsSplitMiddleGroup.mergeOperation.survivorMutableContact.middleName.isEmpty)
+
+    let unstructuredVsHyphenStructuredGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [unstructuredJeanLucPhoto, jeanLucPicardDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(unstructuredVsHyphenStructuredGroup.confidence == .high)
+    #expect(
+      unstructuredVsHyphenStructuredGroup.mergeOperation.survivorMutableContact.givenName
+        == "Jean-Luc"
+    )
+    #expect(
+      unstructuredVsHyphenStructuredGroup.mergeOperation.survivorMutableContact.middleName.isEmpty
+    )
+    #expect(
+      unstructuredVsHyphenStructuredGroup.mergeOperation.survivorMutableContact.familyName
+        == "Picard"
+    )
+
+    let jeanPicardPlainPhoto = makeCompoundNameCard(
+      givenName: "Jean",
+      familyName: "Picard",
+      hasPhoto: true
+    )
+    let jeanLucWithAffixesDonor = makeCompoundNameCard(
+      namePrefix: "Capt.",
+      givenName: "Jean-Luc",
+      familyName: "Picard",
+      nickname: "JL"
+    )
+    let jeanVsJeanLucGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jeanPicardPlainPhoto, jeanLucWithAffixesDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(jeanVsJeanLucGroup.confidence == .needsReview)
+    let mergedJeanVsJeanLuc = jeanVsJeanLucGroup.mergeOperation.survivorMutableContact
+    #expect(mergedJeanVsJeanLuc.givenName == "Jean")
+    #expect(mergedJeanVsJeanLuc.middleName.isEmpty)
+    #expect(mergedJeanVsJeanLuc.familyName == "Picard")
+    #expect(mergedJeanVsJeanLuc.namePrefix.isEmpty)
+    #expect(mergedJeanVsJeanLuc.nickname.isEmpty)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
