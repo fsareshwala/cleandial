@@ -1,5 +1,49 @@
 import SwiftUI
 
+// MARK: - Inset-Grouped Dashboard Card Metrics
+
+enum DashboardCardStyle {
+  /// Continuous corner radius matching `.insetGrouped` `List` / `Form` section cards
+  /// (`26pt` on iOS 26+, `16pt` on iOS 17–25) so card backgrounds and borders never clip.
+  static var cornerRadius: CGFloat {
+    if #available(iOS 26.0, *) {
+      return 26
+    } else {
+      return 16
+    }
+  }
+
+  /// Continuous corner radius for the compact inline Undo banner (`26pt` on iOS 26+ to match
+  /// `.insetGrouped` section clipping, `14pt` on iOS 17–25).
+  static var undoBannerCornerRadius: CGFloat {
+    if #available(iOS 26.0, *) {
+      return 26
+    } else {
+      return 14
+    }
+  }
+
+  /// Minimum height for the inline Undo banner (`52pt` on iOS 26+ so `26pt` continuous corners
+  /// are never clamped smaller than the section's `26pt` mask; `0` on iOS 17–25).
+  static var undoBannerMinHeight: CGFloat {
+    if #available(iOS 26.0, *) {
+      return 52
+    } else {
+      return 0
+    }
+  }
+
+  /// Extra top padding applied when `AccountFilterBar` is the topmost view in the `.insetGrouped`
+  /// dashboard section so the `26pt` section corner mask on iOS 26+ never clips the capsule pill.
+  static var accountFilterTopClearance: CGFloat {
+    if #available(iOS 26.0, *) {
+      return 10
+    } else {
+      return 0
+    }
+  }
+}
+
 // MARK: - Account Container Filter Pill
 
 struct AccountFilterBar: View {
@@ -131,7 +175,7 @@ struct HealthSummaryCard: View {
     .padding(14)
     .background(
       Color(uiColor: .secondarySystemGroupedBackground),
-      in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+      in: RoundedRectangle(cornerRadius: DashboardCardStyle.cornerRadius, style: .continuous)
     )
   }
 
@@ -277,16 +321,20 @@ private struct SmartTileButton: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         Color(uiColor: .secondarySystemGroupedBackground),
-        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        in: tileShape
       )
       .overlay {
         tileBorder
       }
-      .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .contentShape(tileShape)
     }
     .buttonStyle(.plain)
     .accessibilityLabel("\(category.title), \(count)")
     .accessibilityValue(selectionAccessibilityValue)
+  }
+
+  private var tileShape: RoundedRectangle {
+    RoundedRectangle(cornerRadius: DashboardCardStyle.cornerRadius, style: .continuous)
   }
 
   private var selectionAccessibilityValue: String {
@@ -300,10 +348,10 @@ private struct SmartTileButton: View {
   @ViewBuilder
   private var tileBorder: some View {
     if isSelected {
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
+      tileShape
         .strokeBorder(category.tintColor, lineWidth: 2)
     } else {
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
+      tileShape
         .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
     }
   }

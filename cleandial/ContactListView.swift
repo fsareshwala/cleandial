@@ -382,6 +382,7 @@ struct ContactListView: View {
               viewModel.setSelectedContainerID(containerID)
             }
           )
+          .padding(.top, DashboardCardStyle.accountFilterTopClearance)
         }
 
         HealthSummaryCard(
@@ -469,9 +470,13 @@ struct ContactListView: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
+    .frame(minHeight: DashboardCardStyle.undoBannerMinHeight)
     .background(
       Color(uiColor: .secondarySystemGroupedBackground),
-      in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+      in: RoundedRectangle(
+        cornerRadius: DashboardCardStyle.undoBannerCornerRadius,
+        style: .continuous
+      )
     )
   }
 

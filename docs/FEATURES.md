@@ -25,14 +25,18 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 - Header renders `AccountFilterBar` (`§13`), `HealthSummaryCard` (`AddressBookHealth` ring over
   `max(totalContacts, totalContactCards, issueCount)`, capped at 99% while unignored issues remain,
   scan spinner, monospaced exact-card-count summary), **Undo** banner (`§13`), dismissible
-  `ios-shared` `AppRating.RatingPromptCardView` once `RatingPromptStore.isEligible(where:)` passes
-  (`minimumEventCount: 1` + `addressBookHealth.percentage >= 95`, preserving
-  `"cleandial.rating.hasCompletedCleanup"` and `"cleandial.rating.hasDismissedBanner"`: **Rate on
-  App Store** opens `AppLinks.appStoreWriteReview` and logs `.tapRateApp(source: "banner")`; **Not
-  Now** / `xmark` logs `.dismissRatingBanner` and persists dismissal), and `SmartTileGrid` over
-  `actionableCategories` (`CleanupCategory` `count > 0`: `Format Numbers` [**Default**],
-  `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`; 1-tile full-width span,
-  0-count hidden).
+  `ios-shared` `AppRating.RatingPromptCardView` (`1.2.1+`) once
+  `RatingPromptStore.isEligible(where:)` passes (`minimumEventCount: 1` +
+  `addressBookHealth.percentage >= 95`, preserving `"cleandial.rating.hasCompletedCleanup"` and
+  `"cleandial.rating.hasDismissedBanner"`: **Rate on App Store** opens `AppLinks.appStoreWriteReview`
+  and logs `.tapRateApp(source: "banner")`; **Not Now** / `xmark` logs `.dismissRatingBanner` and
+  persists dismissal), and `SmartTileGrid` over `actionableCategories` (`CleanupCategory`
+  `count > 0`: `Format Numbers` [**Default**], `Country Codes`, `Duplicates`, `Invalid`,
+  `Card Polish`, `Incomplete`; 1-tile full-width span, 0-count hidden). `DashboardCardStyle` aligns
+  `HealthSummaryCard`, the **Undo** banner (`minHeight: 52` on iOS 26+), `RatingPromptCardView`,
+  and `SmartTileGrid` tiles (`26pt` continuous corners on iOS 26+, `16pt` / `14pt` on iOS 17–25)
+  plus `AccountFilterBar` top inset clearance (`10pt` on iOS 26+) so `.insetGrouped` `26pt`
+  section masks never clip card corners, borders, or filter pills.
 - At 0 items, `selectedCategory` auto-advances (or hides grid for `"All Clean"`) and clears search.
   `.searchable` filters across all 6 categories by name, email (ignoring invisible
   directional/zero-width marks),

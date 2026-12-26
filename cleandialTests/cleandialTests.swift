@@ -4,7 +4,9 @@ import FirebaseAnalytics
 import Foundation
 import OtherApps
 import PhoneNumberKit
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import cleandial
 
@@ -1865,6 +1867,113 @@ struct SupportingTypesTests {
     #expect(CleanupCategory.invalidContacts.title == "Invalid")
     #expect(CleanupCategory.cardPolish.title == "Card Polish")
     #expect(CleanupCategory.incompleteCards.title == "Incomplete")
+  }
+
+  @MainActor
+  @Test func dashboardCardStyleAndRatingPromptMatchInsetGroupedCornerRadius() {
+    #expect(DashboardCardStyle.cornerRadius == RatingPromptCardView.defaultCornerRadius)
+
+    if #available(iOS 26.0, *) {
+      #expect(DashboardCardStyle.cornerRadius == 26)
+      #expect(RatingPromptCardView.defaultCornerRadius == 26)
+      #expect(DashboardCardStyle.undoBannerCornerRadius == 26)
+      #expect(DashboardCardStyle.undoBannerMinHeight == 52)
+      #expect(DashboardCardStyle.accountFilterTopClearance == 10)
+    } else {
+      #expect(DashboardCardStyle.cornerRadius == 16)
+      #expect(RatingPromptCardView.defaultCornerRadius == 16)
+      #expect(DashboardCardStyle.undoBannerCornerRadius == 14)
+      #expect(DashboardCardStyle.undoBannerMinHeight == 0)
+      #expect(DashboardCardStyle.accountFilterTopClearance == 0)
+    }
+
+    let ratingCard = RatingPromptCardView(
+      title: "Contacts looking clean!",
+      message: "Rate Clean Dial.",
+      onRate: {},
+      onDismiss: {}
+    )
+    #expect(ratingCard.cornerRadius == DashboardCardStyle.cornerRadius)
+
+    let containers = [
+      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 42),
+      ContactAccountContainer(id: "local", name: "On My Device", type: .local, contactCount: 10),
+    ]
+    let health = AddressBookHealth(totalContacts: 50, pendingFormatCount: 2, invalidCount: 0)
+
+    let singleTileDashboard = List {
+      Section {
+        VStack(spacing: 12) {
+          AccountFilterBar(
+            containers: containers,
+            selectedContainerID: nil,
+            onSelectContainer: { _ in }
+          )
+          .padding(.top, DashboardCardStyle.accountFilterTopClearance)
+
+          HealthSummaryCard(
+            health: health,
+            isLoading: false,
+            hasCompletedInitialLoad: true
+          )
+
+          ratingCard
+
+          SmartTileGrid(
+            categories: [.formatNumbers],
+            selectedCategory: .formatNumbers,
+            countForCategory: { _ in 2 },
+            onSelect: { _ in }
+          )
+        }
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+        .listRowBackground(Color.clear)
+      }
+    }
+    .listStyle(.insetGrouped)
+
+    let singleController = UIHostingController(rootView: singleTileDashboard)
+    singleController.loadViewIfNeeded()
+    let singleSize = singleController.sizeThatFits(in: CGSize(width: 390, height: 700))
+    #expect(singleSize.width > 0)
+    #expect(singleSize.height > 0)
+
+    let multiTileDashboard = List {
+      Section {
+        VStack(spacing: 12) {
+          AccountFilterBar(
+            containers: containers,
+            selectedContainerID: nil,
+            onSelectContainer: { _ in }
+          )
+          .padding(.top, DashboardCardStyle.accountFilterTopClearance)
+
+          HealthSummaryCard(
+            health: health,
+            isLoading: false,
+            hasCompletedInitialLoad: true
+          )
+
+          ratingCard
+
+          SmartTileGrid(
+            categories: [.formatNumbers, .duplicates],
+            selectedCategory: .formatNumbers,
+            countForCategory: { _ in 2 },
+            onSelect: { _ in }
+          )
+        }
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+        .listRowBackground(Color.clear)
+      }
+    }
+    .listStyle(.insetGrouped)
+
+    let multiController = UIHostingController(rootView: multiTileDashboard)
+    multiController.loadViewIfNeeded()
+    let multiSize = multiController.sizeThatFits(in: CGSize(width: 390, height: 700))
+    #expect(multiSize.width > 0)
+    #expect(multiSize.height > 0)
   }
 }
 
