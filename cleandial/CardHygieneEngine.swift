@@ -1,4 +1,5 @@
 import Contacts
+import CryptoKit
 import Foundation
 import PhoneNumberKit
 
@@ -1692,6 +1693,7 @@ enum IncompleteCardsEngine {
         summary = "Tap Edit to add a name, or select to remove"
       }
 
+      let signature = makeNamelessStateSignature(for: contact, primaryPoint: primaryPoint)
       return IncompleteCardItem(
         id: contact.identifier,
         contact: contact,
@@ -1700,7 +1702,7 @@ enum IncompleteCardsEngine {
         detailSummary: summary,
         initials: "#",
         avatarColorIndex: Contact.makeAvatarColorIndex(for: primaryPoint),
-        stateSignature: "nameless|\(primaryPoint)",
+        stateSignature: signature,
         isChecked: false
       )
     }
@@ -1724,6 +1726,280 @@ enum IncompleteCardsEngine {
     }
 
     return nil
+  }
+
+  private static func encodeSignatureAtom(_ value: String) -> String {
+    return "\(value.utf8.count):\(value)"
+  }
+
+  private static func sha256Hex(for data: Data) -> String {
+    let digest = SHA256.hash(data: data)
+    var hex = ""
+    hex.reserveCapacity(64)
+    for byte in digest {
+      hex += String(format: "%02x", byte)
+    }
+
+    return hex
+  }
+
+  private static func serializeBirthdayComponents(_ components: DateComponents) -> String {
+    let calendarID: String
+    if let calendar = components.calendar {
+      calendarID = String(describing: calendar.identifier)
+    } else {
+      calendarID = "nil"
+    }
+
+    let leap: String
+    if components.isLeapMonth == true {
+      leap = "leap"
+    } else {
+      leap = "std"
+    }
+
+    let era: String
+    if hasDefinedDateComponent(components.era), let eraValue = components.era {
+      era = "\(eraValue)"
+    } else {
+      era = ""
+    }
+
+    let year: String
+    if hasDefinedDateComponent(components.year), let yearValue = components.year {
+      year = "\(yearValue)"
+    } else {
+      year = ""
+    }
+
+    let month: String
+    if hasDefinedDateComponent(components.month), let monthValue = components.month {
+      month = "\(monthValue)"
+    } else {
+      month = ""
+    }
+
+    let day: String
+    if hasDefinedDateComponent(components.day), let dayValue = components.day {
+      day = "\(dayValue)"
+    } else {
+      day = ""
+    }
+
+    return "\(encodeSignatureAtom(calendarID)),\(leap),\(era),\(year),\(month),\(day)"
+  }
+
+  private static func makeNamelessStateSignature(
+    for contact: CNContact,
+    primaryPoint: String
+  ) -> String {
+    var tokens: [String] = ["nameless", encodeSignatureAtom(primaryPoint)]
+    if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
+      tokens.append("type=org")
+    }
+
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
+      for entry in contact.phoneNumbers {
+        let sanitized = CountryCodeResolver.sanitizeRawPhoneString(entry.value.stringValue)
+        if !sanitized.isEmpty {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          tokens.append(
+            "phone=\(encodeSignatureAtom(label)),\(encodeSignatureAtom(sanitized))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactEmailAddressesKey) {
+      for entry in contact.emailAddresses {
+        let cleaned = CountryCodeResolver.cleanEmailOrURLString(String(entry.value))
+        if !cleaned.isEmpty {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          tokens.append(
+            "email=\(encodeSignatureAtom(label)),\(encodeSignatureAtom(cleaned))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactPostalAddressesKey) {
+      for entry in contact.postalAddresses {
+        let addr = entry.value
+        let subfields = [
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.street),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.subLocality),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.city),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.subAdministrativeArea),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.state),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.postalCode),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.country),
+          CountryCodeResolver.trimInvisibleAndWhitespace(addr.isoCountryCode),
+        ]
+        let hasNonEmptySubfield = subfields.contains { field in
+          if field.isEmpty {
+            return false
+          } else {
+            return true
+          }
+        }
+
+        if hasNonEmptySubfield {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let encodedSubfields = subfields.map { encodeSignatureAtom($0) }.joined(separator: ",")
+          tokens.append("postal=\(encodeSignatureAtom(label)),\(encodedSubfields)")
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactUrlAddressesKey) {
+      for entry in contact.urlAddresses {
+        let rawURL = String(entry.value)
+        if CountryCodeResolver.canonicalNonEmptyURLKey(rawURL) != nil {
+          let cleanedURL = CountryCodeResolver.cleanEmailOrURLString(rawURL)
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          tokens.append(
+            "url=\(encodeSignatureAtom(label)),\(encodeSignatureAtom(cleanedURL))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactSocialProfilesKey) {
+      for entry in contact.socialProfiles {
+        let profile = entry.value
+        if isNonEmptySocialProfile(profile) {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let service = CountryCodeResolver.trimInvisibleAndWhitespace(profile.service)
+          let username = CountryCodeResolver.trimInvisibleAndWhitespace(profile.username)
+          let urlString = CountryCodeResolver.cleanEmailOrURLString(profile.urlString)
+          let userIdentifier = CountryCodeResolver.trimInvisibleAndWhitespace(
+            profile.userIdentifier
+          )
+          let encodedParts = [label, service, username, urlString, userIdentifier]
+            .map { encodeSignatureAtom($0) }
+            .joined(separator: ",")
+          tokens.append("social=\(encodedParts)")
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactInstantMessageAddressesKey) {
+      for entry in contact.instantMessageAddresses {
+        let im = entry.value
+        if isNonEmptyInstantMessage(im) {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let service = CountryCodeResolver.trimInvisibleAndWhitespace(im.service)
+          let username = CountryCodeResolver.trimInvisibleAndWhitespace(im.username)
+          let encodedParts = [label, service, username]
+            .map { encodeSignatureAtom($0) }
+            .joined(separator: ",")
+          tokens.append("im=\(encodedParts)")
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactBirthdayKey),
+      let birthday = contact.birthday,
+      isNonEmptyBirthdayComponents(birthday)
+    {
+      tokens.append("bday=\(serializeBirthdayComponents(birthday))")
+    }
+
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey),
+      let altBirthday = contact.nonGregorianBirthday,
+      isNonEmptyBirthdayComponents(altBirthday)
+    {
+      tokens.append("altBday=\(serializeBirthdayComponents(altBirthday))")
+    }
+
+    if contact.isKeyAvailable(CNContactDatesKey) {
+      for entry in contact.dates {
+        let dateValue = entry.value
+        if dateValue.year != NSDateComponentUndefined
+          || dateValue.month != NSDateComponentUndefined
+          || dateValue.day != NSDateComponentUndefined
+        {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let calendarID: String
+          if let calendar = dateValue.calendar {
+            calendarID = String(describing: calendar.identifier)
+          } else {
+            calendarID = "nil"
+          }
+
+          let leap: String
+          if dateValue.isLeapMonth {
+            leap = "leap"
+          } else {
+            leap = "std"
+          }
+
+          let era: String
+          if dateValue.era != NSDateComponentUndefined {
+            era = "\(dateValue.era)"
+          } else {
+            era = ""
+          }
+
+          let year: String
+          if dateValue.year != NSDateComponentUndefined {
+            year = "\(dateValue.year)"
+          } else {
+            year = ""
+          }
+
+          let month: String
+          if dateValue.month != NSDateComponentUndefined {
+            month = "\(dateValue.month)"
+          } else {
+            month = ""
+          }
+
+          let day: String
+          if dateValue.day != NSDateComponentUndefined {
+            day = "\(dateValue.day)"
+          } else {
+            day = ""
+          }
+
+          tokens.append(
+            "date=\(encodeSignatureAtom(label)),\(encodeSignatureAtom(calendarID)),\(leap),\(era),\(year),\(month),\(day)"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactRelationsKey) {
+      for entry in contact.contactRelations {
+        if isNonEmptyContactRelation(entry.value) {
+          let label = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
+          let name = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.name)
+          tokens.append(
+            "rel=\(encodeSignatureAtom(label)),\(encodeSignatureAtom(name))"
+          )
+        }
+      }
+    }
+
+    if contact.isKeyAvailable(CNContactImageDataAvailableKey) && contact.imageDataAvailable {
+      tokens.append("imgAvail=1")
+    }
+
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
+      let thumbnailData = contact.thumbnailImageData,
+      !thumbnailData.isEmpty
+    {
+      tokens.append("thumb=\(thumbnailData.count):\(sha256Hex(for: thumbnailData))")
+    }
+
+    if contact.isKeyAvailable(CNContactImageDataKey),
+      let imageData = contact.imageData,
+      !imageData.isEmpty
+    {
+      tokens.append("img=\(imageData.count):\(sha256Hex(for: imageData))")
+    }
+
+    return tokens.joined(separator: "|")
   }
 
   private static func makeUnreachableStateSignature(

@@ -13394,4 +13394,464 @@ struct CleanupEnhancementsTests {
       store.savedPhoneUpdateBatches[0].map(\.replacementPhoneNumber) == ["+1 202-555-0144"]
     )
   }
+
+  @MainActor
+  @Test
+  func namelessIncompleteStateSignatureTracksAllContactPointsAndRichMetadataAcrossExternalEdits()
+    async throws
+  {
+    let baseNameless = makeTestCNContact(
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0150")]
+    )
+    let baseItem = try #require(IncompleteCardsEngine.detectItems(from: [baseNameless]).first)
+    #expect(baseItem.kind == .namelessContact)
+
+    func signatureForMutation(_ mutate: (CNMutableContact) -> Void) throws -> String {
+      let mutable = baseNameless.mutableCopy() as! CNMutableContact
+      mutate(mutable)
+      let mutated = mutable.copy() as! CNContact
+      let item = try #require(IncompleteCardsEngine.detectItems(from: [mutated]).first)
+      #expect(item.kind == .namelessContact)
+      return item.stateSignature
+    }
+
+    // 1. Every secondary contact point, label, 8-subfield postal address, URL, social profile, IM,
+    // birthday, non-Gregorian birthday, date, contact relation, contactType, and photo digest
+    // produces a distinct .namelessContact stateSignature even when primaryPoint stays identical.
+    var observedSignatures: Set<String> = [baseItem.stateSignature]
+
+    let mutations: [(CNMutableContact) -> Void] = [
+      { $0.contactType = .organization },
+      {
+        $0.phoneNumbers = [
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: CNPhoneNumber(stringValue: "+1 415-555-0150")
+          )
+        ]
+      },
+      {
+        $0.phoneNumbers.append(
+          CNLabeledValue(
+            label: CNLabelHome,
+            value: CNPhoneNumber(stringValue: "+1 415-555-0151")
+          )
+        )
+      },
+      {
+        $0.phoneNumbers.append(
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: CNPhoneNumber(stringValue: "+1 415-555-0151")
+          )
+        )
+      },
+      {
+        $0.emailAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: "anon@example.com" as NSString)
+        ]
+      },
+      {
+        $0.emailAddresses = [
+          CNLabeledValue(label: CNLabelWork, value: "anon@example.com" as NSString)
+        ]
+      },
+      {
+        $0.emailAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: "anon@example.com" as NSString),
+          CNLabeledValue(label: CNLabelWork, value: "backup@example.com" as NSString),
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelWork, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        addr.subLocality = "SoMa"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        addr.city = "San Francisco"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        addr.subAdministrativeArea = "San Francisco County"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        addr.state = "CA"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        addr.postalCode = "94105"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        addr.country = "United States"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.street = "100 Market St"
+        addr.isoCountryCode = "US"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        $0.urlAddresses = [
+          CNLabeledValue(
+            label: CNLabelURLAddressHomePage,
+            value: "https://cleandial.example.com" as NSString
+          )
+        ]
+      },
+      {
+        $0.urlAddresses = [
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: "https://cleandial.example.com" as NSString
+          )
+        ]
+      },
+      {
+        $0.socialProfiles = [
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: CNSocialProfile(
+              urlString: "https://github.com/alice",
+              username: "alice",
+              userIdentifier: "id-1",
+              service: CNSocialProfileServiceTwitter
+            )
+          )
+        ]
+      },
+      {
+        $0.socialProfiles = [
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: CNSocialProfile(
+              urlString: "https://github.com/alice",
+              username: "alice",
+              userIdentifier: "id-2",
+              service: CNSocialProfileServiceTwitter
+            )
+          )
+        ]
+      },
+      {
+        $0.instantMessageAddresses = [
+          CNLabeledValue(
+            label: CNLabelHome,
+            value: CNInstantMessageAddress(
+              username: "alice_im",
+              service: CNInstantMessageServiceJabber
+            )
+          )
+        ]
+      },
+      {
+        $0.instantMessageAddresses = [
+          CNLabeledValue(
+            label: CNLabelHome,
+            value: CNInstantMessageAddress(
+              username: "alice_im",
+              service: CNInstantMessageServiceSkype
+            )
+          )
+        ]
+      },
+      {
+        $0.birthday = DateComponents(month: 7, day: 14)
+      },
+      {
+        $0.birthday = DateComponents(year: 1991, month: 7, day: 14)
+      },
+      {
+        var lunar = DateComponents()
+        lunar.calendar = Calendar(identifier: .chinese)
+        lunar.month = 8
+        lunar.day = 15
+        lunar.isLeapMonth = false
+        $0.nonGregorianBirthday = lunar
+      },
+      {
+        var lunarLeap = DateComponents()
+        lunarLeap.calendar = Calendar(identifier: .chinese)
+        lunarLeap.month = 8
+        lunarLeap.day = 15
+        lunarLeap.isLeapMonth = true
+        $0.nonGregorianBirthday = lunarLeap
+      },
+      {
+        let dateComp = NSDateComponents()
+        dateComp.month = 10
+        dateComp.day = 22
+        $0.dates = [CNLabeledValue(label: CNLabelDateAnniversary, value: dateComp)]
+      },
+      {
+        let dateComp = NSDateComponents()
+        dateComp.year = 2020
+        dateComp.month = 10
+        dateComp.day = 22
+        $0.dates = [CNLabeledValue(label: CNLabelDateAnniversary, value: dateComp)]
+      },
+      {
+        $0.contactRelations = [
+          CNLabeledValue(
+            label: CNLabelContactRelationAssistant,
+            value: CNContactRelation(name: "Pat")
+          )
+        ]
+      },
+      {
+        $0.contactRelations = [
+          CNLabeledValue(
+            label: CNLabelContactRelationManager,
+            value: CNContactRelation(name: "Pat")
+          )
+        ]
+      },
+      {
+        $0.imageData = Data([0x89, 0x50, 0x4E, 0x47, 0x01])
+      },
+      {
+        // Same byte count (5 bytes), different content -> SHA-256 digest still changes!
+        $0.imageData = Data([0x89, 0x50, 0x4E, 0x47, 0x02])
+      },
+    ]
+
+    for mutation in mutations {
+      let sig = try signatureForMutation(mutation)
+      #expect(!observedSignatures.contains(sig))
+      observedSignatures.insert(sig)
+    }
+
+    // 2. Verify .blankGhost transitions out of .blankGhost on any non-blank identity, reachability,
+    // or personal metadata addition.
+    let blankGhost = makeTestCNContact()
+    #expect(IncompleteCardsEngine.detectItems(from: [blankGhost]).first?.kind == .blankGhost)
+
+    let ghostExitMutations: [(CNMutableContact) -> Void] = [
+      { $0.givenName = "Alex" },
+      { $0.organizationName = "Acme" },
+      {
+        $0.phoneNumbers = [
+          CNLabeledValue(
+            label: CNLabelPhoneNumberMobile,
+            value: CNPhoneNumber(stringValue: "+1 415-555-0199")
+          )
+        ]
+      },
+      {
+        $0.emailAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: "ghost@example.com" as NSString)
+        ]
+      },
+      {
+        let addr = CNMutablePostalAddress()
+        addr.city = "Austin"
+        $0.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      },
+      {
+        $0.urlAddresses = [
+          CNLabeledValue(label: CNLabelWork, value: "https://example.org" as NSString)
+        ]
+      },
+      {
+        $0.socialProfiles = [
+          CNLabeledValue(
+            label: CNLabelWork,
+            value: CNSocialProfile(
+              urlString: nil,
+              username: "handle",
+              userIdentifier: nil,
+              service: CNSocialProfileServiceTwitter
+            )
+          )
+        ]
+      },
+      {
+        $0.instantMessageAddresses = [
+          CNLabeledValue(
+            label: CNLabelHome,
+            value: CNInstantMessageAddress(
+              username: "im_user",
+              service: CNInstantMessageServiceJabber
+            )
+          )
+        ]
+      },
+      { $0.birthday = DateComponents(month: 3, day: 9) },
+      {
+        var hebrew = DateComponents()
+        hebrew.calendar = Calendar(identifier: .hebrew)
+        hebrew.month = 1
+        hebrew.day = 10
+        $0.nonGregorianBirthday = hebrew
+      },
+      {
+        let d = NSDateComponents()
+        d.month = 5
+        d.day = 1
+        $0.dates = [CNLabeledValue(label: CNLabelDateAnniversary, value: d)]
+      },
+      {
+        $0.contactRelations = [
+          CNLabeledValue(
+            label: CNLabelContactRelationSpouse,
+            value: CNContactRelation(name: "Taylor")
+          )
+        ]
+      },
+      { $0.imageData = Data([0x01, 0x02]) },
+    ]
+
+    for mutateGhost in ghostExitMutations {
+      let mutable = blankGhost.mutableCopy() as! CNMutableContact
+      mutateGhost(mutable)
+      let card = mutable.copy() as! CNContact
+      let detected = IncompleteCardsEngine.detectItems(from: [card]).first
+      #expect(detected?.kind != .blankGhost)
+    }
+
+    // 3. End-to-end ViewModel integration: external edits to secondary fields / metadata / photos
+    // on a .namelessContact clear saved deletion checkboxes, prune/invalidate pending batch
+    // deletion confirmations, and un-hide ignored nameless cards!
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let namelessCardA = makeTestCNContact(
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0181")]
+    )
+    let namelessCardB = makeTestCNContact(
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0182")]
+    )
+
+    func updateRecords(cardA: CNContact, cardB: CNContact) {
+      store.allRecords =
+        makePhoneContacts(from: cardA).map(StreamedContactRecord.phoneEntry)
+        + makePhoneContacts(from: cardB).map(StreamedContactRecord.phoneEntry)
+    }
+
+    updateRecords(cardA: namelessCardA, cardB: namelessCardB)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(viewModel.incompleteCardItems.count == 2)
+
+    // Check card A and prepare batch removal confirmation, then externally add a secondary email
+    // to card A: refresh must uncheck card A, clear the pending confirmation, and delete 0 cards.
+    viewModel.toggleIncompleteCardSelection(for: namelessCardA.identifier)
+    #expect(viewModel.selectedIncompleteCardCount == 1)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().count == 1)
+    #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+
+    let cardAWithEmailMutable = namelessCardA.mutableCopy() as! CNMutableContact
+    cardAWithEmailMutable.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "desk@example.com" as NSString)
+    ]
+    let cardAWithEmail = cardAWithEmailMutable.copy() as! CNContact
+    updateRecords(cardA: cardAWithEmail, cardB: namelessCardB)
+    await viewModel.getContacts()
+
+    let refreshedCardA = try #require(
+      viewModel.incompleteCardItems.first { item in
+        return item.id == namelessCardA.identifier
+      }
+    )
+    #expect(!refreshedCardA.isChecked)
+    #expect(viewModel.selectedIncompleteCardCount == 0)
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(store.deletedBatches.isEmpty)
+
+    // Check BOTH card A and card B, prepare batch confirmation for 2 cards, then externally add a
+    // birthday to card A: refresh must prune only card A from the pending batch confirmation and
+    // uncheck card A while keeping unmutated card B confirmed and deletable!
+    viewModel.toggleIncompleteCardSelection(for: namelessCardA.identifier)
+    viewModel.toggleIncompleteCardSelection(for: namelessCardB.identifier)
+    #expect(viewModel.selectedIncompleteCardCount == 2)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().count == 2)
+
+    let cardAWithBirthdayMutable = cardAWithEmail.mutableCopy() as! CNMutableContact
+    cardAWithBirthdayMutable.birthday = DateComponents(month: 12, day: 1)
+    let cardAWithBirthday = cardAWithBirthdayMutable.copy() as! CNContact
+    updateRecords(cardA: cardAWithBirthday, cardB: namelessCardB)
+    await viewModel.getContacts()
+
+    #expect(viewModel.selectedIncompleteCardCount == 1)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 1)
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(store.deletedBatches.count == 1)
+    #expect(store.deletedBatches[0].map(\.identifier) == [namelessCardB.identifier])
+
+    // Swipe-to-ignore card A, then externally add a URL / photo on card A: refresh must un-hide it!
+    store.allRecords =
+      makePhoneContacts(from: cardAWithBirthday).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+    let itemToIgnore = try #require(viewModel.incompleteCardItems.first)
+    viewModel.ignoreIncompleteCardItem(itemToIgnore)
+    #expect(viewModel.incompleteCardItems.isEmpty)
+
+    let cardAWithPhotoMutable = cardAWithBirthday.mutableCopy() as! CNMutableContact
+    cardAWithPhotoMutable.urlAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "https://status.example.com" as NSString)
+    ]
+    cardAWithPhotoMutable.imageData = Data([0xDE, 0xAD, 0xBE, 0xEF])
+    let cardAWithPhoto = cardAWithPhotoMutable.copy() as! CNContact
+    store.allRecords =
+      makePhoneContacts(from: cardAWithPhoto).map(StreamedContactRecord.phoneEntry)
+    await viewModel.getContacts()
+
+    #expect(viewModel.incompleteCardItems.count == 1)
+    #expect(viewModel.incompleteCardItems.first?.id == namelessCardA.identifier)
+  }
 }

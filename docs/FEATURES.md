@@ -343,9 +343,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
     URLs or social/IM handles/URLs/IDs after stripping invisible format scalars), or rich metadata
     (birthday/date/non-blank relation/photo).
   - **Needs Review (unchecked, inline Edit Contact):** **Missing Name** (contact points without
-    name/org) and **No Phone or Email** (name/org—including `previousFamilyName`, phonetic/Furigana
-    person or org names, `departmentName`, `jobTitle`, and standalone affixes, each with a distinct
-    per-field `stateSignature`—without non-blank
+    name/org, building a deterministic per-field `stateSignature` across all non-empty phones,
+    emails, 8-subfield postal addresses, URLs, social/IM profiles, Gregorian/non-Gregorian
+    birthdays, dates, contact relations, labels, `contactType`, and photo availability/SHA-256
+    digests so external edits reset saved deletion checks, prune pending batch-removal
+    confirmations, and un-hide ignored cards) and **No Phone or Email** (name/org—including
+    `previousFamilyName`, phonetic/Furigana person or org names, `departmentName`, `jobTitle`, and
+    standalone affixes, each with a distinct per-field `stateSignature`—without non-blank
     phones/emails/addresses/URLs/social/IM or those rich metadata fields).
 - **Rationale:** Removes blank sync ghosts while protecting birthday cards and requiring opt-in on
   partial cards.
