@@ -628,6 +628,8 @@ enum DuplicateDetector {
     var emailBuckets: [String: [Int]] = [:]
     var fullNameBuckets: [String: [Int]] = [:]
     var orgOnlyBuckets: [String: [Int]] = [:]
+    var phoneticFullNameBuckets: [String: [Int]] = [:]
+    var phoneticOrgOnlyBuckets: [String: [Int]] = [:]
 
     for (index, fp) in fingerprints.enumerated() {
       for phoneKey in fp.phoneBucketKeys {
@@ -653,6 +655,25 @@ enum DuplicateDetector {
         fullNameBuckets[nameBucketKey, default: []].append(index)
       } else if fp.foldedPersonFullName.isEmpty && fp.foldedOrgName.count >= 2 {
         orgOnlyBuckets[fp.foldedOrgName, default: []].append(index)
+      } else if !hasPrimaryIdentity(fp) {
+        if isPhoneticOrgOnlyCard(fp) {
+          if fp.foldedPhoneticOrgName.count >= 2 {
+            phoneticOrgOnlyBuckets[fp.foldedPhoneticOrgName, default: []].append(index)
+          }
+        } else if fp.foldedPhoneticPersonFullName.count >= 2 {
+          let phoneticBucketKey: String
+          if fp.phoneticGivenFolded.isEmpty && !fp.phoneticFamilyFolded.isEmpty {
+            phoneticBucketKey = "family:\(fp.foldedPhoneticPersonFullName)"
+          } else if !fp.phoneticGivenFolded.isEmpty && fp.phoneticFamilyFolded.isEmpty
+            && !fp.foldedPhoneticPersonFullName.contains(" ")
+          {
+            phoneticBucketKey = "given:\(fp.foldedPhoneticPersonFullName)"
+          } else {
+            phoneticBucketKey = fp.foldedPhoneticPersonFullName
+          }
+
+          phoneticFullNameBuckets[phoneticBucketKey, default: []].append(index)
+        }
       }
     }
 
@@ -676,6 +697,8 @@ enum DuplicateDetector {
     collectPairs(from: emailBuckets)
     collectPairs(from: fullNameBuckets)
     collectPairs(from: orgOnlyBuckets)
+    collectPairs(from: phoneticFullNameBuckets)
+    collectPairs(from: phoneticOrgOnlyBuckets)
 
     guard !candidatePairs.isEmpty else {
       return []
@@ -837,6 +860,11 @@ enum DuplicateDetector {
     let nicknameFolded: String
     let foldedPersonFullName: String
     let foldedOrgName: String
+    let phoneticGivenFolded: String
+    let phoneticMiddleFolded: String
+    let phoneticFamilyFolded: String
+    let foldedPhoneticPersonFullName: String
+    let foldedPhoneticOrgName: String
     let isOrganizationCard: Bool
     let birthday: BirthdayFingerprint?
     let nonGregorianBirthday: BirthdayFingerprint?
@@ -902,6 +930,20 @@ enum DuplicateDetector {
     let org = foldToken(
       safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
     )
+    let phoneticGiven = foldPhoneticToken(
+      safeString(contact, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+    )
+    let phoneticMiddle = foldPhoneticToken(
+      safeString(contact, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+    )
+    let phoneticFamily = foldPhoneticToken(
+      safeString(contact, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+    )
+    let phoneticOrg = foldPhoneticToken(
+      safeString(contact, key: CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
+    )
     let isOrgCard: Bool
     if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
       isOrgCard = true
@@ -929,8 +971,23 @@ enum DuplicateDetector {
       nonGregorianBirthday = nil
     }
 
-    let personTokens = [given, family].filter { !$0.isEmpty }
+    let personTokens = [given, family].filter { part in
+      if part.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    }
     let foldedPersonFullName = personTokens.joined(separator: " ")
+
+    let phoneticPersonTokens = [phoneticGiven, phoneticFamily].filter { part in
+      if part.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    }
+    let foldedPhoneticPersonFullName = phoneticPersonTokens.joined(separator: " ")
 
     var phones: [NormalizedPhoneRecord] = []
     var canonicalPhones: Set<String> = []
@@ -976,6 +1033,11 @@ enum DuplicateDetector {
       nicknameFolded: nickname,
       foldedPersonFullName: foldedPersonFullName,
       foldedOrgName: org,
+      phoneticGivenFolded: phoneticGiven,
+      phoneticMiddleFolded: phoneticMiddle,
+      phoneticFamilyFolded: phoneticFamily,
+      foldedPhoneticPersonFullName: foldedPhoneticPersonFullName,
+      foldedPhoneticOrgName: phoneticOrg,
       isOrganizationCard: isOrgCard,
       birthday: birthday,
       nonGregorianBirthday: nonGregorianBirthday,
@@ -1520,10 +1582,292 @@ enum DuplicateDetector {
     return true
   }
 
+  private static func hasPrimaryPersonIdentity(_ fp: ContactFingerprint) -> Bool {
+    if !fp.foldedPersonFullName.isEmpty
+      || !fp.middleFolded.isEmpty
+      || !fp.prefixFolded.isEmpty
+      || !fp.suffixFolded.isEmpty
+      || !fp.nicknameFolded.isEmpty
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func hasPrimaryIdentity(_ fp: ContactFingerprint) -> Bool {
+    if hasPrimaryPersonIdentity(fp) || !fp.foldedOrgName.isEmpty {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func hasPhoneticPersonIdentity(_ fp: ContactFingerprint) -> Bool {
+    if !fp.foldedPhoneticPersonFullName.isEmpty || !fp.phoneticMiddleFolded.isEmpty {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func hasPhoneticIdentity(_ fp: ContactFingerprint) -> Bool {
+    if hasPhoneticPersonIdentity(fp) || !fp.foldedPhoneticOrgName.isEmpty {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func isPhoneticOrgOnlyCard(_ fp: ContactFingerprint) -> Bool {
+    guard !hasPrimaryIdentity(fp) && !fp.foldedPhoneticOrgName.isEmpty else {
+      return false
+    }
+
+    if fp.isOrganizationCard || !hasPhoneticPersonIdentity(fp) {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func phoneticPersonReadingsConflict(
+    _ a: ContactFingerprint,
+    _ b: ContactFingerprint
+  ) -> Bool {
+    if !a.phoneticFamilyFolded.isEmpty
+      && !b.phoneticFamilyFolded.isEmpty
+      && a.phoneticFamilyFolded != b.phoneticFamilyFolded
+    {
+      return true
+    }
+
+    if !a.phoneticGivenFolded.isEmpty
+      && !b.phoneticGivenFolded.isEmpty
+      && a.phoneticGivenFolded != b.phoneticGivenFolded
+    {
+      return true
+    }
+
+    if !a.phoneticMiddleFolded.isEmpty
+      && !b.phoneticMiddleFolded.isEmpty
+      && a.phoneticMiddleFolded != b.phoneticMiddleFolded
+    {
+      return true
+    }
+
+    return false
+  }
+
+  private static func hasUnverifiedOrphanPhoneticPersonComponent(
+    _ a: ContactFingerprint,
+    _ b: ContactFingerprint
+  ) -> Bool {
+    if a.givenFolded.isEmpty
+      && !a.phoneticGivenFolded.isEmpty
+      && !b.givenFolded.isEmpty
+      && b.phoneticGivenFolded != a.phoneticGivenFolded
+    {
+      return true
+    }
+
+    if b.givenFolded.isEmpty
+      && !b.phoneticGivenFolded.isEmpty
+      && !a.givenFolded.isEmpty
+      && a.phoneticGivenFolded != b.phoneticGivenFolded
+    {
+      return true
+    }
+
+    if a.familyFolded.isEmpty
+      && !a.phoneticFamilyFolded.isEmpty
+      && !b.familyFolded.isEmpty
+      && b.phoneticFamilyFolded != a.phoneticFamilyFolded
+    {
+      return true
+    }
+
+    if b.familyFolded.isEmpty
+      && !b.phoneticFamilyFolded.isEmpty
+      && !a.familyFolded.isEmpty
+      && a.phoneticFamilyFolded != b.phoneticFamilyFolded
+    {
+      return true
+    }
+
+    if a.middleFolded.isEmpty
+      && !a.phoneticMiddleFolded.isEmpty
+      && !b.middleFolded.isEmpty
+      && b.phoneticMiddleFolded != a.phoneticMiddleFolded
+    {
+      return true
+    }
+
+    if b.middleFolded.isEmpty
+      && !b.phoneticMiddleFolded.isEmpty
+      && !a.middleFolded.isEmpty
+      && a.phoneticMiddleFolded != b.phoneticMiddleFolded
+    {
+      return true
+    }
+
+    return false
+  }
+
+  private static func comparePhoneticOnlyPersons(
+    _ a: ContactFingerprint,
+    _ b: ContactFingerprint
+  ) -> NameCompatibility {
+    if phoneticPersonReadingsConflict(a, b) {
+      return .distinctNames
+    }
+
+    let aIsGivenOnly = !a.phoneticGivenFolded.isEmpty && a.phoneticFamilyFolded.isEmpty
+    let bIsGivenOnly = !b.phoneticGivenFolded.isEmpty && b.phoneticFamilyFolded.isEmpty
+    let aIsFamilyOnly = a.phoneticGivenFolded.isEmpty && !a.phoneticFamilyFolded.isEmpty
+    let bIsFamilyOnly = b.phoneticGivenFolded.isEmpty && !b.phoneticFamilyFolded.isEmpty
+    if (aIsGivenOnly && bIsFamilyOnly) || (aIsFamilyOnly && bIsGivenOnly) {
+      return .distinctNames
+    }
+
+    if !a.foldedPhoneticPersonFullName.isEmpty
+      && a.foldedPhoneticPersonFullName == b.foldedPhoneticPersonFullName
+    {
+      return .exact
+    }
+
+    if a.foldedPhoneticPersonFullName.isEmpty
+      && b.foldedPhoneticPersonFullName.isEmpty
+      && !a.phoneticMiddleFolded.isEmpty
+      && a.phoneticMiddleFolded == b.phoneticMiddleFolded
+    {
+      return .exact
+    }
+
+    if !a.phoneticFamilyFolded.isEmpty
+      && a.phoneticFamilyFolded == b.phoneticFamilyFolded
+      && (a.phoneticGivenFolded.isEmpty || b.phoneticGivenFolded.isEmpty)
+    {
+      return .compatibleSubsetOrInitial
+    }
+
+    if !a.phoneticGivenFolded.isEmpty
+      && a.phoneticGivenFolded == b.phoneticGivenFolded
+      && (a.phoneticFamilyFolded.isEmpty || b.phoneticFamilyFolded.isEmpty)
+    {
+      return .compatibleSubsetOrInitial
+    }
+
+    return .distinctNames
+  }
+
+  private static func comparePrimaryAgainstPhoneticOnly(
+    primary: ContactFingerprint,
+    phoneticOnly: ContactFingerprint
+  ) -> NameCompatibility {
+    let primaryIsOrg =
+      (primary.isOrganizationCard && !primary.foldedOrgName.isEmpty)
+      || (primary.foldedPersonFullName.isEmpty
+        && primary.nicknameFolded.isEmpty
+        && primary.middleFolded.isEmpty
+        && primary.prefixFolded.isEmpty
+        && primary.suffixFolded.isEmpty
+        && (!primary.foldedOrgName.isEmpty || primary.isOrganizationCard))
+    let phoneticIsOrg = isPhoneticOrgOnlyCard(phoneticOnly)
+    if primaryIsOrg != phoneticIsOrg {
+      return .organizationAndPerson
+    }
+
+    if primaryIsOrg && phoneticIsOrg {
+      if !primary.foldedPhoneticOrgName.isEmpty
+        && primary.foldedPhoneticOrgName == phoneticOnly.foldedPhoneticOrgName
+      {
+        return .compatibleSubsetOrInitial
+      }
+
+      return .distinctNames
+    }
+
+    if phoneticPersonReadingsConflict(primary, phoneticOnly) {
+      return .distinctNames
+    }
+
+    if !phoneticOnly.phoneticGivenFolded.isEmpty
+      && primary.phoneticGivenFolded != phoneticOnly.phoneticGivenFolded
+    {
+      return .distinctNames
+    }
+
+    if !phoneticOnly.phoneticMiddleFolded.isEmpty
+      && primary.phoneticMiddleFolded != phoneticOnly.phoneticMiddleFolded
+    {
+      return .distinctNames
+    }
+
+    if !phoneticOnly.phoneticFamilyFolded.isEmpty
+      && primary.phoneticFamilyFolded != phoneticOnly.phoneticFamilyFolded
+    {
+      return .distinctNames
+    }
+
+    if !phoneticOnly.foldedPhoneticOrgName.isEmpty
+      && primary.foldedPhoneticOrgName != phoneticOnly.foldedPhoneticOrgName
+    {
+      return .distinctNames
+    }
+
+    return .compatibleSubsetOrInitial
+  }
+
   private static func compareNames(
     _ a: ContactFingerprint,
     _ b: ContactFingerprint
   ) -> NameCompatibility {
+    let aHasPrimary = hasPrimaryIdentity(a)
+    let bHasPrimary = hasPrimaryIdentity(b)
+    let aHasPhonetic = hasPhoneticIdentity(a)
+    let bHasPhonetic = hasPhoneticIdentity(b)
+
+    if !aHasPrimary && !bHasPrimary {
+      if !aHasPhonetic && !bHasPhonetic {
+        return .bothEmpty
+      }
+
+      if !aHasPhonetic || !bHasPhonetic {
+        if !aHasPhonetic && a.isOrganizationCard && !isPhoneticOrgOnlyCard(b) {
+          return .organizationAndPerson
+        }
+
+        if !bHasPhonetic && b.isOrganizationCard && !isPhoneticOrgOnlyCard(a) {
+          return .organizationAndPerson
+        }
+
+        return .oneEmpty
+      }
+
+      if isPhoneticOrgOnlyCard(a) && isPhoneticOrgOnlyCard(b) {
+        if a.foldedPhoneticOrgName == b.foldedPhoneticOrgName {
+          return .exact
+        } else {
+          return .distinctNames
+        }
+      }
+
+      if isPhoneticOrgOnlyCard(a) || isPhoneticOrgOnlyCard(b) {
+        return .organizationAndPerson
+      }
+
+      return comparePhoneticOnlyPersons(a, b)
+    }
+
+    if aHasPrimary && !bHasPrimary && bHasPhonetic {
+      return comparePrimaryAgainstPhoneticOnly(primary: a, phoneticOnly: b)
+    }
+
+    if !aHasPrimary && aHasPhonetic && bHasPrimary {
+      return comparePrimaryAgainstPhoneticOnly(primary: b, phoneticOnly: a)
+    }
+
     if !a.prefixFolded.isEmpty && !b.prefixFolded.isEmpty && a.prefixFolded != b.prefixFolded {
       return .distinctNames
     }
@@ -1534,10 +1878,25 @@ enum DuplicateDetector {
       return .distinctNames
     }
 
+    if phoneticPersonReadingsConflict(a, b) {
+      return .distinctNames
+    }
+
+    if hasUnverifiedOrphanPhoneticPersonComponent(a, b) {
+      return .distinctNames
+    }
+
     let aHasPerson = !a.foldedPersonFullName.isEmpty
     let bHasPerson = !b.foldedPersonFullName.isEmpty
 
     if !aHasPerson && !bHasPerson {
+      if !a.foldedPhoneticOrgName.isEmpty
+        && !b.foldedPhoneticOrgName.isEmpty
+        && a.foldedPhoneticOrgName != b.foldedPhoneticOrgName
+      {
+        return .distinctNames
+      }
+
       if a.foldedOrgName.isEmpty && b.foldedOrgName.isEmpty {
         if !a.nicknameFolded.isEmpty && a.nicknameFolded == b.nicknameFolded {
           return .exact

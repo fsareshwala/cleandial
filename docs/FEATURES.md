@@ -228,13 +228,19 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 - `Duplicates` clusters unique `CNContact.identifier`s (including 0-phone cards; honors
   `CNContactFetchRequest.unifyResults = true`, ignores non-phone placeholders/all-zero strings/short
-  codes during phone matching, never matches distinct `+CC`s by national digits, and blocks
+  codes during phone matching, never matches distinct `+CC`s by national digits, normalizes
+  phonetic/Furigana person and organization fingerprints across Hiragana and fullwidth/halfwidth
+  Katakana while preserving voiced dakuten/handakuten distinctions, and blocks
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email,
-  compatible names, no identity conflicts) vs. **Needs Review** (unchecked; name-only, ambiguous
-  bare digits, main vs. extension, org+person, given-only vs. surname-only role mismatches, or
-  name/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday conflicts
-  across calendar, `isLeapMonth`, era, year, month, and day).
+  compatible primary or phonetic-only names—including phonetic-only cards paired with truly nameless
+  cards—and no identity or phonetic-reading conflicts) vs. **Needs Review** (unchecked; name-only
+  including matching phonetic-only names, ambiguous
+  bare digits, main vs. extension, org+person across primary or phonetic-only cards, given-only vs.
+  surname-only role mismatches, unverified primary-named vs. phonetic-only pairs lacking matching
+  phonetic readings on the primary card, or
+  name/phonetic-reading/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday
+  conflicts across calendar, `isLeapMonth`, era, year, month, and day).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
   **Make Primary**, **Winning Name** (1:1 `CNContactFormatter` parity across distinct person,
   nickname-only, person-typed nickname+org, `.organization`, or phonetic/Furigana-only person and

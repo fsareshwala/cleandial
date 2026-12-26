@@ -15333,6 +15333,394 @@ struct CleanupEnhancementsTests {
     )
     #expect(recorder.violations.isEmpty)
   }
+
+  @Test
+  func duplicateDetectorRoutesConflictingAndUnverifiedPhoneticIdentitiesToNeedsReviewWhileKeepingMatchingAndNamelessPairsHigh()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "+81 3-1234-5678"))
+    ]
+    let sharedEmail = [
+      CNLabeledValue(label: CNLabelHome, value: "family@example.jp" as NSString)
+    ]
+
+    func makePhoneticTestContact(
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      familyName: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticMiddleName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>] = [],
+      emails: [CNLabeledValue<NSString>] = []
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticMiddleName = phoneticMiddleName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = phones
+      mutable.emailAddresses = emails
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Conflicting phonetic-only person cards ("ヤマダ タロウ" vs "ヤマダ ハナコ", plus dakuten
+    // distinction "ヤマダ" vs "ヤマタ" and opposite given-only vs family-only phonetic roles) route
+    // to .needsReview (unchecked) across both shared phones and shared emails.
+    let phoneticTaroPhone = makePhoneticTestContact(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: sharedPhone
+    )
+    let phoneticHanakoPhone = makePhoneticTestContact(
+      phoneticGivenName: "ハナコ",
+      phoneticFamilyName: "ヤマダ",
+      phones: sharedPhone
+    )
+    let conflictingPhoneticPersonPhoneGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticTaroPhone, phoneticHanakoPhone],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(conflictingPhoneticPersonPhoneGroup.confidence == .needsReview)
+    #expect(!conflictingPhoneticPersonPhoneGroup.isChecked)
+
+    let phoneticTaroEmail = makePhoneticTestContact(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      emails: sharedEmail
+    )
+    let phoneticHanakoEmail = makePhoneticTestContact(
+      phoneticGivenName: "ハナコ",
+      phoneticFamilyName: "ヤマダ",
+      emails: sharedEmail
+    )
+    let conflictingPhoneticPersonEmailGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticTaroEmail, phoneticHanakoEmail],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(conflictingPhoneticPersonEmailGroup.confidence == .needsReview)
+    #expect(!conflictingPhoneticPersonEmailGroup.isChecked)
+
+    // Dakuten ("ヤマダ" vs "ヤマタ") must NOT collapse under diacritic folding.
+    let phoneticYamataPhone = makePhoneticTestContact(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマタ",
+      phones: sharedPhone
+    )
+    let dakutenConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticTaroPhone, phoneticYamataPhone],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(dakutenConflictGroup.confidence == .needsReview)
+    #expect(!dakutenConflictGroup.isChecked)
+
+    // Opposite single-component phonetic roles (given-only "タカシ" vs family-only "タカシ").
+    let phoneticGivenOnlyTakashi = makePhoneticTestContact(
+      phoneticGivenName: "タカシ",
+      phones: sharedPhone
+    )
+    let phoneticFamilyOnlyTakashi = makePhoneticTestContact(
+      phoneticFamilyName: "タカシ",
+      phones: sharedPhone
+    )
+    let oppositePhoneticRoleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticGivenOnlyTakashi, phoneticFamilyOnlyTakashi],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(oppositePhoneticRoleGroup.confidence == .needsReview)
+    #expect(!oppositePhoneticRoleGroup.isChecked)
+
+    // Conflicting phonetic-only organizations ("ソニー" vs "パナソニック") and phonetic-only org vs
+    // phonetic-only person route to .needsReview (unchecked).
+    let phoneticSony = makePhoneticTestContact(
+      contactType: .organization,
+      phoneticOrganizationName: "ソニー",
+      phones: sharedPhone
+    )
+    let phoneticPanasonic = makePhoneticTestContact(
+      contactType: .organization,
+      phoneticOrganizationName: "パナソニック",
+      phones: sharedPhone
+    )
+    let conflictingPhoneticOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticSony, phoneticPanasonic],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(conflictingPhoneticOrgGroup.confidence == .needsReview)
+    #expect(!conflictingPhoneticOrgGroup.isChecked)
+
+    let phoneticOrgVsPersonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticSony, phoneticTaroPhone],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(phoneticOrgVsPersonGroup.confidence == .needsReview)
+    #expect(!phoneticOrgVsPersonGroup.isChecked)
+
+    // Identical phonetic-only person cards (including Hiragana "やまだ たろう" / halfwidth Katakana
+    // "ﾔﾏﾀﾞ ﾀﾛｳ" vs fullwidth Katakana "ヤマダ タロウ") and identical phonetic-only org cards
+    // sharing a phone/email remain .high (Ready to Merge, checked).
+    let phoneticTaroHiragana = makePhoneticTestContact(
+      phoneticGivenName: "たろう",
+      phoneticFamilyName: "やまだ",
+      phones: sharedPhone
+    )
+    let phoneticTaroHalfwidth = makePhoneticTestContact(
+      phoneticGivenName: "ﾀﾛｳ",
+      phoneticFamilyName: "ﾔﾏﾀﾞ",
+      emails: sharedEmail
+    )
+    let matchingPhoneticPersonPhoneGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticTaroPhone, phoneticTaroHiragana],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(matchingPhoneticPersonPhoneGroup.confidence == .high)
+    #expect(matchingPhoneticPersonPhoneGroup.isChecked)
+
+    let matchingPhoneticPersonEmailGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticTaroEmail, phoneticTaroHalfwidth],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(matchingPhoneticPersonEmailGroup.confidence == .high)
+    #expect(matchingPhoneticPersonEmailGroup.isChecked)
+
+    let phoneticSonyHalfwidth = makePhoneticTestContact(
+      contactType: .organization,
+      phoneticOrganizationName: "ｿﾆｰ",
+      phones: sharedPhone
+    )
+    let matchingPhoneticOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticSony, phoneticSonyHalfwidth],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(matchingPhoneticOrgGroup.confidence == .high)
+    #expect(matchingPhoneticOrgGroup.isChecked)
+
+    // Matching phonetic-only names with NO shared phone or email surface in .needsReview via
+    // phonetic name bucketing.
+    let phoneticTaroOtherPhone = makePhoneticTestContact(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: [
+        CNLabeledValue(
+          label: CNLabelPhoneNumberMobile,
+          value: CNPhoneNumber(stringValue: "+81 90-9999-8888")
+        )
+      ]
+    )
+    let phoneticNameOnlyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticTaroPhone, phoneticTaroOtherPhone],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(phoneticNameOnlyGroup.confidence == .needsReview)
+    #expect(!phoneticNameOnlyGroup.isChecked)
+
+    // 2. Two cards with matching primary names (identical Kanji "山田 太郎" with homograph readings
+    // "タロウ" vs "フトシ", surname-only "山田" + "山田" with "タロウ" vs "ハナコ", or identical org
+    // "日本橋店" with "ニホンバシテン" vs "ニッポンバシテン") route to .needsReview instead of .high.
+    let kanjiYamadaTaro = makePhoneticTestContact(
+      givenName: "太郎",
+      familyName: "山田",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: sharedPhone
+    )
+    let kanjiYamadaFutoshi = makePhoneticTestContact(
+      givenName: "太郎",
+      familyName: "山田",
+      phoneticGivenName: "フトシ",
+      phoneticFamilyName: "ヤマダ",
+      phones: sharedPhone
+    )
+    let homographGivenReadingGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [kanjiYamadaTaro, kanjiYamadaFutoshi],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(homographGivenReadingGroup.confidence == .needsReview)
+    #expect(!homographGivenReadingGroup.isChecked)
+
+    // 3-card transitive cluster where a Furigana-less "山田 太郎" bridges "タロウ" and "フトシ" must
+    // still classify as .needsReview via classifyComponent's all-pairs check.
+    let kanjiYamadaNoFurigana = makePhoneticTestContact(
+      givenName: "太郎",
+      familyName: "山田",
+      phones: sharedPhone
+    )
+    let bridgedHomographGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [kanjiYamadaTaro, kanjiYamadaNoFurigana, kanjiYamadaFutoshi],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(bridgedHomographGroup.cardCount == 3)
+    #expect(bridgedHomographGroup.confidence == .needsReview)
+    #expect(!bridgedHomographGroup.isChecked)
+
+    // One-sided Furigana on matching Kanji ("山田 太郎" [ヤマダ タロウ] + "山田 太郎" [no Furigana])
+    // remains .high and enriches Furigana cleanly.
+    let oneSidedFuriganaGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [kanjiYamadaTaro, kanjiYamadaNoFurigana],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(oneSidedFuriganaGroup.confidence == .high)
+    #expect(oneSidedFuriganaGroup.isChecked)
+
+    let surnameYamadaTaroReading = makePhoneticTestContact(
+      familyName: "山田",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: sharedPhone
+    )
+    let surnameYamadaHanakoReading = makePhoneticTestContact(
+      familyName: "山田",
+      phoneticGivenName: "ハナコ",
+      phoneticFamilyName: "ヤマダ",
+      phones: sharedPhone
+    )
+    let surnameConflictingPhoneticGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [surnameYamadaTaroReading, surnameYamadaHanakoReading],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(surnameConflictingPhoneticGroup.confidence == .needsReview)
+    #expect(!surnameConflictingPhoneticGroup.isChecked)
+
+    let orgNihonbashiTokyo = makePhoneticTestContact(
+      contactType: .organization,
+      organizationName: "日本橋店",
+      phoneticOrganizationName: "ニホンバシテン",
+      phones: sharedPhone
+    )
+    let orgNipponbashiOsaka = makePhoneticTestContact(
+      contactType: .organization,
+      organizationName: "日本橋店",
+      phoneticOrganizationName: "ニッポンバシテン",
+      phones: sharedPhone
+    )
+    let homographOrgReadingGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [orgNihonbashiTokyo, orgNipponbashiOsaka],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(homographOrgReadingGroup.confidence == .needsReview)
+    #expect(!homographOrgReadingGroup.isChecked)
+
+    // 3. Primary-named card (without phonetics, e.g. Kanji "山田 太郎") paired with a phonetic-only
+    // card (either "サトウ ハナコ" or unverified "ヤマダ タロウ") routes to .needsReview (unchecked),
+    // including across a 3-card nameless bridge, whereas a phonetic-only card paired with a truly
+    // nameless card remains .high (Ready to Merge, checked) and preserves the phonetic name.
+    let phoneticSatoHanako = makePhoneticTestContact(
+      phoneticGivenName: "ハナコ",
+      phoneticFamilyName: "サトウ",
+      phones: sharedPhone
+    )
+    let kanjiVsDifferentPhoneticOnlyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [kanjiYamadaNoFurigana, phoneticSatoHanako],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(kanjiVsDifferentPhoneticOnlyGroup.confidence == .needsReview)
+    #expect(!kanjiVsDifferentPhoneticOnlyGroup.isChecked)
+
+    let kanjiVsUnverifiedSamePhoneticOnlyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [kanjiYamadaNoFurigana, phoneticTaroPhone],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(kanjiVsUnverifiedSamePhoneticOnlyGroup.confidence == .needsReview)
+    #expect(!kanjiVsUnverifiedSamePhoneticOnlyGroup.isChecked)
+
+    let primaryOrgNoPhonetic = makePhoneticTestContact(
+      contactType: .organization,
+      organizationName: "ソニー株式会社",
+      phones: sharedPhone
+    )
+    let primaryOrgVsPhoneticOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [primaryOrgNoPhonetic, phoneticSony],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(primaryOrgVsPhoneticOrgGroup.confidence == .needsReview)
+    #expect(!primaryOrgVsPhoneticOrgGroup.isChecked)
+
+    let trulyNamelessPhone = makePhoneticTestContact(phones: sharedPhone)
+    let bridgedPrimaryNamelessPhoneticGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [kanjiYamadaNoFurigana, trulyNamelessPhone, phoneticSatoHanako],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(bridgedPrimaryNamelessPhoneticGroup.cardCount == 3)
+    #expect(bridgedPrimaryNamelessPhoneticGroup.confidence == .needsReview)
+    #expect(!bridgedPrimaryNamelessPhoneticGroup.isChecked)
+
+    let phoneticPersonPlusNamelessGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticTaroPhone, trulyNamelessPhone],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(phoneticPersonPlusNamelessGroup.confidence == .high)
+    #expect(phoneticPersonPlusNamelessGroup.isChecked)
+    #expect(
+      phoneticPersonPlusNamelessGroup.mergeOperation.survivorMutableContact.phoneticFamilyName
+        == "ヤマダ"
+    )
+    #expect(
+      phoneticPersonPlusNamelessGroup.mergeOperation.survivorMutableContact.phoneticGivenName
+        == "タロウ"
+    )
+
+    let phoneticOrgPlusNamelessGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticSony, trulyNamelessPhone],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(phoneticOrgPlusNamelessGroup.confidence == .high)
+    #expect(phoneticOrgPlusNamelessGroup.isChecked)
+    #expect(
+      phoneticOrgPlusNamelessGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName
+        == "ソニー"
+    )
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
