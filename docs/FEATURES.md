@@ -279,8 +279,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   absorbs a verified same-reading primary `.person` donor) and preserving or
   backfilling `phoneticOrganizationName`, compatible phonetic contact-person readings, and
   empty-component phonetic readings across primary and `phoneticOrganizationName`-identified
-  `.organization` cards (including those with empty `organizationName` and primary contact-person
-  fields), single-component `.person`, and `previousFamilyName`-, `nickname`-, and
+  `.organization` cards (including those with empty `organizationName` and structured, `nickname`,
+  `previousFamilyName`, or pure phonetic contact-person reps—preserving `contactType =
+  .organization`, clearing overridden `organizationName`, keeping `phoneticOrganizationName`, and
+  backfilling compatible sibling phonetic-rep readings across both **Winning Name** and **Make
+  Primary**), single-component `.person`, and `previousFamilyName`-, `nickname`-, and
   affix-only person merges
   across both survivorship orders and **Winning Name** while clearing overridden phonetic
   survivor fields when **Winning Name** selects a different identity, capturing

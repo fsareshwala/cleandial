@@ -5290,26 +5290,11 @@ enum ContactMerger {
         return true
       }
 
-      if !mergedOrg.isEmpty && cardOrg.isEmpty {
-        if !mergedPhoneticOrg.isEmpty
-          && !cardPhoneticOrg.isEmpty
-          && foldPhoneticToken(mergedPhoneticOrg) == foldPhoneticToken(cardPhoneticOrg)
-        {
-          return true
-        }
-
-        return false
-      }
-
-      if mergedOrg.isEmpty && cardOrg.isEmpty {
-        if !mergedPhoneticOrg.isEmpty
-          && !cardPhoneticOrg.isEmpty
-          && foldPhoneticToken(mergedPhoneticOrg) == foldPhoneticToken(cardPhoneticOrg)
-        {
-          return true
-        }
-
-        return false
+      if !mergedPhoneticOrg.isEmpty
+        && !cardPhoneticOrg.isEmpty
+        && foldPhoneticToken(mergedPhoneticOrg) == foldPhoneticToken(cardPhoneticOrg)
+      {
+        return true
       }
 
       return false
@@ -6226,6 +6211,9 @@ enum ContactMerger {
         || !sourcePhoneticFamily.isEmpty
       let sourceIsOrgCard =
         nameSource.isKeyAvailable(CNContactTypeKey) && nameSource.contactType == .organization
+      let sourceIsPhoneticOnlyOrgCard =
+        (sourceIsOrgCard && sourceOrg.isEmpty && !sourcePhoneticOrg.isEmpty)
+        || cardIsPhoneticOrganizationIdentity(nameSource)
 
       if (sourceIsOrgCard && !sourceOrg.isEmpty)
         || (!sourceHasStructuredPersonName && sourceNickname.isEmpty && !sourceOrg.isEmpty)
@@ -6267,10 +6255,9 @@ enum ContactMerger {
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
-        let sourceIsPhoneticOnlyOrgCard =
-          sourceIsOrgCard && sourceOrg.isEmpty && !sourcePhoneticOrg.isEmpty
         if sourceIsPhoneticOnlyOrgCard {
           winningOrgNameCard = nameSource
+          organizationIdentityAnchorCard = nameSource
           if survivor.isKeyAvailable(CNContactOrganizationNameKey)
             && merged.isKeyAvailable(CNContactOrganizationNameKey)
           {
@@ -6371,6 +6358,27 @@ enum ContactMerger {
       {
         winningPersonNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
+        if sourceIsPhoneticOnlyOrgCard {
+          winningOrgNameCard = nameSource
+          organizationIdentityAnchorCard = nameSource
+          if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+            && merged.isKeyAvailable(CNContactOrganizationNameKey)
+          {
+            merged.organizationName = ""
+          }
+        } else if !sourceOrg.isEmpty
+          && survivor.isKeyAvailable(CNContactOrganizationNameKey)
+          && merged.isKeyAvailable(CNContactOrganizationNameKey)
+        {
+          winningOrgNameCard = nameSource
+          merged.organizationName = sourceOrg
+        } else if mergedPersonString(
+          key: CNContactOrganizationNameKey,
+          extractor: { $0.organizationName }
+        ).isEmpty {
+          winningOrgNameCard = nameSource
+        }
+
         if survivor.isKeyAvailable(CNContactNamePrefixKey)
           && merged.isKeyAvailable(CNContactNamePrefixKey)
         {
@@ -6429,21 +6437,12 @@ enum ContactMerger {
           setter: { $0.previousFamilyName = $1 }
         )
 
-        if !sourceOrg.isEmpty
-          && survivor.isKeyAvailable(CNContactOrganizationNameKey)
-          && merged.isKeyAvailable(CNContactOrganizationNameKey)
-        {
-          winningOrgNameCard = nameSource
-          merged.organizationName = sourceOrg
-        } else if mergedPersonString(
-          key: CNContactOrganizationNameKey,
-          extractor: { $0.organizationName }
-        ).isEmpty {
-          winningOrgNameCard = nameSource
-        }
-
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
-          merged.contactType = .person
+          if sourceIsPhoneticOnlyOrgCard {
+            merged.contactType = .organization
+          } else {
+            merged.contactType = .person
+          }
         }
 
         reconcileAllPhoneticComponents(
@@ -6455,6 +6454,10 @@ enum ContactMerger {
         winningPersonNameCard = nameSource
         winningOrgNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
+        if sourceIsPhoneticOnlyOrgCard {
+          organizationIdentityAnchorCard = nameSource
+        }
+
         clearPrimaryStructuredAndOrgIdentityOnMerged()
         if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey)
           && merged.isKeyAvailable(CNContactPreviousFamilyNameKey)
@@ -6463,23 +6466,35 @@ enum ContactMerger {
         }
 
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
-          merged.contactType = .person
+          if sourceIsPhoneticOnlyOrgCard {
+            merged.contactType = .organization
+          } else {
+            merged.contactType = .person
+          }
         }
 
         reconcileAllPhoneticComponents(
           personSource: winningPersonNameCard,
           orgSource: winningOrgNameCard
         )
-        if survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+        if !sourceIsPhoneticOnlyOrgCard
+          && survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
           && merged.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
         {
           merged.phoneticOrganizationName = ""
         }
 
         backfillCompatibleEmptyComponentPersonPhonetics(from: allGroupCards)
-      } else if (sourceIsOrgCard && !sourcePhoneticOrg.isEmpty)
-        || (!sourceHasPhoneticPersonName && !sourcePhoneticOrg.isEmpty)
-      {
+      } else if sourceIsPhoneticOnlyOrgCard {
+        winningOrgNameCard = nameSource
+        winningPersonNameCard = nameSource
+        if sourceHasPhoneticPersonName {
+          resetPersonCompatibilityAnchor(to: nil, phoneticSource: nameSource)
+        } else {
+          resetPersonCompatibilityAnchor(to: nil)
+        }
+
+        organizationIdentityAnchorCard = nameSource
         clearPrimaryStructuredAndOrgIdentityOnMerged()
         if survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
           && merged.isKeyAvailable(CNContactPhoneticGivenNameKey)
@@ -6508,6 +6523,8 @@ enum ContactMerger {
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .organization
         }
+
+        backfillCompatibleOrganizationContactPersonPhonetics(from: allGroupCards)
       } else if sourceHasPhoneticPersonName {
         clearPrimaryStructuredAndOrgIdentityOnMerged()
         if survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
