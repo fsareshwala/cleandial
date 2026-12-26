@@ -5735,9 +5735,18 @@ enum ContactMerger {
       }
 
       let mergedGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
-      let mergedMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
+      let mergedMiddle: String
+      let canBackfillMiddle: Bool
+      if didSubsumeMiddleName {
+        mergedMiddle = ""
+        canBackfillMiddle = false
+      } else {
+        mergedMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
+        canBackfillMiddle = mergedMiddle.isEmpty
+      }
+
       let mergedFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
-      guard mergedGiven.isEmpty || mergedMiddle.isEmpty || mergedFamily.isEmpty else {
+      guard mergedGiven.isEmpty || canBackfillMiddle || mergedFamily.isEmpty else {
         return
       }
 
@@ -5745,9 +5754,15 @@ enum ContactMerger {
       var curPGiven = CountryCodeResolver.cleanEmailOrURLString(
         mergedPersonString(key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
       )
-      var curPMiddle = CountryCodeResolver.cleanEmailOrURLString(
-        mergedPersonString(key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
-      )
+      var curPMiddle: String
+      if didSubsumeMiddleName {
+        curPMiddle = ""
+      } else {
+        curPMiddle = CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+        )
+      }
+
       var curPFamily = CountryCodeResolver.cleanEmailOrURLString(
         mergedPersonString(key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
       )
@@ -5766,13 +5781,21 @@ enum ContactMerger {
         }
 
         let dGiven = safeString(donor, key: CNContactGivenNameKey) { $0.givenName }
-        let dMiddle = safeString(donor, key: CNContactMiddleNameKey) { $0.middleName }
+        let dMiddle: String
+        let dPMiddle: String
+        if didSubsumeMiddleName {
+          dMiddle = ""
+          dPMiddle = ""
+        } else {
+          dMiddle = safeString(donor, key: CNContactMiddleNameKey) { $0.middleName }
+          dPMiddle = safeString(donor, key: CNContactPhoneticMiddleNameKey) {
+            $0.phoneticMiddleName
+          }
+        }
+
         let dFamily = safeString(donor, key: CNContactFamilyNameKey) { $0.familyName }
         let dPGiven = safeString(donor, key: CNContactPhoneticGivenNameKey) {
           $0.phoneticGivenName
-        }
-        let dPMiddle = safeString(donor, key: CNContactPhoneticMiddleNameKey) {
-          $0.phoneticMiddleName
         }
         let dPFamily = safeString(donor, key: CNContactPhoneticFamilyNameKey) {
           $0.phoneticFamilyName
@@ -5788,7 +5811,8 @@ enum ContactMerger {
           continue
         }
 
-        if !curPMiddle.isEmpty
+        if !didSubsumeMiddleName
+          && !curPMiddle.isEmpty
           && !dPMiddle.isEmpty
           && foldPhoneticToken(curPMiddle) != foldPhoneticToken(dPMiddle)
         {
@@ -5818,7 +5842,8 @@ enum ContactMerger {
           continue
         }
 
-        if !mergedMiddle.isEmpty
+        if !didSubsumeMiddleName
+          && !mergedMiddle.isEmpty
           && dMiddle.isEmpty
           && !dPMiddle.isEmpty
           && foldPhoneticToken(curPMiddle) != foldPhoneticToken(dPMiddle)
@@ -5826,7 +5851,8 @@ enum ContactMerger {
           continue
         }
 
-        if mergedMiddle.isEmpty
+        if !didSubsumeMiddleName
+          && mergedMiddle.isEmpty
           && !curPMiddle.isEmpty
           && !dMiddle.isEmpty
           && foldPhoneticToken(curPMiddle) != foldPhoneticToken(dPMiddle)
@@ -5861,8 +5887,7 @@ enum ContactMerger {
           curPGiven = dPGiven
         }
 
-        if !didSubsumeMiddleName
-          && mergedMiddle.isEmpty
+        if canBackfillMiddle
           && dMiddle.isEmpty
           && curPMiddle.isEmpty
           && !dPMiddle.isEmpty
@@ -6275,7 +6300,6 @@ enum ContactMerger {
     if let preferredNameID = reconciledPreferredNameSourceID,
       let nameSource = allGroupCards.first(where: { return $0.identifier == preferredNameID })
     {
-      didSubsumeMiddleName = false
       let sourcePrefix = safeString(nameSource, key: CNContactNamePrefixKey) { $0.namePrefix }
       let sourceGiven = safeString(nameSource, key: CNContactGivenNameKey) { $0.givenName }
       let sourceMiddle = safeString(nameSource, key: CNContactMiddleNameKey) { $0.middleName }
@@ -6329,6 +6353,7 @@ enum ContactMerger {
         winningOrgNameCard = nameSource
         organizationIdentityAnchorCard = nameSource
         if !hadRetainedPrimaryPerson {
+          didSubsumeMiddleName = false
           phoneticPersonAnchorCard = nil
           winningPersonNameCard = nameSource
           seedPhoneticPersonCompatibility(from: nameSource)
@@ -6403,6 +6428,7 @@ enum ContactMerger {
         backfillCompatibleOrganizationContactPersonPhonetics(from: allGroupCards)
         backfillCompatibleEmptyComponentPersonPhonetics(from: allGroupCards)
       } else if sourceHasStructuredPersonName {
+        didSubsumeMiddleName = false
         winningPersonNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
         if sourceIsPhoneticOnlyOrgCard {
@@ -6536,6 +6562,7 @@ enum ContactMerger {
         && survivor.isKeyAvailable(CNContactNicknameKey)
         && merged.isKeyAvailable(CNContactNicknameKey)
       {
+        didSubsumeMiddleName = false
         winningPersonNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
         if sourceIsPhoneticOnlyOrgCard {
@@ -6661,6 +6688,7 @@ enum ContactMerger {
         )
         backfillCompatibleEmptyComponentPersonPhonetics(from: allGroupCards)
       } else if !sourcePrevFamily.isEmpty {
+        didSubsumeMiddleName = false
         winningPersonNameCard = nameSource
         winningOrgNameCard = nameSource
         resetPersonCompatibilityAnchor(to: nameSource)
@@ -6689,6 +6717,7 @@ enum ContactMerger {
         )
         backfillCompatibleEmptyComponentPersonPhonetics(from: allGroupCards)
       } else if sourceIsPhoneticOnlyOrgCard {
+        didSubsumeMiddleName = false
         winningOrgNameCard = nameSource
         winningPersonNameCard = nameSource
         if sourceHasPhoneticPersonName {
@@ -6729,6 +6758,7 @@ enum ContactMerger {
 
         backfillCompatibleOrganizationContactPersonPhonetics(from: allGroupCards)
       } else if sourceHasPhoneticPersonName {
+        didSubsumeMiddleName = false
         clearPrimaryStructuredAndOrgIdentityOnMerged()
         if survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
           && merged.isKeyAvailable(CNContactPhoneticGivenNameKey)

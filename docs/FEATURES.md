@@ -275,7 +275,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   organization names—preserving retained core and non-core [`nickname`, `previousFamilyName`,
   `namePrefix`, `nameSuffix`] person fields and Furigana when
   an `.organization` or nickname-less org-only title wins without overwriting a populated
-  `nickname` or grafting conflicting contact-person Furigana/nicknames from incompatible
+  `nickname`, re-grafting subsumed `phoneticMiddleName` readings when `didSubsumeMiddleName` holds
+  on a retained person identity, or grafting conflicting contact-person Furigana/nicknames from
+  incompatible
   organization cards [switching `winningPersonNameCard` only when `merged` has no retained primary
   person identity and backfilling `sourceNickname` only when `merged.nickname` is empty and
   `nameSource` has no conflicting contact-person identity], clearing structured/phonetic person

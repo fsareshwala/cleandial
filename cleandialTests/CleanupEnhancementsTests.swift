@@ -23807,6 +23807,278 @@ struct CleanupEnhancementsTests {
     #expect(orgVsPersonGroup.confidence == .needsReview)
     #expect(!orgVsPersonGroup.isChecked)
   }
+
+  @Test
+  func organizationWinningNameDoesNotRegraftSubsumedMiddleNameFuriganaOntoRetainedPersonIdentity()
+    throws
+  {
+    let richerPhones = ["+1 415-555-0144", "+1 415-555-0199"]
+    let sharedPhone = ["+1 415-555-0144"]
+
+    func makeCard(
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticMiddleName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [String] = sharedPhone,
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticMiddleName = phoneticMiddleName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = phones.map { raw in
+        return CNLabeledValue(
+          label: CNLabelPhoneNumberMobile,
+          value: CNPhoneNumber(stringValue: raw)
+        )
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Subsumed middleName ("Luc" -> compound givenName "Jean-Luc") keeps phoneticMiddleName
+    // ("リュック") cleared even after selecting an .organization Winning Name ("Starfleet") that
+    // carries empty middleName + phoneticMiddleName = "リュック".
+    let jInitialLucPicardSurvivor = makeCard(
+      givenName: "J.",
+      middleName: "Luc",
+      familyName: "Picard",
+      phoneticMiddleName: "リュック",
+      phones: richerPhones,
+      hasPhoto: true
+    )
+    let jeanLucPicardDonor = makeCard(
+      givenName: "Jean-Luc",
+      familyName: "Picard",
+      phoneticGivenName: "ジャン＝リュック",
+      phoneticFamilyName: "ピカード"
+    )
+    let starfleetOrgWithMiddleFurigana = makeCard(
+      contactType: .organization,
+      givenName: "Jean-Luc",
+      familyName: "Picard",
+      organizationName: "Starfleet",
+      phoneticMiddleName: "リュック",
+      phoneticOrganizationName: "スターフリート"
+    )
+
+    let picardGroup = ContactMerger.makeDuplicateGroup(
+      from: [jInitialLucPicardSurvivor, jeanLucPicardDonor, starfleetOrgWithMiddleFurigana],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "US"
+    )
+    let autoMergedPicard = picardGroup.mergeOperation.survivorMutableContact
+    #expect(autoMergedPicard.givenName == "Jean-Luc")
+    #expect(autoMergedPicard.middleName.isEmpty)
+    #expect(autoMergedPicard.phoneticMiddleName.isEmpty)
+
+    var winStarfleet = DuplicateMergeCustomization()
+    winStarfleet.preferredNameSourceID = starfleetOrgWithMiddleFurigana.identifier
+    let wonStarfleetGroup = ContactMerger.rebuildDuplicateGroup(
+      picardGroup,
+      with: winStarfleet,
+      defaultRegionCode: "US"
+    )
+    let mergedWonStarfleet = wonStarfleetGroup.mergeOperation.survivorMutableContact
+    #expect(mergedWonStarfleet.contactType == .organization)
+    #expect(mergedWonStarfleet.organizationName == "Starfleet")
+    #expect(mergedWonStarfleet.phoneticOrganizationName == "スターフリート")
+    #expect(mergedWonStarfleet.givenName == "Jean-Luc")
+    #expect(mergedWonStarfleet.middleName.isEmpty)
+    #expect(mergedWonStarfleet.familyName == "Picard")
+    #expect(mergedWonStarfleet.phoneticGivenName == "ジャン＝リュック")
+    #expect(mergedWonStarfleet.phoneticMiddleName.isEmpty)
+    #expect(mergedWonStarfleet.phoneticFamilyName == "ピカード")
+
+    // 2. Symmetrically, when middleName ("Smith") is subsumed into compound familyName
+    // ("Smith-Jones"), or when familyName is unfetched so backfillCompatibleEmptyComponentPersonPhonetics
+    // enters its donor loop, choosing an .organization Winning Name never re-grafts the subsumed
+    // middle-name Furigana reading.
+    let sarahMiddleSmithSurvivor = makeCard(
+      givenName: "Sarah",
+      middleName: "Smith",
+      phoneticMiddleName: "スミス",
+      phones: richerPhones,
+      hasPhoto: true
+    )
+    let sarahSmithJonesCompoundDonor = makeCard(
+      givenName: "Sarah",
+      familyName: "Smith-Jones",
+      phoneticGivenName: "サラ",
+      phoneticFamilyName: "スミス＝ジョーンズ"
+    )
+    let acmeOrgWithMiddleFurigana = makeCard(
+      contactType: .organization,
+      givenName: "Sarah",
+      familyName: "Smith-Jones",
+      organizationName: "Acme Corp",
+      phoneticMiddleName: "スミス",
+      phoneticOrganizationName: "アクメ"
+    )
+
+    let smithJonesGroup = ContactMerger.makeDuplicateGroup(
+      from: [
+        sarahMiddleSmithSurvivor,
+        sarahSmithJonesCompoundDonor,
+        acmeOrgWithMiddleFurigana,
+      ],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "US"
+    )
+    var winAcme = DuplicateMergeCustomization()
+    winAcme.preferredNameSourceID = acmeOrgWithMiddleFurigana.identifier
+    let wonAcmeGroup = ContactMerger.rebuildDuplicateGroup(
+      smithJonesGroup,
+      with: winAcme,
+      defaultRegionCode: "US"
+    )
+    let mergedWonAcme = wonAcmeGroup.mergeOperation.survivorMutableContact
+    #expect(mergedWonAcme.contactType == .organization)
+    #expect(mergedWonAcme.organizationName == "Acme Corp")
+    #expect(mergedWonAcme.givenName == "Sarah")
+    #expect(mergedWonAcme.familyName == "Smith-Jones")
+    #expect(mergedWonAcme.middleName.isEmpty)
+    #expect(mergedWonAcme.phoneticGivenName == "サラ")
+    #expect(mergedWonAcme.phoneticMiddleName.isEmpty)
+    #expect(mergedWonAcme.phoneticFamilyName == "スミス＝ジョーンズ")
+
+    let recorder = PartialKeyViolationRecorder()
+    let survivorKeys: Set<String> = [
+      CNContactTypeKey,
+      CNContactGivenNameKey,
+      CNContactMiddleNameKey,
+      CNContactFamilyNameKey,
+      CNContactOrganizationNameKey,
+      CNContactPhoneticGivenNameKey,
+      CNContactPhoneticMiddleNameKey,
+      CNContactPhoneticFamilyNameKey,
+      CNContactPhoneticOrganizationNameKey,
+      CNContactPhoneNumbersKey,
+      CNContactImageDataAvailableKey,
+      CNContactThumbnailImageDataKey,
+    ]
+    let partialPhone = CNLabeledValue(
+      label: CNLabelPhoneNumberMobile,
+      value: CNPhoneNumber(stringValue: "+1 415-555-0144")
+    )
+    let partialExtraPhone = CNLabeledValue(
+      label: CNLabelWork,
+      value: CNPhoneNumber(stringValue: "+1 415-555-0199")
+    )
+    let partialJLucSurvivor = PartialKeySpyMutableContact(
+      customIdentifier: "partial-j-luc-survivor",
+      availableKeys: survivorKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "J.",
+        middleName: "Luc",
+        familyName: "Picard",
+        phoneticMiddleName: "リュック",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [partialPhone, partialExtraPhone]
+      ),
+      recorder: recorder
+    )
+    let partialJeanLucDonor = PartialKeySpyMutableContact(
+      customIdentifier: "partial-jean-luc-donor",
+      availableKeys: survivorKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "Jean-Luc",
+        familyName: "Picard",
+        phoneticGivenName: "ジャン＝リュック",
+        phoneNumbers: [partialPhone]
+      ),
+      recorder: recorder
+    )
+    let partialStarfleetOrg = PartialKeySpyMutableContact(
+      customIdentifier: "partial-starfleet-org",
+      availableKeys: survivorKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        givenName: "Jean-Luc",
+        familyName: "Picard",
+        organizationName: "Starfleet",
+        phoneticMiddleName: "リュック",
+        phoneticFamilyName: "ピカード",
+        phoneticOrganizationName: "スターフリート",
+        phoneNumbers: [partialPhone]
+      ),
+      recorder: recorder
+    )
+    let partialSubsumedGroup = ContactMerger.makeDuplicateGroup(
+      from: [partialJLucSurvivor, partialJeanLucDonor, partialStarfleetOrg],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "US"
+    )
+    var winPartialStarfleet = DuplicateMergeCustomization()
+    winPartialStarfleet.preferredNameSourceID = partialStarfleetOrg.identifier
+    let wonPartialStarfleet = ContactMerger.rebuildDuplicateGroup(
+      partialSubsumedGroup,
+      with: winPartialStarfleet,
+      defaultRegionCode: "US"
+    )
+    let mergedPartialStarfleet = wonPartialStarfleet.mergeOperation.survivorMutableContact
+    #expect(mergedPartialStarfleet.givenName == "Jean-Luc")
+    #expect(mergedPartialStarfleet.middleName.isEmpty)
+    #expect(mergedPartialStarfleet.familyName == "Picard")
+    #expect(mergedPartialStarfleet.phoneticMiddleName.isEmpty)
+    #expect(recorder.violations.isEmpty)
+
+    // 3. Replacing the retained person identity via a structured-person Winning Name resets
+    // didSubsumeMiddleName so empty-middle Furigana backfill works normally for the new person.
+    let crusherPlain = makeCard(
+      givenName: "Beverly",
+      familyName: "Crusher"
+    )
+    let crusherEmptyMiddleFuriganaDonor = makeCard(
+      givenName: "Beverly",
+      familyName: "Crusher",
+      phoneticMiddleName: "ハワード"
+    )
+    let picardPlusCrusherGroup = ContactMerger.makeDuplicateGroup(
+      from: [
+        jInitialLucPicardSurvivor,
+        jeanLucPicardDonor,
+        crusherPlain,
+        crusherEmptyMiddleFuriganaDonor,
+      ],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "US"
+    )
+    var winCrusher = DuplicateMergeCustomization()
+    winCrusher.preferredNameSourceID = crusherPlain.identifier
+    let wonCrusherGroup = ContactMerger.rebuildDuplicateGroup(
+      picardPlusCrusherGroup,
+      with: winCrusher,
+      defaultRegionCode: "US"
+    )
+    let mergedWonCrusher = wonCrusherGroup.mergeOperation.survivorMutableContact
+    #expect(mergedWonCrusher.givenName == "Beverly")
+    #expect(mergedWonCrusher.familyName == "Crusher")
+    #expect(mergedWonCrusher.middleName.isEmpty)
+    #expect(mergedWonCrusher.phoneticMiddleName == "ハワード")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
