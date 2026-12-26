@@ -6373,7 +6373,37 @@ enum ContactMerger {
           key: CNContactOrganizationNameKey,
           extractor: { $0.organizationName }
         ).isEmpty {
-          winningOrgNameCard = nameSource
+          if !sourceOrg.isEmpty
+            && survivor.isKeyAvailable(CNContactOrganizationNameKey)
+            && merged.isKeyAvailable(CNContactOrganizationNameKey)
+          {
+            merged.organizationName = sourceOrg
+            winningOrgNameCard = nameSource
+            newlyAddedFieldCount += 1
+          } else if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+            && merged.isKeyAvailable(CNContactOrganizationNameKey),
+            let topOrgDonor = allGroupCards.first(where: { card in
+              let donorOrg = safeString(card, key: CNContactOrganizationNameKey) {
+                $0.organizationName
+              }
+              if donorOrg.isEmpty {
+                return false
+              } else {
+                return true
+              }
+            })
+          {
+            merged.organizationName = safeString(
+              topOrgDonor,
+              key: CNContactOrganizationNameKey
+            ) {
+              $0.organizationName
+            }
+            winningOrgNameCard = topOrgDonor
+            newlyAddedFieldCount += 1
+          } else {
+            winningOrgNameCard = nameSource
+          }
         }
 
         if survivor.isKeyAvailable(CNContactNamePrefixKey)
@@ -6476,13 +6506,43 @@ enum ContactMerger {
           && survivor.isKeyAvailable(CNContactOrganizationNameKey)
           && merged.isKeyAvailable(CNContactOrganizationNameKey)
         {
+          if mergedPersonString(
+            key: CNContactOrganizationNameKey,
+            extractor: { $0.organizationName }
+          ).isEmpty {
+            newlyAddedFieldCount += 1
+          }
+
           winningOrgNameCard = nameSource
           merged.organizationName = sourceOrg
         } else if mergedPersonString(
           key: CNContactOrganizationNameKey,
           extractor: { $0.organizationName }
         ).isEmpty {
-          winningOrgNameCard = nameSource
+          if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+            && merged.isKeyAvailable(CNContactOrganizationNameKey),
+            let topOrgDonor = allGroupCards.first(where: { card in
+              let donorOrg = safeString(card, key: CNContactOrganizationNameKey) {
+                $0.organizationName
+              }
+              if donorOrg.isEmpty {
+                return false
+              } else {
+                return true
+              }
+            })
+          {
+            merged.organizationName = safeString(
+              topOrgDonor,
+              key: CNContactOrganizationNameKey
+            ) {
+              $0.organizationName
+            }
+            winningOrgNameCard = topOrgDonor
+            newlyAddedFieldCount += 1
+          } else {
+            winningOrgNameCard = nameSource
+          }
         }
 
         if survivor.isKeyAvailable(CNContactNamePrefixKey)

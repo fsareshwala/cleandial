@@ -277,7 +277,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   person identity and backfilling `sourceNickname` only when `merged.nickname` is empty and
   `nameSource` has no conflicting contact-person identity], clearing structured/phonetic person
   fields and keeping `contactType = .person` plus company metadata when a nickname-led `.person`
-  card wins, clearing conflicting primary structured person/nickname/organization and phonetic
+  card wins, populating or backfilling `organizationName` and `phoneticOrganizationName` from the
+  winning card first or group donors when a structured-person or `nickname` `.person` **Winning
+  Name** overrides an automatic survivor that had suppressed organization backfill, clearing
+  conflicting primary structured person/nickname/organization and phonetic
   fields when a `previousFamilyName`-only or
   phonetic-only person or organization card wins, resetting `nickname`/`previousFamilyName` to the
   winning person card before

@@ -23074,6 +23074,238 @@ struct CleanupEnhancementsTests {
     #expect(mergedOrgToOrg.phoneticFamilyName == "ヤマダ")
     #expect(mergedOrgToOrg.phoneticGivenName.isEmpty)
   }
+
+  @Test
+  func structuredPersonAndNicknameWinningNameOverridesRestoreSuppressedOrganizationMetadata()
+    throws
+  {
+    let richerPhones = ["+81 3-1234-5678", "+81 90-1111-2222"]
+    let sharedPhone = ["+81 3-1234-5678"]
+
+    func makeCard(
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      familyName: String = "",
+      previousFamilyName: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [String] = sharedPhone,
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.previousFamilyName = previousFamilyName
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = phones.map { raw in
+        return CNLabeledValue(
+          label: CNLabelPhoneNumberMobile,
+          value: CNPhoneNumber(stringValue: raw)
+        )
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    let prevFamilySurvivor = makeCard(
+      previousFamilyName: "Smith",
+      phones: richerPhones,
+      hasPhoto: true
+    )
+    let phoneticPersonSurvivor = makeCard(
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phones: richerPhones,
+      hasPhoto: true
+    )
+    let phoneticOrgPersonTypedSurvivor = makeCard(
+      contactType: .person,
+      phoneticOrganizationName: "パナソニック",
+      phones: richerPhones,
+      hasPhoto: true
+    )
+
+    let suppressingSurvivors = [
+      prevFamilySurvivor,
+      phoneticPersonSurvivor,
+      phoneticOrgPersonTypedSurvivor,
+    ]
+
+    let structuredWithOwnOrg = makeCard(
+      givenName: "Alice",
+      familyName: "Jones",
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ"
+    )
+    let structuredWithoutOrg = makeCard(
+      givenName: "Alice",
+      familyName: "Jones"
+    )
+    let nicknameWithOwnOrg = makeCard(
+      nickname: "Bobby",
+      organizationName: "Acme Corp",
+      phoneticOrganizationName: "アクメ"
+    )
+    let nicknameWithoutOrg = makeCard(
+      nickname: "Bobby"
+    )
+    let siblingOrgDonor = makeCard(
+      contactType: .organization,
+      organizationName: "Sibling Dynamics",
+      phoneticOrganizationName: "シブリング"
+    )
+
+    for survivor in suppressingSurvivors {
+      // 1. 2-card group where structured-person Winning Name carries its own organizationName and
+      // phoneticOrganizationName.
+      let twoCardStructuredGroup = ContactMerger.makeDuplicateGroup(
+        from: [survivor, structuredWithOwnOrg],
+        reason: "Shared phone, verify identity",
+        confidence: .needsReview,
+        defaultRegionCode: "JP"
+      )
+      #expect(
+        twoCardStructuredGroup.mergeOperation.survivorMutableContact.organizationName.isEmpty
+      )
+
+      var winStructuredOwnOrg = DuplicateMergeCustomization()
+      winStructuredOwnOrg.preferredNameSourceID = structuredWithOwnOrg.identifier
+      let wonTwoCardStructured = ContactMerger.rebuildDuplicateGroup(
+        twoCardStructuredGroup,
+        with: winStructuredOwnOrg,
+        defaultRegionCode: "JP"
+      )
+      let mergedTwoCardStructured = wonTwoCardStructured.mergeOperation.survivorMutableContact
+      #expect(mergedTwoCardStructured.contactType == .person)
+      #expect(mergedTwoCardStructured.givenName == "Alice")
+      #expect(mergedTwoCardStructured.familyName == "Jones")
+      #expect(mergedTwoCardStructured.organizationName == "Acme Corp")
+      #expect(mergedTwoCardStructured.phoneticOrganizationName == "アクメ")
+      #expect(wonTwoCardStructured.mergedPreview.displayName == "Alice Jones")
+      #expect(wonTwoCardStructured.mergedPreview.organizationSummary == "Acme Corp")
+
+      // 2. 3-card group where structured-person Winning Name has empty organizationName and
+      // backfills organizationName + phoneticOrganizationName from sibling group donor, while
+      // prioritizing sourceOrg when nameSource itself carries organizationName in a 3-card group.
+      let threeCardStructuredBackfillGroup = ContactMerger.makeDuplicateGroup(
+        from: [survivor, structuredWithoutOrg, siblingOrgDonor],
+        reason: "Shared phone, verify identity",
+        confidence: .needsReview,
+        defaultRegionCode: "JP"
+      )
+      #expect(
+        threeCardStructuredBackfillGroup.mergeOperation.survivorMutableContact.organizationName
+          .isEmpty
+      )
+
+      var winStructuredBackfill = DuplicateMergeCustomization()
+      winStructuredBackfill.preferredNameSourceID = structuredWithoutOrg.identifier
+      let wonThreeCardStructured = ContactMerger.rebuildDuplicateGroup(
+        threeCardStructuredBackfillGroup,
+        with: winStructuredBackfill,
+        defaultRegionCode: "JP"
+      )
+      let mergedThreeCardStructured = wonThreeCardStructured.mergeOperation.survivorMutableContact
+      #expect(mergedThreeCardStructured.contactType == .person)
+      #expect(mergedThreeCardStructured.givenName == "Alice")
+      #expect(mergedThreeCardStructured.familyName == "Jones")
+      #expect(mergedThreeCardStructured.organizationName == "Sibling Dynamics")
+      #expect(mergedThreeCardStructured.phoneticOrganizationName == "シブリング")
+      #expect(wonThreeCardStructured.mergedPreview.displayName == "Alice Jones")
+
+      let threeCardStructuredPriorityGroup = ContactMerger.makeDuplicateGroup(
+        from: [survivor, siblingOrgDonor, structuredWithOwnOrg],
+        reason: "Shared phone, verify identity",
+        confidence: .needsReview,
+        defaultRegionCode: "JP"
+      )
+      let wonThreeCardStructuredPriority = ContactMerger.rebuildDuplicateGroup(
+        threeCardStructuredPriorityGroup,
+        with: winStructuredOwnOrg,
+        defaultRegionCode: "JP"
+      )
+      let mergedStructuredPriority =
+        wonThreeCardStructuredPriority.mergeOperation.survivorMutableContact
+      #expect(mergedStructuredPriority.organizationName == "Acme Corp")
+      #expect(mergedStructuredPriority.phoneticOrganizationName == "アクメ")
+
+      // 3. 2-card and 3-card groups where nickname .person Winning Name either prioritizes its
+      // own sourceOrg or backfills organizationName + phoneticOrganizationName from group donors.
+      let twoCardNicknameGroup = ContactMerger.makeDuplicateGroup(
+        from: [survivor, nicknameWithOwnOrg],
+        reason: "Shared phone, verify identity",
+        confidence: .needsReview,
+        defaultRegionCode: "JP"
+      )
+      #expect(twoCardNicknameGroup.mergeOperation.survivorMutableContact.organizationName.isEmpty)
+
+      var winNicknameOwnOrg = DuplicateMergeCustomization()
+      winNicknameOwnOrg.preferredNameSourceID = nicknameWithOwnOrg.identifier
+      let wonTwoCardNickname = ContactMerger.rebuildDuplicateGroup(
+        twoCardNicknameGroup,
+        with: winNicknameOwnOrg,
+        defaultRegionCode: "JP"
+      )
+      let mergedTwoCardNickname = wonTwoCardNickname.mergeOperation.survivorMutableContact
+      #expect(mergedTwoCardNickname.contactType == .person)
+      #expect(mergedTwoCardNickname.nickname == "Bobby")
+      #expect(mergedTwoCardNickname.organizationName == "Acme Corp")
+      #expect(mergedTwoCardNickname.phoneticOrganizationName == "アクメ")
+      #expect(wonTwoCardNickname.mergedPreview.displayName == "Bobby")
+
+      let threeCardNicknameBackfillGroup = ContactMerger.makeDuplicateGroup(
+        from: [survivor, nicknameWithoutOrg, siblingOrgDonor],
+        reason: "Shared phone, verify identity",
+        confidence: .needsReview,
+        defaultRegionCode: "JP"
+      )
+      #expect(
+        threeCardNicknameBackfillGroup.mergeOperation.survivorMutableContact.organizationName
+          .isEmpty
+      )
+
+      var winNicknameBackfill = DuplicateMergeCustomization()
+      winNicknameBackfill.preferredNameSourceID = nicknameWithoutOrg.identifier
+      let wonThreeCardNickname = ContactMerger.rebuildDuplicateGroup(
+        threeCardNicknameBackfillGroup,
+        with: winNicknameBackfill,
+        defaultRegionCode: "JP"
+      )
+      let mergedThreeCardNickname = wonThreeCardNickname.mergeOperation.survivorMutableContact
+      #expect(mergedThreeCardNickname.contactType == .person)
+      #expect(mergedThreeCardNickname.nickname == "Bobby")
+      #expect(mergedThreeCardNickname.organizationName == "Sibling Dynamics")
+      #expect(mergedThreeCardNickname.phoneticOrganizationName == "シブリング")
+      #expect(wonThreeCardNickname.mergedPreview.displayName == "Bobby")
+
+      let threeCardNicknamePriorityGroup = ContactMerger.makeDuplicateGroup(
+        from: [survivor, siblingOrgDonor, nicknameWithOwnOrg],
+        reason: "Shared phone, verify identity",
+        confidence: .needsReview,
+        defaultRegionCode: "JP"
+      )
+      let wonThreeCardNicknamePriority = ContactMerger.rebuildDuplicateGroup(
+        threeCardNicknamePriorityGroup,
+        with: winNicknameOwnOrg,
+        defaultRegionCode: "JP"
+      )
+      let mergedNicknamePriority =
+        wonThreeCardNicknamePriority.mergeOperation.survivorMutableContact
+      #expect(mergedNicknamePriority.organizationName == "Acme Corp")
+      #expect(mergedNicknamePriority.phoneticOrganizationName == "アクメ")
+    }
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
