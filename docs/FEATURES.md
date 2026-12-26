@@ -83,10 +83,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   `defaultCountryRegionCode` and `pinnedCountryRegionCodes`) so UI
   execution/confirmation/undo/export CTAs and
   confirmation-preparation snapshots stay gated while every async save, repair, merge, removal,
-  undo, and `.vcf` export entry point awaits in-flight scans and re-evaluations, filtering ignored
-  digests (`§13`), preserving selections/overrides/customizations (and mid-scan customization
-  resets) across container/region changes, and reloading on appear, `.active` `scenePhase`,
-  `.refreshable`, container switch, detail dismiss, and save/undo.
+  undo, and `.vcf` export entry point awaits in-flight scans and re-evaluations and aborts cleanly
+  on `Task` cancellation before reading ViewModel arrays or mutating `CNContactStore`, filtering
+  ignored digests (`§13`), preserving selections/overrides/customizations (and mid-scan
+  customization resets) across container/region changes, and reloading on appear, `.active`
+  `scenePhase`, `.refreshable`, container switch, detail dismiss, and save/undo.
 - **Rationale:** Reflects external edits immediately while keeping 6-category resolution off-thread.
 - **Files:** `Contact.swift`, `CountryCodeInference.swift`, `DuplicateContactsEngine.swift`,
   `CardHygieneEngine.swift`, `InvalidNumberRepairEngine.swift`.

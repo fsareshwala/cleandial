@@ -997,7 +997,7 @@ final class ContactListViewModel {
 
   // MARK: - Undo & vCard Backup Actions
 
-  private func awaitPendingEvaluations(awaitActiveFetch: Bool = true) async {
+  private func awaitPendingEvaluations(awaitActiveFetch: Bool = true) async -> Bool {
     while !Task.isCancelled {
       if awaitActiveFetch && isLoading {
         await startOrJoinFetchLoop()
@@ -1011,10 +1011,22 @@ final class ContactListViewModel {
 
       break
     }
+
+    if Task.isCancelled {
+      return false
+    }
+
+    if (awaitActiveFetch && isLoading) || reevaluationTask != nil || isReevaluating {
+      return false
+    }
+
+    return true
   }
 
   func undoLastAction() async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     guard let latest = undoStack.first else {
       return
@@ -1092,7 +1104,9 @@ final class ContactListViewModel {
   }
 
   func prepareVCardBackupDocument() async -> VCardBackupDocument? {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return nil
+    }
 
     let snapshotContacts = allUniqueDeviceContactsCache
     guard !snapshotContacts.isEmpty else {
@@ -1101,12 +1115,28 @@ final class ContactListViewModel {
     }
 
     do {
-      let data = try await Task.detached(priority: .userInitiated) {
+      let exportTask = Task.detached(priority: .userInitiated) {
         try VCardBackupExporter.makeVCardData(from: snapshotContacts)
-      }.value
+      }
+      let data = try await withTaskCancellationHandler {
+        try await exportTask.value
+      } onCancel: {
+        exportTask.cancel()
+      }
+
+      guard !Task.isCancelled else {
+        return nil
+      }
+
       analytics.log(.exportVCardBackup)
       return VCardBackupDocument(data: data)
+    } catch is CancellationError {
+      return nil
     } catch {
+      if Task.isCancelled {
+        return nil
+      }
+
       operationErrorMessage = "Could not build the vCard backup archive on-device."
       return nil
     }
@@ -1433,7 +1463,9 @@ final class ContactListViewModel {
   }
 
   func confirmPendingSingleDuplicateMerge() async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     guard let target = pendingSingleMergeTarget else {
       return
@@ -1447,7 +1479,9 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchDuplicateMerge() async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     let targets = pendingBatchMergeTargets
     guard !targets.isEmpty else {
@@ -1477,7 +1511,9 @@ final class ContactListViewModel {
   }
 
   func mergeSelectedDuplicates(confirmedGroupIDs: Set<String>? = nil) async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     let selectedGroups: [DuplicateGroup]
     if let confirmedGroupIDs {
@@ -1496,7 +1532,9 @@ final class ContactListViewModel {
   }
 
   func mergeSingleDuplicateGroup(id groupID: String, expectedSignature: String? = nil) async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     guard let group = duplicateGroups.first(where: { $0.id == groupID }) else {
       return
@@ -1518,6 +1556,10 @@ final class ContactListViewModel {
     let survivorGroupIDsByID = await contactStore.fetchGroupIdentifiers(
       forContactIdentifiers: survivorIdentifiers
     )
+    guard !Task.isCancelled else {
+      return
+    }
+
     var undoSnapshots: [MergeGroupUndoSnapshot] = []
     for group in groupsToMerge {
       let survivorID = group.mergeOperation.survivorIdentifier
@@ -1527,6 +1569,10 @@ final class ContactListViewModel {
 
       let absorbed = group.sourceContacts.filter { $0.identifier != survivorID }
       let absorbedSnapshots = await contactStore.captureDeletedSnapshots(for: absorbed)
+      guard !Task.isCancelled else {
+        return
+      }
+
       let hadPhoto: Bool
       if survivor.isKeyAvailable(CNContactImageDataAvailableKey) && survivor.imageDataAvailable {
         hadPhoto = true
@@ -1550,6 +1596,9 @@ final class ContactListViewModel {
       let originalSurvivorPhoto: Data?
       if hadPhoto && donatedPhoto {
         originalSurvivorPhoto = await contactStore.fetchFullResolutionImageData(for: survivor)
+        guard !Task.isCancelled else {
+          return
+        }
       } else {
         originalSurvivorPhoto = nil
       }
@@ -1564,6 +1613,10 @@ final class ContactListViewModel {
           absorbedSnapshots: absorbedSnapshots
         )
       )
+    }
+
+    guard !Task.isCancelled else {
+      return
     }
 
     let operations = groupsToMerge.map(\.mergeOperation)
@@ -1613,7 +1666,9 @@ final class ContactListViewModel {
   // MARK: - Inline Invalid Number Repair Actions
 
   func applyInvalidRepair(for itemID: String) async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     guard let item = invalidNumberItems.first(where: { $0.id == itemID }),
       let action = item.repairAction
@@ -1687,7 +1742,9 @@ final class ContactListViewModel {
   }
 
   func saveCardPolish() async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     let selectedItems = visibleCardPolishItems.filter(\.isChecked)
     guard !selectedItems.isEmpty else {
@@ -1811,7 +1868,9 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchIncompleteRemoval() async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     let targets = pendingBatchIncompleteTargets
     guard !targets.isEmpty else {
@@ -1841,7 +1900,9 @@ final class ContactListViewModel {
   }
 
   func removeSelectedIncompleteCards(confirmedItemIDs: Set<String>? = nil) async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     let selectedItems: [IncompleteCardItem]
     if let confirmedItemIDs {
@@ -1862,6 +1923,10 @@ final class ContactListViewModel {
   private func executeIncompleteCardRemoval(_ selectedItems: [IncompleteCardItem]) async {
     let targets = selectedItems.map(\.contact)
     let undoSnapshots = await contactStore.captureDeletedSnapshots(for: targets)
+    guard !Task.isCancelled else {
+      return
+    }
+
     let result = await contactStore.deleteContacts(targets)
     if result.succeededCount > 0 {
       let recordedUndoSnapshots: [DeletedContactUndoSnapshot]
@@ -1905,7 +1970,9 @@ final class ContactListViewModel {
   // MARK: - Contact Loading & Saving
 
   func saveContacts() async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     guard anyContactNeedsFormatting() else {
       return
@@ -1961,7 +2028,9 @@ final class ContactListViewModel {
   }
 
   func saveCountryCodes() async {
-    await awaitPendingEvaluations()
+    guard await awaitPendingEvaluations() else {
+      return
+    }
 
     let checkedItems = visibleCountryCodeItems.filter { $0.isChecked }
     guard !checkedItems.isEmpty else {

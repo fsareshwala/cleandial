@@ -13180,4 +13180,218 @@ struct CleanupEnhancementsTests {
     #expect(finalReplacements.contains("+1 202-555-0144"))
     #expect(!finalReplacements.contains("+44 20 7946 0958"))
   }
+
+  @MainActor
+  @Test
+  func cancelledMutationUndoAndBackupTasksAbortWithoutCommittingStaleStoreWrites()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    // Seed cards covering all 6 cleanup categories plus an initial undo entry so every mutation,
+    // undo, and .vcf backup path has actionable selected items ready to commit if not aborted.
+    let seedFormatCard = makeTestCNContact(
+      givenName: "Seed",
+      familyName: "Undo",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550101")]
+    )
+    let formatCard = makeTestCNContact(
+      givenName: "Maya",
+      familyName: "Lin",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550102")]
+    )
+    let usCountryCard = makeTestCNContact(
+      givenName: "Nora",
+      familyName: "Vance",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "202-555-0144")]
+    )
+    let invalidRepairCard = makeTestCNContact(
+      givenName: "Owen",
+      familyName: "Grant",
+      phones: [(label: CNLabelWork, value: "202-555-0177 / 202-555-0178")]
+    )
+    let polishCard = makeTestCNContact(
+      givenName: "JOHN",
+      familyName: "DOE",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0103")]
+    )
+    let dupA = makeTestCNContact(
+      givenName: "Hannah",
+      familyName: "Abbott",
+      phones: [(label: CNLabelPhoneNumberMain, value: "+1 415-555-0104")],
+      emails: [(label: CNLabelWork, value: "hannah@abbott.org")]
+    )
+    let dupB = makeTestCNContact(
+      givenName: "Hannah",
+      familyName: "Abbott",
+      phones: [(label: CNLabelWork, value: "+1 415-555-0104")],
+      emails: [(label: CNLabelWork, value: "hannah@abbott.org")]
+    )
+    let ghostCard = makeTestCNContact()
+
+    store.allRecords =
+      makePhoneContacts(from: seedFormatCard).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    await viewModel.saveContacts()
+    #expect(viewModel.canUndo)
+    #expect(store.savedFormattedBatches.count == 1)
+
+    store.allRecords =
+      [formatCard, usCountryCard, invalidRepairCard, polishCard, dupA, dupB]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(ghostCard)]
+    await viewModel.getContacts()
+
+    let duplicateGroupID = try #require(viewModel.duplicateGroups.first?.id)
+    let invalidItemID = try #require(viewModel.invalidNumberItems.first?.id)
+    let batchMergeSnapshot = viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(batchMergeSnapshot.count == 1)
+    let singleMergeSnapshot = try #require(
+      viewModel.prepareSingleDuplicateMergeConfirmation(for: duplicateGroupID)
+    )
+    #expect(singleMergeSnapshot.id == duplicateGroupID)
+    let batchIncompleteSnapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
+    #expect(batchIncompleteSnapshot.count == 1)
+
+    let baselineAnalyticsCount = analytics.events.count
+
+    func assertZeroAdditionalStoreMutationsOrExports() {
+      #expect(store.savedFormattedBatches.count == 1)
+      #expect(store.savedPhoneUpdateBatches.isEmpty)
+      #expect(store.savedModifiedBatches.isEmpty)
+      #expect(store.mergedBatches.isEmpty)
+      #expect(store.deletedBatches.isEmpty)
+      #expect(store.undoOperations.isEmpty)
+      #expect(viewModel.canUndo)
+      #expect(viewModel.operationErrorMessage == nil)
+      #expect(viewModel.hasPendingBatchMergeConfirmation)
+      #expect(viewModel.hasPendingSingleMergeConfirmation)
+      #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    }
+
+    // 1. Pre-cancelled tasks while idle (isBusy == false): every single async mutation, undo, and
+    // .vcf backup entry point must check cancellation via awaitPendingEvaluations() and abort.
+    let idleOperations: [() async -> Void] = [
+      { await viewModel.saveContacts() },
+      { await viewModel.saveCountryCodes() },
+      { await viewModel.saveCardPolish() },
+      { await viewModel.applyInvalidRepair(for: invalidItemID) },
+      { await viewModel.confirmPendingSingleDuplicateMerge() },
+      { await viewModel.confirmPendingBatchDuplicateMerge() },
+      { await viewModel.mergeSelectedDuplicates() },
+      { await viewModel.mergeSingleDuplicateGroup(id: duplicateGroupID) },
+      { await viewModel.confirmPendingBatchIncompleteRemoval() },
+      { await viewModel.removeSelectedIncompleteCards() },
+      { await viewModel.undoLastAction() },
+      {
+        let doc = await viewModel.prepareVCardBackupDocument()
+        #expect(doc == nil)
+      },
+    ]
+
+    for operation in idleOperations {
+      let task = Task { @MainActor in
+        withUnsafeCurrentTask { current in
+          current?.cancel()
+        }
+
+        await operation()
+      }
+      await task.value
+      assertZeroAdditionalStoreMutationsOrExports()
+    }
+
+    #expect(analytics.events.count == baselineAnalyticsCount)
+
+    // 2. Cancelled while an active contact scan (isLoading == true) is in flight — including when
+    // both the scan and all queued mutation/undo/export tasks are cancelled after a mid-scan
+    // country change kicks off fallback country re-evaluation!
+    store.streamDelayNanoseconds = 150_000_000
+    let activeScan = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    viewModel.setDefaultCountryRegionCode("GB")
+    let midScanAnalyticsCount = analytics.events.count
+
+    var inFlightScanTasks: [Task<Void, Never>] = []
+    for operation in idleOperations {
+      let task = Task {
+        await operation()
+      }
+      inFlightScanTasks.append(task)
+    }
+
+    await Task.yield()
+    for task in inFlightScanTasks {
+      task.cancel()
+    }
+
+    activeScan.cancel()
+    await activeScan.value
+    for task in inFlightScanTasks {
+      await task.value
+    }
+
+    await viewModel.reevaluationTask?.value
+    store.streamDelayNanoseconds = 0
+    #expect(!viewModel.isBusy)
+    assertZeroAdditionalStoreMutationsOrExports()
+    #expect(analytics.events.count == midScanAnalyticsCount)
+
+    // 3. Cancelled while a country re-evaluation (isReevaluating == true) is in flight and gets
+    // superseded by another country change ("GB" -> "DE" -> "US").
+    viewModel.setDefaultCountryRegionCode("DE")
+    #expect(viewModel.isReevaluating)
+
+    var inFlightReevalTasks: [Task<Void, Never>] = []
+    for operation in idleOperations {
+      let task = Task {
+        await operation()
+      }
+      inFlightReevalTasks.append(task)
+    }
+
+    for task in inFlightReevalTasks {
+      task.cancel()
+    }
+
+    viewModel.setDefaultCountryRegionCode("US")
+    let postSwitchAnalyticsCount = analytics.events.count
+
+    for task in inFlightReevalTasks {
+      await task.value
+    }
+
+    await viewModel.reevaluationTask?.value
+    #expect(!viewModel.isBusy)
+    assertZeroAdditionalStoreMutationsOrExports()
+    #expect(analytics.events.count == postSwitchAnalyticsCount)
+
+    // 4. Normal uncancelled backup export and mutation still succeed cleanly once evaluations settle.
+    let validBackup = await viewModel.prepareVCardBackupDocument()
+    #expect(validBackup != nil)
+    await viewModel.saveCountryCodes()
+    #expect(store.savedPhoneUpdateBatches.count == 1)
+    #expect(
+      store.savedPhoneUpdateBatches[0].map(\.replacementPhoneNumber) == ["+1 202-555-0144"]
+    )
+  }
 }

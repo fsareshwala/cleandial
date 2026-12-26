@@ -299,6 +299,7 @@ enum VCardBackupExporter {
     var startIndex = 0
 
     while startIndex < contacts.count {
+      try Task.checkCancellation()
       let endIndex = min(contacts.count, startIndex + safeChunkSize)
       let slice = contacts[startIndex..<endIndex]
 
