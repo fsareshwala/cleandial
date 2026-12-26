@@ -249,11 +249,14 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   cards—and no identity or phonetic-reading conflicts) vs. **Needs Review** (unchecked; name-only
   including matching phonetic-only names, ambiguous
   bare digits, main vs. extension, org+person across primary or phonetic-only cards [including
-  `.organization` cards with contact-person fields paired with `.person` cards], given-only vs.
+  `.organization` cards with contact-person fields paired with `.person` cards, as well as
+  `nickname`-, `middleName`-, `namePrefix`-, or `nameSuffix`-only person cards paired with
+  organization cards], given-only vs.
   surname-only role mismatches, unverified primary-named vs. phonetic-only pairs lacking matching
   phonetic readings on the primary card, or
   name/phonetic-reading/prefix/nickname/middle/`Jr.`/`Sr.`-suffix/Gregorian-or-non-Gregorian-birthday
-  conflicts across calendar, `isLeapMonth`, era, year, month, and day).
+  conflicts—including standalone or partial `middleName`, `namePrefix`, `nameSuffix`, and
+  `nickname` conflicts—across calendar, `isLeapMonth`, era, year, month, and day).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
   **Make Primary**, **Winning Name** (1:1 `CNContactFormatter` parity across distinct person,
   nickname-only, person-typed nickname+org, `.organization`, or phonetic/Furigana-only person and

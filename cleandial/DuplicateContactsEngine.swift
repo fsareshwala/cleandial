@@ -659,7 +659,7 @@ enum DuplicateDetector {
         }
 
         fullNameBuckets[nameBucketKey, default: []].append(index)
-      } else if fp.foldedPersonFullName.isEmpty && fp.foldedOrgName.count >= 2 {
+      } else if !hasPrimaryPersonIdentity(fp) && fp.foldedOrgName.count >= 2 {
         orgOnlyBuckets[fp.foldedOrgName, default: []].append(index)
       } else if !hasPrimaryIdentity(fp) {
         if isPhoneticOrgOnlyCard(fp) {
@@ -2025,6 +2025,46 @@ enum DuplicateDetector {
       return comparePrimaryAgainstPhoneticOnly(primary: b, phoneticOnly: a)
     }
 
+    if !aHasPrimary || !bHasPrimary {
+      let emptyCard: ContactFingerprint
+      let namedCard: ContactFingerprint
+      if !aHasPrimary {
+        emptyCard = a
+        namedCard = b
+      } else {
+        emptyCard = b
+        namedCard = a
+      }
+
+      if emptyCard.isOrganizationCard && hasPrimaryPersonIdentity(namedCard) {
+        return .organizationAndPerson
+      }
+
+      return .oneEmpty
+    }
+
+    let aHasAnyPerson = hasPrimaryPersonIdentity(a)
+    let bHasAnyPerson = hasPrimaryPersonIdentity(b)
+
+    if !aHasAnyPerson && !bHasAnyPerson {
+      if !a.foldedPhoneticOrgName.isEmpty
+        && !b.foldedPhoneticOrgName.isEmpty
+        && a.foldedPhoneticOrgName != b.foldedPhoneticOrgName
+      {
+        return .distinctNames
+      }
+
+      if a.foldedOrgName == b.foldedOrgName {
+        return .exact
+      } else {
+        return .distinctNames
+      }
+    }
+
+    if aHasAnyPerson != bHasAnyPerson {
+      return .organizationAndPerson
+    }
+
     if !a.prefixFolded.isEmpty && !b.prefixFolded.isEmpty && a.prefixFolded != b.prefixFolded {
       return .distinctNames
     }
@@ -2032,6 +2072,17 @@ enum DuplicateDetector {
     if !a.nicknameFolded.isEmpty && !b.nicknameFolded.isEmpty
       && a.nicknameFolded != b.nicknameFolded
     {
+      return .distinctNames
+    }
+
+    if middleNamesConflict(a.middleFolded, b.middleFolded) {
+      return .distinctNames
+    }
+
+    // Any suffix mismatch (including one-sided suffixes like "Robert Smith" vs "Robert Smith Jr."
+    // or conflicting suffixes on nickname/affix cards like "Bobby Jr." vs "Bobby Sr.") requires
+    // user review rather than auto-merging parent and child cards.
+    if a.suffixFolded != b.suffixFolded {
       return .distinctNames
     }
 
@@ -2043,68 +2094,92 @@ enum DuplicateDetector {
       return .distinctNames
     }
 
-    let aHasPerson = !a.foldedPersonFullName.isEmpty
-    let bHasPerson = !b.foldedPersonFullName.isEmpty
+    let aHasGivenOrFamily = !a.foldedPersonFullName.isEmpty
+    let bHasGivenOrFamily = !b.foldedPersonFullName.isEmpty
 
-    if !aHasPerson && !bHasPerson {
-      if !a.foldedPhoneticOrgName.isEmpty
-        && !b.foldedPhoneticOrgName.isEmpty
-        && a.foldedPhoneticOrgName != b.foldedPhoneticOrgName
-      {
-        return .distinctNames
-      }
-
-      if a.foldedOrgName.isEmpty && b.foldedOrgName.isEmpty {
-        if !a.nicknameFolded.isEmpty && a.nicknameFolded == b.nicknameFolded {
+    if !aHasGivenOrFamily && !bHasGivenOrFamily {
+      if !a.nicknameFolded.isEmpty && a.nicknameFolded == b.nicknameFolded {
+        if a.middleFolded == b.middleFolded && a.prefixFolded == b.prefixFolded {
           return .exact
         }
 
-        return .bothEmpty
-      }
+        if (a.middleFolded.isEmpty || b.middleFolded.isEmpty || a.middleFolded == b.middleFolded)
+          && (a.prefixFolded.isEmpty || b.prefixFolded.isEmpty || a.prefixFolded == b.prefixFolded)
+        {
+          return .compatibleSubsetOrInitial
+        }
 
-      if a.foldedOrgName.isEmpty || b.foldedOrgName.isEmpty {
-        return .oneEmpty
-      }
-
-      if a.foldedOrgName == b.foldedOrgName {
-        return .exact
-      } else {
         return .distinctNames
       }
-    }
 
-    if !aHasPerson || !bHasPerson {
-      let aIsOrg = !aHasPerson && (!a.foldedOrgName.isEmpty || a.isOrganizationCard)
-      let bIsOrg = !bHasPerson && (!b.foldedOrgName.isEmpty || b.isOrganizationCard)
-      if aIsOrg || bIsOrg {
-        return .organizationAndPerson
-      }
+      if !a.middleFolded.isEmpty && !b.middleFolded.isEmpty {
+        if a.nicknameFolded.isEmpty && b.nicknameFolded.isEmpty {
+          if a.middleFolded == b.middleFolded && a.prefixFolded == b.prefixFolded {
+            return .exact
+          }
 
-      if !aHasPerson && !a.nicknameFolded.isEmpty {
-        if a.nicknameFolded != b.nicknameFolded
-          && a.nicknameFolded != b.givenFolded
-          && a.nicknameFolded != b.foldedPersonFullName
-        {
-          return .distinctNames
+          if a.prefixFolded.isEmpty || b.prefixFolded.isEmpty || a.prefixFolded == b.prefixFolded {
+            return .compatibleSubsetOrInitial
+          }
         }
+
+        return .distinctNames
       }
 
-      if !bHasPerson && !b.nicknameFolded.isEmpty {
-        if b.nicknameFolded != a.nicknameFolded
-          && b.nicknameFolded != a.givenFolded
-          && b.nicknameFolded != a.foldedPersonFullName
-        {
-          return .distinctNames
-        }
+      if !a.prefixFolded.isEmpty
+        && a.prefixFolded == b.prefixFolded
+        && a.middleFolded.isEmpty
+        && b.middleFolded.isEmpty
+        && a.nicknameFolded.isEmpty
+        && b.nicknameFolded.isEmpty
+      {
+        return .exact
       }
 
-      return .oneEmpty
-    }
+      if !a.suffixFolded.isEmpty
+        && a.suffixFolded == b.suffixFolded
+        && a.prefixFolded.isEmpty
+        && b.prefixFolded.isEmpty
+        && a.middleFolded.isEmpty
+        && b.middleFolded.isEmpty
+        && a.nicknameFolded.isEmpty
+        && b.nicknameFolded.isEmpty
+      {
+        return .exact
+      }
 
-    // Any suffix mismatch (including one-sided suffixes like "Robert Smith" vs "Robert Smith Jr.")
-    // requires user review rather than auto-merging parent and child cards.
-    if a.suffixFolded != b.suffixFolded {
       return .distinctNames
+    }
+
+    if !aHasGivenOrFamily || !bHasGivenOrFamily {
+      let partial: ContactFingerprint
+      let full: ContactFingerprint
+      if !aHasGivenOrFamily {
+        partial = a
+        full = b
+      } else {
+        partial = b
+        full = a
+      }
+
+      if !partial.nicknameFolded.isEmpty {
+        if partial.nicknameFolded != full.nicknameFolded
+          && partial.nicknameFolded != full.givenFolded
+          && partial.nicknameFolded != full.foldedPersonFullName
+        {
+          return .distinctNames
+        }
+      }
+
+      if !partial.middleFolded.isEmpty && full.middleFolded.isEmpty {
+        return .distinctNames
+      }
+
+      if !partial.prefixFolded.isEmpty && full.prefixFolded != partial.prefixFolded {
+        return .distinctNames
+      }
+
+      return .compatibleSubsetOrInitial
     }
 
     // Do not equate a given-name-only card ("Thomas") with a surname-only card ("Dr. Thomas" or
@@ -2880,6 +2955,18 @@ enum ContactMerger {
       let targetHasCoreName = !tGiven.isEmpty || !tMiddle.isEmpty || !tFamily.isEmpty
       let donorHasCoreName = !dGiven.isEmpty || !dMiddle.isEmpty || !dFamily.isEmpty
 
+      if tGiven.isEmpty && tFamily.isEmpty && !tMiddle.isEmpty
+        && (!dGiven.isEmpty || !dFamily.isEmpty) && dMiddle.isEmpty
+      {
+        return false
+      }
+
+      if dGiven.isEmpty && dFamily.isEmpty && !dMiddle.isEmpty
+        && (!tGiven.isEmpty || !tFamily.isEmpty) && tMiddle.isEmpty
+      {
+        return false
+      }
+
       if targetHasCoreName && !donorHasCoreName {
         if dIsOrgCard || !dOrg.isEmpty {
           return false
@@ -2905,6 +2992,18 @@ enum ContactMerger {
           return false
         }
 
+        if !tPrefix.isEmpty && tNickname.isEmpty && tSuffix.isEmpty && tPrevFamily.isEmpty
+          && dPrefix != tPrefix
+        {
+          return false
+        }
+
+        if !tSuffix.isEmpty && tNickname.isEmpty && tPrefix.isEmpty && tPrevFamily.isEmpty
+          && dSuffix != tSuffix
+        {
+          return false
+        }
+
         return true
       }
 
@@ -2913,7 +3012,12 @@ enum ContactMerger {
           return false
         }
 
-        return true
+        let sharesPersonAttribute =
+          (!tNickname.isEmpty && tNickname == dNickname)
+          || (!tPrefix.isEmpty && tPrefix == dPrefix)
+          || (!tSuffix.isEmpty && tSuffix == dSuffix)
+          || (!tPrevFamily.isEmpty && tPrevFamily == dPrevFamily)
+        return sharesPersonAttribute
       }
 
       if (containsKanaScalar(rawTGiven) || containsKanaScalar(rawDGiven))

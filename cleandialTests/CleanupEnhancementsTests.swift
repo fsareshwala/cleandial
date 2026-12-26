@@ -16511,6 +16511,280 @@ struct CleanupEnhancementsTests {
     #expect(orgWithRepPlusNamelessGroup.mergedPreview.displayName == "Acme Plumbing")
     #expect(orgWithRepPlusNamelessGroup.mergedPreview.automaticDisplayName == "Acme Plumbing")
   }
+
+  @Test
+  func nonGivenFamilyPersonCardsDetectOrganizationAndComponentConflictsWhilePreservingEnrichment()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0175")
+      )
+    ]
+    let sharedEmail = [
+      CNLabeledValue(label: CNLabelHome, value: "household@cleandial.example" as NSString)
+    ]
+
+    func makePartialPersonCard(
+      contactType: CNContactType = .person,
+      namePrefix: String = "",
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      nameSuffix: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>] = [],
+      emails: [CNLabeledValue<NSString>] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.namePrefix = namePrefix
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.nameSuffix = nameSuffix
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneNumbers = phones
+      mutable.emailAddresses = emails
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Any .person card carrying nickname, middleName, namePrefix, or nameSuffix paired with an
+    // .organization card (or org-only .person card) routes to .organizationAndPerson (.needsReview)
+    // rather than .oneEmpty -> .high.
+    let connorOrg = makePartialPersonCard(
+      contactType: .organization,
+      organizationName: "Connor Security",
+      phones: sharedPhone
+    )
+    let connorOrgTypedAsPerson = makePartialPersonCard(
+      contactType: .person,
+      organizationName: "Connor Security",
+      phones: sharedPhone
+    )
+    let nonGivenFamilyPersonCards = [
+      makePartialPersonCard(nickname: "Mom", phones: sharedPhone),
+      makePartialPersonCard(middleName: "Marie", phones: sharedPhone),
+      makePartialPersonCard(namePrefix: "Dr.", phones: sharedPhone),
+      makePartialPersonCard(nameSuffix: "Jr.", phones: sharedPhone),
+    ]
+
+    for personCard in nonGivenFamilyPersonCards {
+      for orgCard in [connorOrg, connorOrgTypedAsPerson] {
+        let group = try #require(
+          DuplicateDetector.detectGroups(
+            from: [personCard, orgCard],
+            defaultRegionCode: "US"
+          ).first
+        )
+        #expect(group.confidence == .needsReview)
+        #expect(!group.isChecked)
+        #expect(group.reason == "Shared phone, business & person")
+      }
+    }
+
+    // 2. Conflicting non-given/family person components route shared-phone and shared-email pairs
+    // to .needsReview (unchecked) instead of .bothEmpty / .oneEmpty -> .high.
+    let marieOnly = makePartialPersonCard(
+      middleName: "Marie",
+      phones: sharedPhone,
+      hasPhoto: true
+    )
+    let elizabethOnly = makePartialPersonCard(middleName: "Elizabeth", phones: sharedPhone)
+    let johnRobertSmith = makePartialPersonCard(
+      givenName: "John",
+      middleName: "Robert",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+    let johnPlainSmith = makePartialPersonCard(
+      givenName: "John",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+
+    let middleVsMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [marieOnly, elizabethOnly],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(middleVsMiddleGroup.confidence == .needsReview)
+    #expect(!middleVsMiddleGroup.isChecked)
+
+    let middleVsFullConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [marieOnly, johnRobertSmith],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(middleVsFullConflictGroup.confidence == .needsReview)
+    #expect(!middleVsFullConflictGroup.isChecked)
+
+    let middleVsUnmatchedFullGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [marieOnly, johnPlainSmith],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(middleVsUnmatchedFullGroup.confidence == .needsReview)
+    #expect(!middleVsUnmatchedFullGroup.isChecked)
+    #expect(middleVsUnmatchedFullGroup.mergeOperation.survivorMutableContact.givenName.isEmpty)
+    #expect(middleVsUnmatchedFullGroup.mergeOperation.survivorMutableContact.middleName == "Marie")
+    #expect(middleVsUnmatchedFullGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+
+    // Suffix conflicts: "Jr." vs "Sr.", "Jr." vs "Robert Smith Sr.", "Bobby Jr." vs "Bobby Sr.",
+    // and "Rob Jr." vs "Rob Smith Sr.".
+    let jrOnly = makePartialPersonCard(nameSuffix: "Jr.", phones: sharedPhone)
+    let srOnly = makePartialPersonCard(nameSuffix: "Sr.", phones: sharedPhone)
+    let robertSmithSr = makePartialPersonCard(
+      givenName: "Robert",
+      familyName: "Smith",
+      nameSuffix: "Sr.",
+      phones: sharedPhone
+    )
+    let bobbyJrNick = makePartialPersonCard(
+      nameSuffix: "Jr.",
+      nickname: "Bobby",
+      phones: sharedPhone
+    )
+    let bobbySrNick = makePartialPersonCard(
+      nameSuffix: "Sr.",
+      nickname: "Bobby",
+      phones: sharedPhone
+    )
+    let robJrNick = makePartialPersonCard(
+      nameSuffix: "Jr.",
+      nickname: "Rob",
+      phones: sharedPhone
+    )
+    let robJrGiven = makePartialPersonCard(
+      givenName: "Rob",
+      nameSuffix: "Jr.",
+      phones: sharedPhone
+    )
+    let robSmithSr = makePartialPersonCard(
+      givenName: "Rob",
+      familyName: "Smith",
+      nameSuffix: "Sr.",
+      phones: sharedPhone
+    )
+
+    for (lhs, rhs) in [
+      (jrOnly, srOnly),
+      (jrOnly, robertSmithSr),
+      (bobbyJrNick, bobbySrNick),
+      (robJrNick, robSmithSr),
+      (robJrGiven, robSmithSr),
+    ] {
+      let group = try #require(
+        DuplicateDetector.detectGroups(from: [lhs, rhs], defaultRegionCode: "US").first
+      )
+      #expect(group.confidence == .needsReview)
+      #expect(!group.isChecked)
+    }
+
+    // Prefix conflicts ("Dr." vs "Mr.") and nickname-only conflicts ("Mom" vs "Dad").
+    let drOnlyEmail = makePartialPersonCard(namePrefix: "Dr.", emails: sharedEmail)
+    let mrOnlyEmail = makePartialPersonCard(namePrefix: "Mr.", emails: sharedEmail)
+    let prefixConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [drOnlyEmail, mrOnlyEmail],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(prefixConflictGroup.confidence == .needsReview)
+    #expect(!prefixConflictGroup.isChecked)
+
+    let momOnlyEmail = makePartialPersonCard(nickname: "Mom", emails: sharedEmail)
+    let dadOnlyEmail = makePartialPersonCard(nickname: "Dad", emails: sharedEmail)
+    let nicknameConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [momOnlyEmail, dadOnlyEmail],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(nicknameConflictGroup.confidence == .needsReview)
+    #expect(!nicknameConflictGroup.isChecked)
+
+    // 3. Compatible enrichment cases ("John Smith" + "John M. Smith", "Rob" + "Rob Smith",
+    // "Rob" + "Rob Smith Jr.", "Marie" + "Sarah Marie Smith") remain compatible.
+    let johnMSmith = makePartialPersonCard(
+      givenName: "John",
+      middleName: "M.",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+    let johnMiddleEnrichGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [johnPlainSmith, johnMSmith],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(johnMiddleEnrichGroup.confidence == .high)
+    #expect(johnMiddleEnrichGroup.isChecked)
+    #expect(johnMiddleEnrichGroup.mergeOperation.survivorMutableContact.middleName == "M.")
+
+    let robNickOnly = makePartialPersonCard(nickname: "Rob", phones: sharedPhone, hasPhoto: true)
+    let robSmith = makePartialPersonCard(
+      givenName: "Rob",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+    let robNickEnrichGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [robNickOnly, robSmith],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(robNickEnrichGroup.confidence == .high)
+    #expect(robNickEnrichGroup.isChecked)
+    #expect(robNickEnrichGroup.mergeOperation.survivorMutableContact.givenName == "Rob")
+    #expect(robNickEnrichGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+    #expect(robNickEnrichGroup.mergeOperation.survivorMutableContact.nickname == "Rob")
+
+    let robSmithJr = makePartialPersonCard(
+      givenName: "Rob",
+      familyName: "Smith",
+      nameSuffix: "Jr.",
+      phones: sharedPhone
+    )
+    let robJrDonorEnrichGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [robNickOnly, robSmithJr],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.givenName == "Rob")
+    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+    #expect(robJrDonorEnrichGroup.mergeOperation.survivorMutableContact.nameSuffix == "Jr.")
+
+    let sarahMarieSmith = makePartialPersonCard(
+      givenName: "Sarah",
+      middleName: "Marie",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+    let marieCompatibleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [marieOnly, sarahMarieSmith],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(marieCompatibleGroup.confidence == .high)
+    #expect(marieCompatibleGroup.isChecked)
+    #expect(marieCompatibleGroup.mergeOperation.survivorMutableContact.givenName == "Sarah")
+    #expect(marieCompatibleGroup.mergeOperation.survivorMutableContact.middleName == "Marie")
+    #expect(marieCompatibleGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
