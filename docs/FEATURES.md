@@ -237,11 +237,17 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   across calendar, `isLeapMonth`, era, year, month, and day).
 - `DuplicateGroupRowView` opens `DuplicateGroupDetailSheet` (`DuplicateMergeCustomization`, `§3`):
   **Make Primary**, **Winning Name** (1:1 `CNContactFormatter` parity across distinct person,
-  nickname-only, person-typed nickname+org, or `.organization` names—preserving person fields when
+  nickname-only, person-typed nickname+org, `.organization`, or phonetic/Furigana-only person and
+  organization names—preserving person fields when
   an `.organization` or nickname-less org-only title wins, clearing structured/phonetic person
   fields and keeping `contactType = .person` plus company metadata when a nickname-led `.person`
-  card wins, resetting `nickname`/`previousFamilyName` to the winning person card before
-  compatible-donor backfill, and reconciling phonetic/Furigana fields per matching name component so
+  card wins, clearing conflicting primary structured person/nickname/organization fields when a
+  phonetic-only person or organization card wins, resetting `nickname`/`previousFamilyName` to the
+  winning person card before
+  compatible-donor backfill, capturing `automaticDisplayName` after default phonetic
+  reconciliation, and reconciling phonetic/Furigana fields per matching name component—or
+  backfilling compatible phonetic-only person/organization donors when the merged card has no
+  primary identity, including **Make Primary** on a nameless card—so
   stale attributes never carry across different names),
   **Winning Photo** (source-card-indexed
   labels +
@@ -271,8 +277,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   backfills/upgrades, and `.organization` → `.person` checks—with `isKeyAvailable(_:)` across
   `ContactMerger`, `CardPolishEngine`, `InvalidNumberAnalyzer`, and `ContactStoreService` so
   mixed-key or partial-key records never throw `CNPropertyNotFetchedException` while still
-  recording `photoDonorIdentifier` for save-time full-resolution re-fetch; scores survivorship and
-  builds titles, source summaries/URL
+  recording `photoDonorIdentifier` for save-time full-resolution re-fetch; scores
+  survivorship—including populated phonetic/Furigana person and organization name components so
+  phonetic-named cards outscore otherwise equivalent nameless cards—and builds titles, source
+  summaries/URL
   badges, and merged social/IM/relation/URL/postal/date unions from non-blank, non-invisible-only,
   non-slash-only entries only, treats
   component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,

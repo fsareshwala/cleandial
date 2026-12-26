@@ -1905,6 +1905,38 @@ enum ContactMerger {
       score += 4
     }
 
+    if !safeString(
+      contact,
+      key: CNContactPhoneticGivenNameKey,
+      extractor: { $0.phoneticGivenName }
+    ).isEmpty {
+      score += 1
+    }
+
+    if !safeString(
+      contact,
+      key: CNContactPhoneticMiddleNameKey,
+      extractor: { $0.phoneticMiddleName }
+    ).isEmpty {
+      score += 1
+    }
+
+    if !safeString(
+      contact,
+      key: CNContactPhoneticFamilyNameKey,
+      extractor: { $0.phoneticFamilyName }
+    ).isEmpty {
+      score += 1
+    }
+
+    if !safeString(
+      contact,
+      key: CNContactPhoneticOrganizationNameKey,
+      extractor: { $0.phoneticOrganizationName }
+    ).isEmpty {
+      score += 1
+    }
+
     if !safeString(contact, key: CNContactDepartmentNameKey, extractor: { $0.departmentName })
       .isEmpty
     {
@@ -2165,14 +2197,7 @@ enum ContactMerger {
     }
 
     func containsKanaScalar(_ text: String) -> Bool {
-      for scalar in text.unicodeScalars {
-        let v = scalar.value
-        if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
-          return true
-        }
-      }
-
-      return false
+      return containsKanaUnicodeScalar(text)
     }
 
     func normalizeInvisiblePersonToken(_ raw: String) -> String {
@@ -2850,19 +2875,431 @@ enum ContactMerger {
       setter: { $0.jobTitle = $1 }
     )
 
+    let allGroupCards = [survivor] + absorbed
+    let survivorOriginalPhoneticGiven = safeString(
+      survivor,
+      key: CNContactPhoneticGivenNameKey
+    ) {
+      $0.phoneticGivenName
+    }
+    let survivorOriginalPhoneticMiddle = safeString(
+      survivor,
+      key: CNContactPhoneticMiddleNameKey
+    ) {
+      $0.phoneticMiddleName
+    }
+    let survivorOriginalPhoneticFamily = safeString(
+      survivor,
+      key: CNContactPhoneticFamilyNameKey
+    ) {
+      $0.phoneticFamilyName
+    }
+    let survivorOriginalPhoneticOrg = safeString(
+      survivor,
+      key: CNContactPhoneticOrganizationNameKey
+    ) {
+      $0.phoneticOrganizationName
+    }
+
+    func cleanInvisiblePhoneticFieldIfEmpty(
+      key: String,
+      mutableGetter: (CNMutableContact) -> String,
+      setter: (CNMutableContact, String) -> Void
+    ) {
+      guard survivor.isKeyAvailable(key) && merged.isKeyAvailable(key) else {
+        return
+      }
+
+      let current = mutableGetter(merged)
+      if CountryCodeResolver.cleanEmailOrURLString(current).isEmpty && !current.isEmpty {
+        setter(merged, "")
+      }
+    }
+
+    cleanInvisiblePhoneticFieldIfEmpty(
+      key: CNContactPhoneticGivenNameKey,
+      mutableGetter: { $0.phoneticGivenName },
+      setter: { $0.phoneticGivenName = $1 }
+    )
+    cleanInvisiblePhoneticFieldIfEmpty(
+      key: CNContactPhoneticMiddleNameKey,
+      mutableGetter: { $0.phoneticMiddleName },
+      setter: { $0.phoneticMiddleName = $1 }
+    )
+    cleanInvisiblePhoneticFieldIfEmpty(
+      key: CNContactPhoneticFamilyNameKey,
+      mutableGetter: { $0.phoneticFamilyName },
+      setter: { $0.phoneticFamilyName = $1 }
+    )
+    cleanInvisiblePhoneticFieldIfEmpty(
+      key: CNContactPhoneticOrganizationNameKey,
+      mutableGetter: { $0.phoneticOrganizationName },
+      setter: { $0.phoneticOrganizationName = $1 }
+    )
+
+    func cardHasPrimaryPersonOrOrgIdentity(_ card: CNContact) -> Bool {
+      let prefix = safeString(card, key: CNContactNamePrefixKey) { $0.namePrefix }
+      let given = safeString(card, key: CNContactGivenNameKey) { $0.givenName }
+      let middle = safeString(card, key: CNContactMiddleNameKey) { $0.middleName }
+      let family = safeString(card, key: CNContactFamilyNameKey) { $0.familyName }
+      let suffix = safeString(card, key: CNContactNameSuffixKey) { $0.nameSuffix }
+      let prevFamily = safeString(card, key: CNContactPreviousFamilyNameKey) {
+        $0.previousFamilyName
+      }
+      let nickname = safeString(card, key: CNContactNicknameKey) { $0.nickname }
+      let org = safeString(card, key: CNContactOrganizationNameKey) { $0.organizationName }
+      if !prefix.isEmpty
+        || !given.isEmpty
+        || !middle.isEmpty
+        || !family.isEmpty
+        || !suffix.isEmpty
+        || !prevFamily.isEmpty
+        || !nickname.isEmpty
+        || !org.isEmpty
+      {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    func hasMergedPrimaryPersonOrOrgIdentity() -> Bool {
+      let prefix = mergedPersonString(key: CNContactNamePrefixKey) { $0.namePrefix }
+      let given = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
+      let middle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
+      let family = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
+      let suffix = mergedPersonString(key: CNContactNameSuffixKey) { $0.nameSuffix }
+      let prevFamily = mergedPersonString(key: CNContactPreviousFamilyNameKey) {
+        $0.previousFamilyName
+      }
+      let nickname = mergedPersonString(key: CNContactNicknameKey) { $0.nickname }
+      let org = mergedPersonString(key: CNContactOrganizationNameKey) { $0.organizationName }
+      if !prefix.isEmpty
+        || !given.isEmpty
+        || !middle.isEmpty
+        || !family.isEmpty
+        || !suffix.isEmpty
+        || !prevFamily.isEmpty
+        || !nickname.isEmpty
+        || !org.isEmpty
+      {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    func arePhoneticPersonTuplesCompatible(
+      targetGiven: String,
+      targetMiddle: String,
+      targetFamily: String,
+      donorGiven: String,
+      donorMiddle: String,
+      donorFamily: String
+    ) -> Bool {
+      let tG = foldPhoneticToken(targetGiven)
+      let tM = foldPhoneticToken(targetMiddle)
+      let tF = foldPhoneticToken(targetFamily)
+      let dG = foldPhoneticToken(donorGiven)
+      let dM = foldPhoneticToken(donorMiddle)
+      let dF = foldPhoneticToken(donorFamily)
+
+      if !tF.isEmpty && !dF.isEmpty && tF != dF {
+        return false
+      }
+
+      if !tG.isEmpty && !dG.isEmpty && tG != dG {
+        return false
+      }
+
+      if !tM.isEmpty && !dM.isEmpty && tM != dM {
+        return false
+      }
+
+      let tGivenOnly = !tG.isEmpty && tF.isEmpty
+      let dGivenOnly = !dG.isEmpty && dF.isEmpty
+      let tFamilyOnly = tG.isEmpty && !tF.isEmpty
+      let dFamilyOnly = dG.isEmpty && !dF.isEmpty
+      if (tGivenOnly && dFamilyOnly) || (tFamilyOnly && dGivenOnly) {
+        return false
+      }
+
+      if !tF.isEmpty && tF == dF {
+        return true
+      }
+
+      if !tG.isEmpty && tG == dG {
+        return true
+      }
+
+      if tG.isEmpty && tF.isEmpty && dG.isEmpty && dF.isEmpty && !tM.isEmpty && tM == dM {
+        return true
+      }
+
+      return false
+    }
+
+    func reconcilePhoneticComponent(
+      nameKey: String,
+      phoneticKey: String,
+      mergedNameGetter: (CNMutableContact) -> String,
+      primarySource: CNContact,
+      nameGetter: (CNContact) -> String,
+      phoneticGetter: (CNContact) -> String,
+      phoneticSetter: (CNMutableContact, String) -> Void
+    ) {
+      guard
+        survivor.isKeyAvailable(phoneticKey),
+        merged.isKeyAvailable(phoneticKey),
+        survivor.isKeyAvailable(nameKey),
+        merged.isKeyAvailable(nameKey)
+      else {
+        return
+      }
+
+      let trimmedMergedName = normalizeInvisiblePersonToken(
+        mergedRawString(key: nameKey, extractor: mergedNameGetter)
+      )
+      let primarySourceName = normalizeInvisiblePersonToken(
+        safeString(primarySource, key: nameKey, extractor: nameGetter)
+      )
+      let primarySourcePhonetic = safeString(
+        primarySource,
+        key: phoneticKey,
+        extractor: phoneticGetter
+      )
+
+      var resolvedPhonetic = ""
+      if trimmedMergedName.isEmpty {
+        if primarySourceName.isEmpty {
+          resolvedPhonetic = primarySourcePhonetic
+        }
+      } else if nameComponentsMatch(trimmedMergedName, primarySourceName)
+        && !primarySourcePhonetic.isEmpty
+      {
+        resolvedPhonetic = primarySourcePhonetic
+      } else {
+        for card in allGroupCards {
+          let cardName = safeString(card, key: nameKey, extractor: nameGetter)
+          if nameComponentsMatch(trimmedMergedName, cardName) {
+            let candidatePhonetic = safeString(card, key: phoneticKey, extractor: phoneticGetter)
+            if !candidatePhonetic.isEmpty {
+              resolvedPhonetic = candidatePhonetic
+              break
+            }
+          }
+        }
+      }
+
+      phoneticSetter(merged, resolvedPhonetic)
+    }
+
+    func reconcileAllPhoneticComponents(
+      personSource: CNContact,
+      orgSource: CNContact
+    ) {
+      reconcilePhoneticComponent(
+        nameKey: CNContactGivenNameKey,
+        phoneticKey: CNContactPhoneticGivenNameKey,
+        mergedNameGetter: { $0.givenName },
+        primarySource: personSource,
+        nameGetter: { $0.givenName },
+        phoneticGetter: { $0.phoneticGivenName },
+        phoneticSetter: { $0.phoneticGivenName = $1 }
+      )
+      reconcilePhoneticComponent(
+        nameKey: CNContactMiddleNameKey,
+        phoneticKey: CNContactPhoneticMiddleNameKey,
+        mergedNameGetter: { $0.middleName },
+        primarySource: personSource,
+        nameGetter: { $0.middleName },
+        phoneticGetter: { $0.phoneticMiddleName },
+        phoneticSetter: { $0.phoneticMiddleName = $1 }
+      )
+      reconcilePhoneticComponent(
+        nameKey: CNContactFamilyNameKey,
+        phoneticKey: CNContactPhoneticFamilyNameKey,
+        mergedNameGetter: { $0.familyName },
+        primarySource: personSource,
+        nameGetter: { $0.familyName },
+        phoneticGetter: { $0.phoneticFamilyName },
+        phoneticSetter: { $0.phoneticFamilyName = $1 }
+      )
+      reconcilePhoneticComponent(
+        nameKey: CNContactOrganizationNameKey,
+        phoneticKey: CNContactPhoneticOrganizationNameKey,
+        mergedNameGetter: { $0.organizationName },
+        primarySource: orgSource,
+        nameGetter: { $0.organizationName },
+        phoneticGetter: { $0.phoneticOrganizationName },
+        phoneticSetter: { $0.phoneticOrganizationName = $1 }
+      )
+    }
+
+    reconcileAllPhoneticComponents(personSource: survivor, orgSource: survivor)
+
+    // When the merged contact has no primary structured person, nickname, affix, or organization
+    // name, losslessly backfill compatible phonetic/Furigana person or organization fields from
+    // phonetic-only donors (including when a nameless card won survivorship or was made primary).
+    if !hasMergedPrimaryPersonOrOrgIdentity() {
+      var curPGiven = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+      )
+      var curPMiddle = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+      )
+      var curPFamily = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+      )
+      var curPOrg = CountryCodeResolver.cleanEmailOrURLString(
+        mergedPersonString(key: CNContactPhoneticOrganizationNameKey) {
+          $0.phoneticOrganizationName
+        }
+      )
+      let mergedIsOrgCard =
+        survivor.isKeyAvailable(CNContactTypeKey)
+        && merged.isKeyAvailable(CNContactTypeKey)
+        && merged.contactType == .organization
+      let isSurvivorPhoneticOrgOnly =
+        mergedIsOrgCard
+        && !curPOrg.isEmpty
+        && curPGiven.isEmpty
+        && curPMiddle.isEmpty
+        && curPFamily.isEmpty
+
+      if !isSurvivorPhoneticOrgOnly {
+        for donor in absorbed where !cardHasPrimaryPersonOrOrgIdentity(donor) {
+          let dPGiven = safeString(donor, key: CNContactPhoneticGivenNameKey) {
+            $0.phoneticGivenName
+          }
+          let dPMiddle = safeString(donor, key: CNContactPhoneticMiddleNameKey) {
+            $0.phoneticMiddleName
+          }
+          let dPFamily = safeString(donor, key: CNContactPhoneticFamilyNameKey) {
+            $0.phoneticFamilyName
+          }
+          let dPOrg = safeString(donor, key: CNContactPhoneticOrganizationNameKey) {
+            $0.phoneticOrganizationName
+          }
+          let dIsOrgCard =
+            donor.isKeyAvailable(CNContactTypeKey) && donor.contactType == .organization
+          let dHasPhoneticPerson = !dPGiven.isEmpty || !dPMiddle.isEmpty || !dPFamily.isEmpty
+          if !dHasPhoneticPerson || (dIsOrgCard && !dPOrg.isEmpty) {
+            continue
+          }
+
+          let hasCurrentPhoneticPerson =
+            !curPGiven.isEmpty || !curPMiddle.isEmpty || !curPFamily.isEmpty
+          let isCompatibleDonor: Bool
+          if !hasCurrentPhoneticPerson {
+            if curPOrg.isEmpty {
+              isCompatibleDonor = true
+            } else {
+              isCompatibleDonor = false
+            }
+          } else {
+            isCompatibleDonor = arePhoneticPersonTuplesCompatible(
+              targetGiven: curPGiven,
+              targetMiddle: curPMiddle,
+              targetFamily: curPFamily,
+              donorGiven: dPGiven,
+              donorMiddle: dPMiddle,
+              donorFamily: dPFamily
+            )
+          }
+
+          guard isCompatibleDonor else {
+            continue
+          }
+
+          if curPGiven.isEmpty
+            && !dPGiven.isEmpty
+            && survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
+            && merged.isKeyAvailable(CNContactPhoneticGivenNameKey)
+          {
+            merged.phoneticGivenName = dPGiven
+            curPGiven = dPGiven
+          }
+
+          if curPMiddle.isEmpty
+            && !dPMiddle.isEmpty
+            && survivor.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+            && merged.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+          {
+            merged.phoneticMiddleName = dPMiddle
+            curPMiddle = dPMiddle
+          }
+
+          if curPFamily.isEmpty
+            && !dPFamily.isEmpty
+            && survivor.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+            && merged.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+          {
+            merged.phoneticFamilyName = dPFamily
+            curPFamily = dPFamily
+          }
+
+          if curPOrg.isEmpty
+            && !dPOrg.isEmpty
+            && survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+            && merged.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+          {
+            merged.phoneticOrganizationName = dPOrg
+            curPOrg = dPOrg
+          }
+        }
+      }
+
+      if curPGiven.isEmpty && curPMiddle.isEmpty && curPFamily.isEmpty && curPOrg.isEmpty
+        && survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+        && merged.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+      {
+        for donor in absorbed where !cardHasPrimaryPersonOrOrgIdentity(donor) {
+          let dPOrg = safeString(donor, key: CNContactPhoneticOrganizationNameKey) {
+            $0.phoneticOrganizationName
+          }
+          if !dPOrg.isEmpty {
+            merged.phoneticOrganizationName = dPOrg
+            curPOrg = dPOrg
+            break
+          }
+        }
+      }
+    }
+
     // If an organization card won survivorship over a person card, switch contactType to .person
-    // once person name fields are populated so iOS Contacts renders the person's full name.
+    // once person (or phonetic-only person) name fields are populated so iOS Contacts renders the
+    // person's full name.
     if survivor.isKeyAvailable(CNContactTypeKey)
       && merged.isKeyAvailable(CNContactTypeKey)
       && merged.contactType == .organization
     {
       let currentGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
       let currentFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
+      let currentOrg = mergedPersonString(key: CNContactOrganizationNameKey) {
+        $0.organizationName
+      }
+      let currentPGiven = mergedPersonString(key: CNContactPhoneticGivenNameKey) {
+        $0.phoneticGivenName
+      }
+      let currentPMiddle = mergedPersonString(key: CNContactPhoneticMiddleNameKey) {
+        $0.phoneticMiddleName
+      }
+      let currentPFamily = mergedPersonString(key: CNContactPhoneticFamilyNameKey) {
+        $0.phoneticFamilyName
+      }
+      let currentPOrg = mergedPersonString(key: CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
       let hasPersonName = !currentGiven.isEmpty || !currentFamily.isEmpty
-      let anyPersonCard = ([survivor] + absorbed).contains { card in
+      let hasPhoneticOnlyPersonName =
+        currentOrg.isEmpty
+        && currentPOrg.isEmpty
+        && (!currentPGiven.isEmpty || !currentPMiddle.isEmpty || !currentPFamily.isEmpty)
+      let anyPersonCard = allGroupCards.contains { card in
         return card.isKeyAvailable(CNContactTypeKey) && card.contactType == .person
       }
-      if hasPersonName && anyPersonCard {
+      if (hasPersonName || hasPhoneticOnlyPersonName) && anyPersonCard {
         merged.contactType = .person
       }
     }
@@ -2870,7 +3307,6 @@ enum ContactMerger {
     let automaticSnapshot = (merged.copy() as? CNContact) ?? survivor
     let automaticDisplayName = displayTitle(for: automaticSnapshot)
 
-    let allGroupCards = [survivor] + absorbed
     let reconciledPreferredSurvivorID: String?
     if let preferredSurvivor = customization.preferredSurvivorID,
       allGroupCards.contains(where: { return $0.identifier == preferredSurvivor })
@@ -2905,8 +3341,58 @@ enum ContactMerger {
     var winningPersonNameCard = survivor
     var winningOrgNameCard = survivor
 
-    // Override winning person or organization identity when explicitly chosen by the user, without
-    // wiping populated person name fields when an organization or nameless card is selected.
+    func clearPrimaryStructuredAndOrgIdentityOnMerged() {
+      if survivor.isKeyAvailable(CNContactNamePrefixKey)
+        && merged.isKeyAvailable(CNContactNamePrefixKey)
+      {
+        merged.namePrefix = ""
+      }
+
+      if survivor.isKeyAvailable(CNContactGivenNameKey)
+        && merged.isKeyAvailable(CNContactGivenNameKey)
+      {
+        merged.givenName = ""
+      }
+
+      if survivor.isKeyAvailable(CNContactMiddleNameKey)
+        && merged.isKeyAvailable(CNContactMiddleNameKey)
+      {
+        merged.middleName = ""
+      }
+
+      if survivor.isKeyAvailable(CNContactFamilyNameKey)
+        && merged.isKeyAvailable(CNContactFamilyNameKey)
+      {
+        merged.familyName = ""
+      }
+
+      if survivor.isKeyAvailable(CNContactNameSuffixKey)
+        && merged.isKeyAvailable(CNContactNameSuffixKey)
+      {
+        merged.nameSuffix = ""
+      }
+
+      if survivor.isKeyAvailable(CNContactPreviousFamilyNameKey)
+        && merged.isKeyAvailable(CNContactPreviousFamilyNameKey)
+      {
+        merged.previousFamilyName = ""
+      }
+
+      if survivor.isKeyAvailable(CNContactNicknameKey)
+        && merged.isKeyAvailable(CNContactNicknameKey)
+      {
+        merged.nickname = ""
+      }
+
+      if survivor.isKeyAvailable(CNContactOrganizationNameKey)
+        && merged.isKeyAvailable(CNContactOrganizationNameKey)
+      {
+        merged.organizationName = ""
+      }
+    }
+
+    // Override winning person, organization, or phonetic-only identity when explicitly chosen by
+    // the user, maintaining 1:1 parity with selectableIdentityName(for:).
     if let preferredNameID = reconciledPreferredNameSourceID,
       let nameSource = allGroupCards.first(where: { return $0.identifier == preferredNameID })
     {
@@ -2919,9 +3405,24 @@ enum ContactMerger {
       let sourceOrg = safeString(nameSource, key: CNContactOrganizationNameKey) {
         $0.organizationName
       }
+      let sourcePhoneticGiven = safeString(nameSource, key: CNContactPhoneticGivenNameKey) {
+        $0.phoneticGivenName
+      }
+      let sourcePhoneticMiddle = safeString(nameSource, key: CNContactPhoneticMiddleNameKey) {
+        $0.phoneticMiddleName
+      }
+      let sourcePhoneticFamily = safeString(nameSource, key: CNContactPhoneticFamilyNameKey) {
+        $0.phoneticFamilyName
+      }
+      let sourcePhoneticOrg = safeString(nameSource, key: CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
       let sourceHasStructuredPersonName =
         !sourcePrefix.isEmpty || !sourceGiven.isEmpty || !sourceMiddle.isEmpty
         || !sourceFamily.isEmpty || !sourceSuffix.isEmpty
+      let sourceHasPhoneticPersonName =
+        !sourcePhoneticGiven.isEmpty || !sourcePhoneticMiddle.isEmpty
+        || !sourcePhoneticFamily.isEmpty
       let sourceIsOrgCard =
         nameSource.isKeyAvailable(CNContactTypeKey) && nameSource.contactType == .organization
 
@@ -2929,6 +3430,16 @@ enum ContactMerger {
         || (!sourceHasStructuredPersonName && sourceNickname.isEmpty && !sourceOrg.isEmpty)
       {
         winningOrgNameCard = nameSource
+        let currentMergedGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
+        let currentMergedMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
+        let currentMergedFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
+        if currentMergedGiven.isEmpty
+          && currentMergedMiddle.isEmpty
+          && currentMergedFamily.isEmpty
+        {
+          winningPersonNameCard = nameSource
+        }
+
         if survivor.isKeyAvailable(CNContactOrganizationNameKey)
           && merged.isKeyAvailable(CNContactOrganizationNameKey)
         {
@@ -2945,8 +3456,19 @@ enum ContactMerger {
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .organization
         }
+
+        reconcileAllPhoneticComponents(
+          personSource: winningPersonNameCard,
+          orgSource: winningOrgNameCard
+        )
       } else if sourceHasStructuredPersonName {
         winningPersonNameCard = nameSource
+        if mergedPersonString(key: CNContactOrganizationNameKey, extractor: { $0.organizationName })
+          .isEmpty
+        {
+          winningOrgNameCard = nameSource
+        }
+
         if survivor.isKeyAvailable(CNContactNamePrefixKey)
           && merged.isKeyAvailable(CNContactNamePrefixKey)
         {
@@ -2995,7 +3517,11 @@ enum ContactMerger {
         }
 
         let otherGroupCards = allGroupCards.filter { card in
-          return card.identifier != nameSource.identifier
+          if card.identifier == nameSource.identifier {
+            return false
+          } else {
+            return true
+          }
         }
         fillCompatiblePersonScalarIfEmpty(
           key: CNContactPreviousFamilyNameKey,
@@ -3015,6 +3541,11 @@ enum ContactMerger {
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
           merged.contactType = .person
         }
+
+        reconcileAllPhoneticComponents(
+          personSource: winningPersonNameCard,
+          orgSource: winningOrgNameCard
+        )
       } else if !sourceNickname.isEmpty
         && survivor.isKeyAvailable(CNContactNicknameKey)
         && merged.isKeyAvailable(CNContactNicknameKey)
@@ -3069,6 +3600,76 @@ enum ContactMerger {
         {
           winningOrgNameCard = nameSource
           merged.organizationName = sourceOrg
+        } else if mergedPersonString(
+          key: CNContactOrganizationNameKey,
+          extractor: { $0.organizationName }
+        ).isEmpty {
+          winningOrgNameCard = nameSource
+        }
+
+        if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
+          merged.contactType = .person
+        }
+
+        reconcileAllPhoneticComponents(
+          personSource: winningPersonNameCard,
+          orgSource: winningOrgNameCard
+        )
+      } else if (sourceIsOrgCard && !sourcePhoneticOrg.isEmpty)
+        || (!sourceHasPhoneticPersonName && !sourcePhoneticOrg.isEmpty)
+      {
+        clearPrimaryStructuredAndOrgIdentityOnMerged()
+        if survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticGivenNameKey)
+        {
+          merged.phoneticGivenName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+        {
+          merged.phoneticMiddleName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+        {
+          merged.phoneticFamilyName = ""
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+        {
+          merged.phoneticOrganizationName = sourcePhoneticOrg
+        }
+
+        if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
+          merged.contactType = .organization
+        }
+      } else if sourceHasPhoneticPersonName {
+        clearPrimaryStructuredAndOrgIdentityOnMerged()
+        if survivor.isKeyAvailable(CNContactPhoneticGivenNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticGivenNameKey)
+        {
+          merged.phoneticGivenName = sourcePhoneticGiven
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticMiddleNameKey)
+        {
+          merged.phoneticMiddleName = sourcePhoneticMiddle
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticFamilyNameKey)
+        {
+          merged.phoneticFamilyName = sourcePhoneticFamily
+        }
+
+        if survivor.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+          && merged.isKeyAvailable(CNContactPhoneticOrganizationNameKey)
+        {
+          merged.phoneticOrganizationName = sourcePhoneticOrg
         }
 
         if survivor.isKeyAvailable(CNContactTypeKey) && merged.isKeyAvailable(CNContactTypeKey) {
@@ -3077,104 +3678,44 @@ enum ContactMerger {
       }
     }
 
-    func reconcilePhoneticComponent(
-      nameKey: String,
-      phoneticKey: String,
-      mergedNameGetter: (CNMutableContact) -> String,
-      primarySource: CNContact,
-      nameGetter: (CNContact) -> String,
-      phoneticGetter: (CNContact) -> String,
-      phoneticSetter: (CNMutableContact, String) -> Void
-    ) {
-      guard
-        survivor.isKeyAvailable(phoneticKey),
-        merged.isKeyAvailable(phoneticKey),
-        merged.isKeyAvailable(nameKey)
-      else {
-        return
-      }
-
-      let survivorOriginalPhonetic = safeString(
-        survivor,
-        key: phoneticKey,
-        extractor: phoneticGetter
-      )
-      let trimmedMergedName = normalizeInvisiblePersonToken(
-        mergedRawString(key: nameKey, extractor: mergedNameGetter)
-      )
-      let primarySourceName = normalizeInvisiblePersonToken(
-        safeString(primarySource, key: nameKey, extractor: nameGetter)
-      )
-      let primarySourcePhonetic = safeString(
-        primarySource,
-        key: phoneticKey,
-        extractor: phoneticGetter
-      )
-
-      var resolvedPhonetic = ""
-      if trimmedMergedName.isEmpty {
-        if primarySourceName.isEmpty {
-          resolvedPhonetic = primarySourcePhonetic
-        }
-      } else if nameComponentsMatch(trimmedMergedName, primarySourceName)
-        && !primarySourcePhonetic.isEmpty
-      {
-        resolvedPhonetic = primarySourcePhonetic
-      } else {
-        for card in allGroupCards {
-          let cardName = safeString(card, key: nameKey, extractor: nameGetter)
-          if nameComponentsMatch(trimmedMergedName, cardName) {
-            let candidatePhonetic = safeString(card, key: phoneticKey, extractor: phoneticGetter)
-            if !candidatePhonetic.isEmpty {
-              resolvedPhonetic = candidatePhonetic
-              break
-            }
+    let finalPhoneticFields: [(key: String, original: String, current: String)] = [
+      (
+        CNContactPhoneticGivenNameKey,
+        survivorOriginalPhoneticGiven,
+        CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+        )
+      ),
+      (
+        CNContactPhoneticMiddleNameKey,
+        survivorOriginalPhoneticMiddle,
+        CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+        )
+      ),
+      (
+        CNContactPhoneticFamilyNameKey,
+        survivorOriginalPhoneticFamily,
+        CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+        )
+      ),
+      (
+        CNContactPhoneticOrganizationNameKey,
+        survivorOriginalPhoneticOrg,
+        CountryCodeResolver.cleanEmailOrURLString(
+          mergedPersonString(key: CNContactPhoneticOrganizationNameKey) {
+            $0.phoneticOrganizationName
           }
-        }
-      }
-
-      phoneticSetter(merged, resolvedPhonetic)
-      if !resolvedPhonetic.isEmpty && resolvedPhonetic != survivorOriginalPhonetic {
+        )
+      ),
+    ]
+    for phoneticField in finalPhoneticFields
+    where survivor.isKeyAvailable(phoneticField.key) && merged.isKeyAvailable(phoneticField.key) {
+      if !phoneticField.current.isEmpty && phoneticField.current != phoneticField.original {
         newlyAddedFieldCount += 1
       }
     }
-
-    reconcilePhoneticComponent(
-      nameKey: CNContactGivenNameKey,
-      phoneticKey: CNContactPhoneticGivenNameKey,
-      mergedNameGetter: { $0.givenName },
-      primarySource: winningPersonNameCard,
-      nameGetter: { $0.givenName },
-      phoneticGetter: { $0.phoneticGivenName },
-      phoneticSetter: { $0.phoneticGivenName = $1 }
-    )
-    reconcilePhoneticComponent(
-      nameKey: CNContactMiddleNameKey,
-      phoneticKey: CNContactPhoneticMiddleNameKey,
-      mergedNameGetter: { $0.middleName },
-      primarySource: winningPersonNameCard,
-      nameGetter: { $0.middleName },
-      phoneticGetter: { $0.phoneticMiddleName },
-      phoneticSetter: { $0.phoneticMiddleName = $1 }
-    )
-    reconcilePhoneticComponent(
-      nameKey: CNContactFamilyNameKey,
-      phoneticKey: CNContactPhoneticFamilyNameKey,
-      mergedNameGetter: { $0.familyName },
-      primarySource: winningPersonNameCard,
-      nameGetter: { $0.familyName },
-      phoneticGetter: { $0.phoneticFamilyName },
-      phoneticSetter: { $0.phoneticFamilyName = $1 }
-    )
-    reconcilePhoneticComponent(
-      nameKey: CNContactOrganizationNameKey,
-      phoneticKey: CNContactPhoneticOrganizationNameKey,
-      mergedNameGetter: { $0.organizationName },
-      primarySource: winningOrgNameCard,
-      nameGetter: { $0.organizationName },
-      phoneticGetter: { $0.phoneticOrganizationName },
-      phoneticSetter: { $0.phoneticOrganizationName = $1 }
-    )
 
     // 2. Birthdays (including enriching a yearless month/day birthday with a donor's birth year;
     // component-empty DateComponents() values are treated as absent and cleared to nil).
@@ -4358,7 +4899,30 @@ enum ContactMerger {
   }
 
   static func selectableIdentityName(for contact: CNContact) -> String? {
-    return Contact.primaryFormattedIdentityName(for: contact)
+    if let primary = Contact.primaryFormattedIdentityName(for: contact) {
+      return primary
+    }
+
+    let prefix = safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
+    let given = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
+    let middle = safeString(contact, key: CNContactMiddleNameKey) { $0.middleName }
+    let family = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
+    let previousFamily = safeString(contact, key: CNContactPreviousFamilyNameKey) {
+      $0.previousFamilyName
+    }
+    let suffix = safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
+    let hasStructuredFallback =
+      !prefix.isEmpty
+      || !given.isEmpty
+      || !middle.isEmpty
+      || !family.isEmpty
+      || !previousFamily.isEmpty
+      || !suffix.isEmpty
+    if hasStructuredFallback {
+      return nil
+    }
+
+    return Contact.phoneticFormattedIdentityName(for: contact)
   }
 
   private static func displayTitle(for contact: CNContact) -> String {
@@ -4561,6 +5125,56 @@ private func safeString(
   }
 
   return CountryCodeResolver.cleanEmailOrURLString(extractor(contact))
+}
+
+private func containsKanaUnicodeScalar(_ text: String) -> Bool {
+  for scalar in text.unicodeScalars {
+    let v = scalar.value
+    if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
+      return true
+    }
+  }
+
+  return false
+}
+
+private func foldPhoneticToken(_ raw: String) -> String {
+  let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(raw)
+  let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(stripped)
+  guard !trimmed.isEmpty else {
+    return ""
+  }
+
+  let compat = trimmed.precomposedStringWithCompatibilityMapping
+  if containsKanaUnicodeScalar(compat) {
+    var normalizedScalars = String.UnicodeScalarView()
+    for scalar in compat.unicodeScalars {
+      let v = scalar.value
+      if (v >= 0x3041 && v <= 0x3096) || v == 0x309D || v == 0x309E {
+        if let katakana = UnicodeScalar(v + 0x60) {
+          normalizedScalars.append(katakana)
+        } else {
+          normalizedScalars.append(scalar)
+        }
+      } else {
+        for lowerScalar in String(scalar).lowercased().unicodeScalars {
+          normalizedScalars.append(lowerScalar)
+        }
+      }
+    }
+
+    let normalized = String(normalizedScalars)
+    let parts = normalized.split { ch in
+      if ch.isLetter || ch.isNumber {
+        return false
+      } else {
+        return true
+      }
+    }
+    return parts.joined(separator: " ")
+  }
+
+  return foldToken(compat)
 }
 
 private func foldToken(_ raw: String) -> String {

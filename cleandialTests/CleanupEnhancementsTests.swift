@@ -14870,6 +14870,469 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 0)
     await viewModel.getContacts()
   }
+
+  @Test
+  func phoneticOnlyPersonAndOrganizationMergesPreservePhoneticsAcrossSurvivorshipMakePrimaryAndWinningName()
+    throws
+  {
+    let sharedPhone = CNLabeledValue(
+      label: CNLabelPhoneNumberMobile,
+      value: CNPhoneNumber(stringValue: "+81 90-1234-5678")
+    )
+    let extraWorkPhone = CNLabeledValue(
+      label: CNLabelWork,
+      value: CNPhoneNumber(stringValue: "+81 3-1234-5678")
+    )
+    let fullKeys: Set<String> = [
+      CNContactTypeKey,
+      CNContactNamePrefixKey,
+      CNContactGivenNameKey,
+      CNContactMiddleNameKey,
+      CNContactFamilyNameKey,
+      CNContactPreviousFamilyNameKey,
+      CNContactNameSuffixKey,
+      CNContactNicknameKey,
+      CNContactOrganizationNameKey,
+      CNContactDepartmentNameKey,
+      CNContactJobTitleKey,
+      CNContactPhoneticGivenNameKey,
+      CNContactPhoneticMiddleNameKey,
+      CNContactPhoneticFamilyNameKey,
+      CNContactPhoneticOrganizationNameKey,
+      CNContactBirthdayKey,
+      CNContactNonGregorianBirthdayKey,
+      CNContactImageDataAvailableKey,
+      CNContactThumbnailImageDataKey,
+      CNContactImageDataKey,
+      CNContactPhoneNumbersKey,
+      CNContactEmailAddressesKey,
+      CNContactPostalAddressesKey,
+      CNContactUrlAddressesKey,
+      CNContactRelationsKey,
+      CNContactSocialProfilesKey,
+      CNContactInstantMessageAddressesKey,
+      CNContactDatesKey,
+    ]
+    let recorder = PartialKeyViolationRecorder()
+
+    // 1. Nameless + phonetic-only person ("ヤマダ タロウ") across both survivorship orders and
+    // Make Primary on the nameless card.
+    let namelessEarlyID = PartialKeySpyMutableContact(
+      customIdentifier: "0000-nameless-person",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(phoneNumbers: [sharedPhone]),
+      recorder: recorder
+    )
+    let phoneticTaroLateID = PartialKeySpyMutableContact(
+      customIdentifier: "zzzz-phonetic-taro",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        phoneticGivenName: "タロウ",
+        phoneticFamilyName: "ヤマダ",
+        phoneNumbers: [sharedPhone]
+      ),
+      recorder: recorder
+    )
+
+    let expectedTaroTitle = try #require(
+      ContactMerger.selectableIdentityName(for: phoneticTaroLateID)
+    )
+    #expect(expectedTaroTitle.contains("ヤマダ"))
+    #expect(expectedTaroTitle.contains("タロウ"))
+    #expect(ContactMerger.selectableIdentityName(for: namelessEarlyID) == nil)
+
+    // Even when the nameless card has a lexicographically earlier identifier, richnessScore ranks
+    // the phonetic-named card ahead of the otherwise equivalent nameless card.
+    let rankedPersonPair = ContactMerger.rankContactsForSurvivorship(
+      [namelessEarlyID, phoneticTaroLateID]
+    )
+    #expect(rankedPersonPair.first?.identifier == phoneticTaroLateID.identifier)
+
+    let defaultTaroGroup = ContactMerger.makeDuplicateGroup(
+      from: [namelessEarlyID, phoneticTaroLateID],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(defaultTaroGroup.mergeOperation.survivorIdentifier == phoneticTaroLateID.identifier)
+    #expect(defaultTaroGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ")
+    #expect(defaultTaroGroup.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ")
+    #expect(defaultTaroGroup.mergedPreview.displayName == expectedTaroTitle)
+    #expect(defaultTaroGroup.mergedPreview.automaticDisplayName == expectedTaroTitle)
+    #expect(
+      DuplicateGroupDetailSheet.makeDistinctNamedSourceCards(
+        from: defaultTaroGroup.sourceSummaries
+      ).count == 1
+    )
+
+    // Reverse survivorship order #1: nameless card carries a photo + extra phone so it naturally
+    // outscores the phonetic-only card, yet the merged survivor still backfills ヤマダ タロウ and
+    // records automaticDisplayName after phonetic reconciliation.
+    let namelessRichPhoto = PartialKeySpyMutableContact(
+      customIdentifier: "nameless-rich-photo",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [sharedPhone, extraWorkPhone]
+      ),
+      recorder: recorder
+    )
+    let photoSurvivorTaroGroup = ContactMerger.makeDuplicateGroup(
+      from: [phoneticTaroLateID, namelessRichPhoto],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      photoSurvivorTaroGroup.mergeOperation.survivorIdentifier == namelessRichPhoto.identifier
+    )
+    #expect(
+      photoSurvivorTaroGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ"
+    )
+    #expect(
+      photoSurvivorTaroGroup.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ"
+    )
+    #expect(photoSurvivorTaroGroup.mergedPreview.displayName == expectedTaroTitle)
+    #expect(photoSurvivorTaroGroup.mergedPreview.automaticDisplayName == expectedTaroTitle)
+    #expect(photoSurvivorTaroGroup.mergedPreview.hasPhoto)
+
+    // Reverse survivorship order #2: user taps Make Primary on the nameless card.
+    var makeNamelessPrimary = DuplicateMergeCustomization()
+    makeNamelessPrimary.preferredSurvivorID = namelessEarlyID.identifier
+    let namelessPrimaryTaroGroup = ContactMerger.rebuildDuplicateGroup(
+      defaultTaroGroup,
+      with: makeNamelessPrimary,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      namelessPrimaryTaroGroup.mergeOperation.survivorIdentifier == namelessEarlyID.identifier
+    )
+    #expect(
+      namelessPrimaryTaroGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ"
+    )
+    #expect(
+      namelessPrimaryTaroGroup.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ"
+    )
+    #expect(namelessPrimaryTaroGroup.mergedPreview.displayName == expectedTaroTitle)
+    #expect(namelessPrimaryTaroGroup.mergedPreview.automaticDisplayName == expectedTaroTitle)
+
+    // 2. Nameless + phonetic-only organization ("ソニー") across both survivorship orders and
+    // Make Primary on the nameless card.
+    let namelessOrgEarlyID = PartialKeySpyMutableContact(
+      customIdentifier: "0000-nameless-org",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(phoneNumbers: [extraWorkPhone]),
+      recorder: recorder
+    )
+    let phoneticSonyLateID = PartialKeySpyMutableContact(
+      customIdentifier: "zzzz-phonetic-sony",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        phoneticOrganizationName: "ソニー",
+        phoneNumbers: [extraWorkPhone]
+      ),
+      recorder: recorder
+    )
+    #expect(ContactMerger.selectableIdentityName(for: phoneticSonyLateID) == "ソニー")
+
+    let rankedOrgPair = ContactMerger.rankContactsForSurvivorship(
+      [namelessOrgEarlyID, phoneticSonyLateID]
+    )
+    #expect(rankedOrgPair.first?.identifier == phoneticSonyLateID.identifier)
+
+    let defaultSonyGroup = ContactMerger.makeDuplicateGroup(
+      from: [namelessOrgEarlyID, phoneticSonyLateID],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(defaultSonyGroup.mergeOperation.survivorIdentifier == phoneticSonyLateID.identifier)
+    #expect(
+      defaultSonyGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName == "ソニー"
+    )
+    #expect(defaultSonyGroup.mergedPreview.displayName == "ソニー")
+    #expect(defaultSonyGroup.mergedPreview.automaticDisplayName == "ソニー")
+
+    let photoSurvivorSonyGroup = ContactMerger.makeDuplicateGroup(
+      from: [phoneticSonyLateID, namelessRichPhoto],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      photoSurvivorSonyGroup.mergeOperation.survivorIdentifier == namelessRichPhoto.identifier
+    )
+    #expect(
+      photoSurvivorSonyGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName == "ソニー"
+    )
+    #expect(photoSurvivorSonyGroup.mergedPreview.displayName == "ソニー")
+    #expect(photoSurvivorSonyGroup.mergedPreview.automaticDisplayName == "ソニー")
+
+    var makeNamelessOrgPrimary = DuplicateMergeCustomization()
+    makeNamelessOrgPrimary.preferredSurvivorID = namelessOrgEarlyID.identifier
+    let namelessPrimarySonyGroup = ContactMerger.rebuildDuplicateGroup(
+      defaultSonyGroup,
+      with: makeNamelessOrgPrimary,
+      defaultRegionCode: "JP"
+    )
+    #expect(
+      namelessPrimarySonyGroup.mergeOperation.survivorIdentifier == namelessOrgEarlyID.identifier
+    )
+    #expect(
+      namelessPrimarySonyGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName
+        == "ソニー"
+    )
+    #expect(namelessPrimarySonyGroup.mergedPreview.displayName == "ソニー")
+    #expect(namelessPrimarySonyGroup.mergedPreview.automaticDisplayName == "ソニー")
+
+    // 3. Compatible partial phonetic-only donors backfill empty slots without cross-polluting
+    // conflicting phonetic names across distinct people.
+    let partialYamadaPhoto = PartialKeySpyMutableContact(
+      customIdentifier: "partial-yamada-photo",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        phoneticFamilyName: "ヤマダ",
+        thumbnailImageData: Data([0x89, 0x50]),
+        imageDataAvailable: true,
+        phoneNumbers: [sharedPhone]
+      ),
+      recorder: recorder
+    )
+    let partialBackfilledGroup = ContactMerger.makeDuplicateGroup(
+      from: [partialYamadaPhoto, phoneticTaroLateID],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "JP"
+    )
+    #expect(partialBackfilledGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ")
+    #expect(partialBackfilledGroup.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ")
+    #expect(partialBackfilledGroup.mergedPreview.automaticDisplayName == expectedTaroTitle)
+    #expect(partialBackfilledGroup.mergedPreview.displayName == expectedTaroTitle)
+
+    // Explicitly picking the surname-only phonetic card ("ヤマダ") as Winning Name keeps 1:1 parity
+    // with selectableIdentityName ("ヤマダ") without re-backfilling "タロウ".
+    var pickSurnameOnlyPhonetic = DuplicateMergeCustomization()
+    pickSurnameOnlyPhonetic.preferredNameSourceID = partialYamadaPhoto.identifier
+    let surnameOnlyWonGroup = ContactMerger.rebuildDuplicateGroup(
+      partialBackfilledGroup,
+      with: pickSurnameOnlyPhonetic,
+      defaultRegionCode: "JP"
+    )
+    #expect(surnameOnlyWonGroup.mergedPreview.displayName == "ヤマダ")
+    #expect(surnameOnlyWonGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ")
+    #expect(surnameOnlyWonGroup.mergeOperation.survivorMutableContact.phoneticGivenName.isEmpty)
+
+    // Conflicting phonetic person donor ("ヤマダ ケイ ハナコ") never leaks phoneticMiddleName ("ケイ")
+    // onto "ヤマダ タロウ".
+    let conflictingHanakoMiddle = PartialKeySpyMutableContact(
+      customIdentifier: "zzzz-phonetic-hanako-middle",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        phoneticGivenName: "ハナコ",
+        phoneticMiddleName: "ケイ",
+        phoneticFamilyName: "ヤマダ",
+        phoneNumbers: [sharedPhone]
+      ),
+      recorder: recorder
+    )
+    let noCrossLeakGroup = ContactMerger.makeDuplicateGroup(
+      from: [
+        PartialKeySpyMutableContact(
+          customIdentifier: "0000-taro-with-email",
+          availableKeys: fullKeys,
+          backing: PartialKeyContactBacking(
+            phoneticGivenName: "タロウ",
+            phoneticFamilyName: "ヤマダ",
+            phoneNumbers: [sharedPhone],
+            emailAddresses: [
+              CNLabeledValue(label: CNLabelHome, value: "taro@example.jp" as NSString)
+            ]
+          ),
+          recorder: recorder
+        ),
+        conflictingHanakoMiddle,
+      ],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    #expect(noCrossLeakGroup.mergeOperation.survivorMutableContact.phoneticGivenName == "タロウ")
+    #expect(noCrossLeakGroup.mergeOperation.survivorMutableContact.phoneticMiddleName.isEmpty)
+    #expect(noCrossLeakGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ")
+
+    // 4. Winning Name selection between primary-named cards (person, nickname, and organization)
+    // and phonetic-only person / phonetic-only organization cards maintains 1:1 parity across
+    // selectableIdentityName, DuplicateGroupDetailSheet, and mergedPreview.displayName.
+    let richPrimaryPerson = PartialKeySpyMutableContact(
+      customIdentifier: "rich-primary-person",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        namePrefix: "Dr.",
+        givenName: "太郎",
+        middleName: "健",
+        familyName: "山田",
+        previousFamilyName: "旧姓",
+        nameSuffix: "PhD",
+        nickname: "タロちゃん",
+        organizationName: "Reference Corp",
+        phoneticOrganizationName: "レファレンス",
+        phoneNumbers: [sharedPhone, extraWorkPhone],
+        emailAddresses: [
+          CNLabeledValue(label: CNLabelWork, value: "yamada@ref.example" as NSString)
+        ]
+      ),
+      recorder: recorder
+    )
+    let primaryPersonSelectable = try #require(
+      ContactMerger.selectableIdentityName(for: richPrimaryPerson)
+    )
+
+    let primaryVsPhoneticPersonGroup = ContactMerger.makeDuplicateGroup(
+      from: [richPrimaryPerson, phoneticTaroLateID],
+      reason: "Shared phone, different names",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let distinctPrimaryVsPhoneticPerson = DuplicateGroupDetailSheet.makeDistinctNamedSourceCards(
+      from: primaryVsPhoneticPersonGroup.sourceSummaries
+    )
+    #expect(distinctPrimaryVsPhoneticPerson.count == 2)
+    #expect(
+      Set(distinctPrimaryVsPhoneticPerson.compactMap(\.selectableName))
+        == Set([primaryPersonSelectable, expectedTaroTitle])
+    )
+
+    var pickPhoneticPerson = DuplicateMergeCustomization()
+    pickPhoneticPerson.preferredNameSourceID = phoneticTaroLateID.identifier
+    let phoneticPersonWon = ContactMerger.rebuildDuplicateGroup(
+      primaryVsPhoneticPersonGroup,
+      with: pickPhoneticPerson,
+      defaultRegionCode: "JP"
+    )
+    #expect(phoneticPersonWon.mergedPreview.displayName == expectedTaroTitle)
+    #expect(
+      phoneticPersonWon.synchronizedCustomization().preferredNameSourceID
+        == phoneticTaroLateID.identifier
+    )
+    #expect(
+      DuplicateGroupDetailSheet.resolvedPreferredNameCardID(
+        from: phoneticPersonWon.sourceSummaries,
+        preferredNameSourceID: phoneticPersonWon.customization.preferredNameSourceID
+      ) == phoneticTaroLateID.identifier
+    )
+    let phoneticPersonWonContact = phoneticPersonWon.mergeOperation.survivorMutableContact
+    #expect(phoneticPersonWonContact.contactType == .person)
+    #expect(phoneticPersonWonContact.namePrefix.isEmpty)
+    #expect(phoneticPersonWonContact.givenName.isEmpty)
+    #expect(phoneticPersonWonContact.middleName.isEmpty)
+    #expect(phoneticPersonWonContact.familyName.isEmpty)
+    #expect(phoneticPersonWonContact.previousFamilyName.isEmpty)
+    #expect(phoneticPersonWonContact.nameSuffix.isEmpty)
+    #expect(phoneticPersonWonContact.nickname.isEmpty)
+    #expect(phoneticPersonWonContact.organizationName.isEmpty)
+    #expect(phoneticPersonWonContact.phoneticOrganizationName.isEmpty)
+    #expect(phoneticPersonWonContact.phoneticFamilyName == "ヤマダ")
+    #expect(phoneticPersonWonContact.phoneticGivenName == "タロウ")
+
+    let primaryVsPhoneticOrgGroup = ContactMerger.makeDuplicateGroup(
+      from: [richPrimaryPerson, phoneticSonyLateID],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    let distinctPrimaryVsPhoneticOrg = DuplicateGroupDetailSheet.makeDistinctNamedSourceCards(
+      from: primaryVsPhoneticOrgGroup.sourceSummaries
+    )
+    #expect(distinctPrimaryVsPhoneticOrg.count == 2)
+    #expect(
+      Set(distinctPrimaryVsPhoneticOrg.compactMap(\.selectableName))
+        == Set([primaryPersonSelectable, "ソニー"])
+    )
+
+    var pickPhoneticOrg = DuplicateMergeCustomization()
+    pickPhoneticOrg.preferredNameSourceID = phoneticSonyLateID.identifier
+    let phoneticOrgWon = ContactMerger.rebuildDuplicateGroup(
+      primaryVsPhoneticOrgGroup,
+      with: pickPhoneticOrg,
+      defaultRegionCode: "JP"
+    )
+    #expect(phoneticOrgWon.mergedPreview.displayName == "ソニー")
+    #expect(
+      phoneticOrgWon.synchronizedCustomization().preferredNameSourceID
+        == phoneticSonyLateID.identifier
+    )
+    #expect(
+      DuplicateGroupDetailSheet.resolvedPreferredNameCardID(
+        from: phoneticOrgWon.sourceSummaries,
+        preferredNameSourceID: phoneticOrgWon.customization.preferredNameSourceID
+      ) == phoneticSonyLateID.identifier
+    )
+    let phoneticOrgWonContact = phoneticOrgWon.mergeOperation.survivorMutableContact
+    #expect(phoneticOrgWonContact.contactType == .organization)
+    #expect(phoneticOrgWonContact.namePrefix.isEmpty)
+    #expect(phoneticOrgWonContact.givenName.isEmpty)
+    #expect(phoneticOrgWonContact.middleName.isEmpty)
+    #expect(phoneticOrgWonContact.familyName.isEmpty)
+    #expect(phoneticOrgWonContact.previousFamilyName.isEmpty)
+    #expect(phoneticOrgWonContact.nameSuffix.isEmpty)
+    #expect(phoneticOrgWonContact.nickname.isEmpty)
+    #expect(phoneticOrgWonContact.organizationName.isEmpty)
+    #expect(phoneticOrgWonContact.phoneticGivenName.isEmpty)
+    #expect(phoneticOrgWonContact.phoneticMiddleName.isEmpty)
+    #expect(phoneticOrgWonContact.phoneticFamilyName.isEmpty)
+    #expect(phoneticOrgWonContact.phoneticOrganizationName == "ソニー")
+
+    // Reverse direction: when a phonetic-only card won survivorship (via photo) over a primary-named
+    // card, choosing the primary-named card in Winning Name clears the orphan phonetic identity.
+    let phoneticSonyWithPhoto = PartialKeySpyMutableContact(
+      customIdentifier: "phonetic-sony-photo",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .organization,
+        phoneticOrganizationName: "ソニー",
+        thumbnailImageData: Data([0x89, 0x50, 0x4E, 0x47]),
+        imageDataAvailable: true,
+        phoneNumbers: [extraWorkPhone]
+      ),
+      recorder: recorder
+    )
+    let simplePrimaryPerson = PartialKeySpyMutableContact(
+      customIdentifier: "simple-primary-person",
+      availableKeys: fullKeys,
+      backing: PartialKeyContactBacking(
+        contactType: .person,
+        givenName: "花子",
+        familyName: "佐藤",
+        phoneNumbers: [extraWorkPhone]
+      ),
+      recorder: recorder
+    )
+    let hanakoSelectable = try #require(
+      ContactMerger.selectableIdentityName(for: simplePrimaryPerson)
+    )
+    let photoSonyVsHanakoGroup = ContactMerger.makeDuplicateGroup(
+      from: [phoneticSonyWithPhoto, simplePrimaryPerson],
+      reason: "Shared phone, business & person",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    )
+    var pickHanako = DuplicateMergeCustomization()
+    pickHanako.preferredNameSourceID = simplePrimaryPerson.identifier
+    let hanakoWonOverPhoneticSony = ContactMerger.rebuildDuplicateGroup(
+      photoSonyVsHanakoGroup,
+      with: pickHanako,
+      defaultRegionCode: "JP"
+    )
+    #expect(hanakoWonOverPhoneticSony.mergedPreview.displayName == hanakoSelectable)
+    #expect(
+      hanakoWonOverPhoneticSony.mergeOperation.survivorMutableContact.phoneticOrganizationName
+        .isEmpty
+    )
+    #expect(recorder.violations.isEmpty)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

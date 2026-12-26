@@ -273,34 +273,10 @@ struct Contact: Identifiable, @unchecked Sendable {
     return nil
   }
 
-  /// Resolves the best human-readable identity name for `contact`, starting with cleaned
-  /// `CNContactFormatter(.fullName)` output and falling back across `previousFamilyName` /
-  /// standalone name affixes, phonetic/Furigana person and organization names, `departmentName`,
-  /// and `jobTitle`.
-  static func resolvedIdentityName(for contact: CNContact) -> String? {
-    if let primary = primaryFormattedIdentityName(for: contact) {
-      return primary
-    }
-
-    let prefix = cleanedContactField(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
-    let given = cleanedContactField(contact, key: CNContactGivenNameKey) { $0.givenName }
-    let middle = cleanedContactField(contact, key: CNContactMiddleNameKey) { $0.middleName }
-    let family = cleanedContactField(contact, key: CNContactFamilyNameKey) { $0.familyName }
-    let previousFamily = cleanedContactField(
-      contact,
-      key: CNContactPreviousFamilyNameKey
-    ) {
-      $0.previousFamilyName
-    }
-    let suffix = cleanedContactField(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
-
-    let structuredFallback = [prefix, given, middle, family, previousFamily, suffix]
-      .filter { !$0.isEmpty }
-      .joined(separator: " ")
-    if !structuredFallback.isEmpty {
-      return structuredFallback
-    }
-
+  /// Formats a `CNContact`'s phonetic/Furigana person or organization identity when primary
+  /// `.fullName` fields are absent, honoring `contactType == .organization` when
+  /// `phoneticOrganizationName` is populated.
+  static func phoneticFormattedIdentityName(for contact: CNContact) -> String? {
     let phoneticGiven = cleanedContactField(
       contact,
       key: CNContactPhoneticGivenNameKey
@@ -319,6 +295,20 @@ struct Contact: Identifiable, @unchecked Sendable {
     ) {
       $0.phoneticFamilyName
     }
+    let phoneticOrg = cleanedContactField(
+      contact,
+      key: CNContactPhoneticOrganizationNameKey
+    ) {
+      $0.phoneticOrganizationName
+    }
+
+    if contact.isKeyAvailable(CNContactTypeKey)
+      && contact.contactType == .organization
+      && !phoneticOrg.isEmpty
+    {
+      return phoneticOrg
+    }
+
     if !phoneticGiven.isEmpty || !phoneticMiddle.isEmpty || !phoneticFamily.isEmpty {
       let phoneticContact = CNMutableContact()
       phoneticContact.contactType = .person
@@ -341,21 +331,62 @@ struct Contact: Identifiable, @unchecked Sendable {
       }
 
       let joinedPhonetic = [phoneticGiven, phoneticMiddle, phoneticFamily]
-        .filter { !$0.isEmpty }
+        .filter { part in
+          if part.isEmpty {
+            return false
+          } else {
+            return true
+          }
+        }
         .joined(separator: " ")
       if !joinedPhonetic.isEmpty {
         return joinedPhonetic
       }
     }
 
-    let phoneticOrg = cleanedContactField(
-      contact,
-      key: CNContactPhoneticOrganizationNameKey
-    ) {
-      $0.phoneticOrganizationName
-    }
     if !phoneticOrg.isEmpty {
       return phoneticOrg
+    }
+
+    return nil
+  }
+
+  /// Resolves the best human-readable identity name for `contact`, starting with cleaned
+  /// `CNContactFormatter(.fullName)` output and falling back across `previousFamilyName` /
+  /// standalone name affixes, phonetic/Furigana person and organization names, `departmentName`,
+  /// and `jobTitle`.
+  static func resolvedIdentityName(for contact: CNContact) -> String? {
+    if let primary = primaryFormattedIdentityName(for: contact) {
+      return primary
+    }
+
+    let prefix = cleanedContactField(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
+    let given = cleanedContactField(contact, key: CNContactGivenNameKey) { $0.givenName }
+    let middle = cleanedContactField(contact, key: CNContactMiddleNameKey) { $0.middleName }
+    let family = cleanedContactField(contact, key: CNContactFamilyNameKey) { $0.familyName }
+    let previousFamily = cleanedContactField(
+      contact,
+      key: CNContactPreviousFamilyNameKey
+    ) {
+      $0.previousFamilyName
+    }
+    let suffix = cleanedContactField(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
+
+    let structuredFallback = [prefix, given, middle, family, previousFamily, suffix]
+      .filter { part in
+        if part.isEmpty {
+          return false
+        } else {
+          return true
+        }
+      }
+      .joined(separator: " ")
+    if !structuredFallback.isEmpty {
+      return structuredFallback
+    }
+
+    if let phonetic = phoneticFormattedIdentityName(for: contact) {
+      return phonetic
     }
 
     let jobTitle = cleanedContactField(contact, key: CNContactJobTitleKey) { $0.jobTitle }
