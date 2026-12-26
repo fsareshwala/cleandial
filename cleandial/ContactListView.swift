@@ -82,9 +82,7 @@ struct ContactListView: View {
       .onChange(of: scenePhase) {
         if scenePhase == .active {
           viewModel.refreshRatingBannerState()
-          Task {
-            await viewModel.getContacts()
-          }
+          viewModel.triggerForegroundContactsRefresh()
         }
       }
       .sensoryFeedback(.selection, trigger: viewModel.selectedCategory)
@@ -108,9 +106,7 @@ struct ContactListView: View {
       .sheet(
         item: $selectedDetailContact,
         onDismiss: {
-          Task {
-            await viewModel.reloadContactsAfterChange()
-          }
+          viewModel.triggerReloadContactsAfterChange()
         }
       ) { detail in
         ContactDetailView(contact: detail.contact)

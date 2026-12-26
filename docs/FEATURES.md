@@ -77,7 +77,12 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
   (`§5`), `duplicateGroups` (`§10`), `cardPolishItems` (`§11`), and `incompleteCardItems` (`§12`)
   off-thread—tracking observable `isReevaluating` (`isBusy = isLoading || isReevaluating`) during
-  country-triggered `reevaluationTask` passes (and seamlessly resuming cached country re-evaluation
+  country-triggered `reevaluationTask` passes (synchronously bumping `reevaluationGeneration`,
+  cancelling any in-flight `reevaluationTask`, and registering an active fetch session with
+  `isLoading = true` across container switches, ignored-suggestion restores, missing-contact detail
+  refreshes, detail dismiss, and foreground refreshes so no stale old-container re-evaluation can
+  publish and `isBusy` / `awaitPendingEvaluations()` gate immediately without a deferred-`Task`
+  window, while seamlessly resuming cached country re-evaluation
   whenever a cancelled scan exits after interrupting an in-flight `reevaluationTask` or deferring a
   mid-scan default/pinned country change, keeping `isBusy` active until published results match
   `defaultCountryRegionCode` and `pinnedCountryRegionCodes`) so UI

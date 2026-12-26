@@ -88,6 +88,7 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var allRecords: [StreamedContactRecord] = []
   var recordsByContainer: [String: [StreamedContactRecord]] = [:]
   var streamDelayNanoseconds: UInt64 = 0
+  var simulateMissingDetailContact = false
   var simulatedDeleteResult: SaveOperationResult?
   var simulatedMergeResult: SaveOperationResult?
   var simulatedUndoResult: SaveOperationResult?
@@ -164,6 +165,11 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   }
 
   func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
+    let missing = lock.withLock { simulateMissingDetailContact }
+    if missing {
+      return nil
+    }
+
     return fallback
   }
 
@@ -15720,6 +15726,259 @@ struct CleanupEnhancementsTests {
       phoneticOrgPlusNamelessGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName
         == "ソニー"
     )
+  }
+
+  @MainActor
+  @Test
+  func synchronousReloadTransitionsImmediatelyGateIsBusyPreemptOldContainerReevaluationAndSuspendAwaitPendingEvaluations()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    let containerA = ContactAccountContainer(
+      id: "container-a",
+      name: "iCloud",
+      type: .cardDAV,
+      contactCount: 5
+    )
+    let containerB = ContactAccountContainer(
+      id: "container-b",
+      name: "Work",
+      type: .exchange,
+      contactCount: 4
+    )
+    store.containers = [containerA, containerB]
+
+    let aFormatCard = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "ContainerA",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550101")]
+    )
+    let aLondonBareCard = makeTestCNContact(
+      givenName: "Arthur",
+      familyName: "LondonA",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "020 7946 0958")]
+    )
+    let aDup1 = makeTestCNContact(
+      givenName: "Aaron",
+      familyName: "DupA",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0155")]
+    )
+    let aDup2 = makeTestCNContact(
+      givenName: "Aaron",
+      familyName: "DupA",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0155")]
+    )
+    let aGhost = makeTestCNContact()
+
+    let bFormatCard = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "ContainerB",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550202")]
+    )
+    let bDup1 = makeTestCNContact(
+      givenName: "Bella",
+      familyName: "DupB",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0266")]
+    )
+    let bDup2 = makeTestCNContact(
+      givenName: "Bella",
+      familyName: "DupB",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0266")]
+    )
+    let bGhost = makeTestCNContact()
+
+    let recordsA =
+      [aFormatCard, aLondonBareCard, aDup1, aDup2]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(aGhost)]
+    let recordsB =
+      [bFormatCard, bDup1, bDup2]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(bGhost)]
+
+    store.recordsByContainer = [
+      containerA.id: recordsA,
+      containerB.id: recordsB,
+    ]
+    store.allRecords = recordsA + recordsB
+
+    // 1. init(loadOnInit: true) registers an active fetch session and marks isBusy synchronously.
+    store.streamDelayNanoseconds = 30_000_000
+    let initLoadedVM = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: true
+    )
+    #expect(initLoadedVM.isLoading)
+    #expect(initLoadedVM.isBusy)
+    #expect(await initLoadedVM.awaitPendingEvaluations())
+    #expect(!initLoadedVM.isBusy)
+    #expect(initLoadedVM.hasCompletedInitialLoad)
+    store.streamDelayNanoseconds = 0
+
+    // 2. Load Container A, trigger an in-flight country reevaluationTask ("GB"), and immediately
+    // switch to Container B via setSelectedContainerID: old reevaluationTask is cancelled and
+    // cleared synchronously, isBusy is immediately true, confirmation snapshots are gated, stale
+    // Container A GB results never publish, and awaitPendingEvaluations / mutations wait for
+    // Container B's scan.
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    viewModel.setSelectedContainerID(containerA.id)
+    #expect(viewModel.isLoading)
+    #expect(viewModel.isBusy)
+    #expect(await viewModel.awaitPendingEvaluations())
+    #expect(!viewModel.isBusy)
+
+    let aGroupID = try #require(viewModel.duplicateGroups.first?.id)
+    #expect(viewModel.countryCodeItems.first?.selectedCandidate.regionCode != "GB")
+    #expect(viewModel.selectedCountryCodeCount == 0)
+
+    store.streamDelayNanoseconds = 50_000_000
+    viewModel.setDefaultCountryRegionCode("GB")
+    let oldContainerReevalTask = try #require(viewModel.reevaluationTask)
+    #expect(viewModel.isReevaluating)
+    #expect(viewModel.isBusy)
+
+    viewModel.setSelectedContainerID(containerB.id)
+    #expect(viewModel.isLoading)
+    #expect(!viewModel.isReevaluating)
+    #expect(viewModel.reevaluationTask == nil)
+    #expect(oldContainerReevalTask.isCancelled)
+    #expect(viewModel.isBusy)
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().isEmpty)
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: aGroupID) == nil)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().isEmpty)
+
+    // Even after oldContainerReevalTask finishes unwinding, Container A's London number must never
+    // publish a GB "+44" resolution while Container B's fetch is running.
+    await oldContainerReevalTask.value
+    #expect(viewModel.isLoading)
+    #expect(viewModel.isBusy)
+    #expect(viewModel.countryCodeItems.first?.selectedCandidate.regionCode != "GB")
+    #expect(viewModel.selectedCountryCodeCount == 0)
+
+    // Calling saveContacts() immediately without awaiting first suspends in awaitPendingEvaluations
+    // until Container B finishes loading, formatting ONLY Container B's "+14155550202" card and
+    // never Container A's "+14155550101" card.
+    await viewModel.saveContacts()
+    #expect(!viewModel.isBusy)
+    #expect(!viewModel.isLoading)
+    #expect(viewModel.countryCodeItems.isEmpty)
+    #expect(store.savedFormattedBatches.count == 1)
+    #expect(
+      store.savedFormattedBatches[0].map(\.deviceContact.identifier) == [bFormatCard.identifier]
+    )
+    #expect(
+      viewModel.duplicateGroups.flatMap(\.sourceContacts).map(\.identifier).sorted()
+        == [bDup1.identifier, bDup2.identifier].sorted()
+    )
+
+    // Verify awaitPendingEvaluations() directly on setSelectedContainerID back to Container A,
+    // including when an external refresh scan was just cancelled and is winding down.
+    let transientScan = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    transientScan.cancel()
+    viewModel.setSelectedContainerID(containerA.id)
+    #expect(viewModel.isLoading)
+    #expect(viewModel.isBusy)
+    #expect(await viewModel.awaitPendingEvaluations())
+    #expect(!viewModel.isBusy)
+    #expect(viewModel.selectedContainerID == containerA.id)
+    #expect(viewModel.countryCodeItems.count == 1)
+    #expect(viewModel.countryCodeItems.first?.selectedCandidate.regionCode == "GB")
+    #expect(viewModel.selectedCountryCodeCount == 1)
+    #expect(
+      viewModel.countryCodeItems.first?.contact.deviceContact.identifier
+        == aLondonBareCard.identifier
+    )
+
+    // 3. restoreIgnoredSuggestion(digest:) and restoreAllIgnoredSuggestions() synchronously gate
+    // isBusy, preempt any in-flight reevaluationTask, block confirmation preparation, and suspend
+    // awaitPendingEvaluations() until the restored items are reloaded.
+    let formatToIgnore = try #require(viewModel.contactsNeedingFormatting.first)
+    let ghostToIgnore = try #require(viewModel.incompleteCardItems.first)
+    viewModel.ignoreFormatContact(formatToIgnore)
+    viewModel.ignoreIncompleteCardItem(ghostToIgnore)
+    #expect(viewModel.contactsNeedingFormatting.isEmpty)
+    #expect(viewModel.incompleteCardItems.isEmpty)
+    #expect(viewModel.activeIgnoredItems.count == 2)
+
+    let formatIgnoreDigest = try #require(
+      viewModel.activeIgnoredItems.first { item in
+        return item.category == .formatNumbers
+      }?.digest
+    )
+
+    viewModel.togglePinnedCountryRegionCode("DE")
+    let preRestoreReevalTask = try #require(viewModel.reevaluationTask)
+    #expect(viewModel.isReevaluating)
+
+    viewModel.restoreIgnoredSuggestion(digest: formatIgnoreDigest)
+    #expect(viewModel.isLoading)
+    #expect(!viewModel.isReevaluating)
+    #expect(viewModel.reevaluationTask == nil)
+    #expect(preRestoreReevalTask.isCancelled)
+    #expect(viewModel.isBusy)
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().isEmpty)
+    #expect(await viewModel.awaitPendingEvaluations())
+    #expect(!viewModel.isBusy)
+    #expect(viewModel.contactsNeedingFormatting.count == 1)
+    #expect(viewModel.incompleteCardItems.isEmpty)
+
+    viewModel.togglePinnedCountryRegionCode("FR")
+    let preRestoreAllReevalTask = try #require(viewModel.reevaluationTask)
+    viewModel.restoreAllIgnoredSuggestions()
+    #expect(viewModel.isLoading)
+    #expect(!viewModel.isReevaluating)
+    #expect(viewModel.reevaluationTask == nil)
+    #expect(preRestoreAllReevalTask.isCancelled)
+    #expect(viewModel.isBusy)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().isEmpty)
+
+    // Calling awaitPendingEvaluations() immediately waits until the restored ghost card is back in
+    // incompleteCardItems.
+    #expect(await viewModel.awaitPendingEvaluations())
+    #expect(!viewModel.isBusy)
+    #expect(viewModel.incompleteCardItems.count == 1)
+    #expect(viewModel.activeIgnoredItems.isEmpty)
+
+    // 4. Missing-contact refresh path in prepareCNContactForDetailView(_:) also marks isBusy
+    // synchronously and suspends awaitPendingEvaluations() until the refresh finishes.
+    store.simulateMissingDetailContact = true
+    viewModel.togglePinnedCountryRegionCode("IT")
+    let preDetailMissingReevalTask = try #require(viewModel.reevaluationTask)
+    let missingDetailResult = viewModel.prepareCNContactForDetailView(aFormatCard)
+    #expect(missingDetailResult == nil)
+    #expect(viewModel.operationErrorMessage != nil)
+    #expect(viewModel.isLoading)
+    #expect(!viewModel.isReevaluating)
+    #expect(viewModel.reevaluationTask == nil)
+    #expect(preDetailMissingReevalTask.isCancelled)
+    #expect(viewModel.isBusy)
+    #expect(await viewModel.awaitPendingEvaluations())
+    #expect(!viewModel.isBusy)
+    store.simulateMissingDetailContact = false
+    store.streamDelayNanoseconds = 0
   }
 }
 

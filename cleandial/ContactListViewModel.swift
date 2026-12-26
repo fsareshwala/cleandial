@@ -29,6 +29,7 @@ private final class FetchLoopSession: @unchecked Sendable {
   private let lock = NSLock()
   let task: Task<Void, Never>
   private var uncancelledWaiters = 0
+  private var hasUncancellableBackgroundOwner = false
   private var cancelled = false
 
   init(task: Task<Void, Never>) {
@@ -56,6 +57,17 @@ private final class FetchLoopSession: @unchecked Sendable {
     }
   }
 
+  func markUncancellableBackgroundOwner() -> Bool {
+    return lock.withLock {
+      if cancelled || task.isCancelled {
+        return false
+      }
+
+      hasUncancellableBackgroundOwner = true
+      return true
+    }
+  }
+
   func removeCompletedWaiter() {
     lock.withLock {
       if uncancelledWaiters > 0 {
@@ -70,7 +82,7 @@ private final class FetchLoopSession: @unchecked Sendable {
         uncancelledWaiters -= 1
       }
 
-      if uncancelledWaiters == 0 && !cancelled {
+      if uncancelledWaiters == 0 && !hasUncancellableBackgroundOwner && !cancelled {
         cancelled = true
         return true
       }
@@ -153,6 +165,8 @@ final class ContactListViewModel {
   private var hasStartedInitialLoad = false
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
+  private var pendingBackgroundReloadAfterCancellation = false
+  private var waitingToStartFetchCount = 0
   private var activeFetchSession: FetchLoopSession?
   private var reevaluationGeneration: UInt64 = 0
   private(set) var reevaluationTask: Task<Void, Never>?
@@ -224,9 +238,10 @@ final class ContactListViewModel {
 
     if loadOnInit {
       self.hasStartedInitialLoad = true
-      Task {
-        await getContacts()
-      }
+      startBackgroundFetch(
+        queueReloadIfRunning: false,
+        preservePendingCountryFlag: false
+      )
     }
   }
 
@@ -318,9 +333,11 @@ final class ContactListViewModel {
     }
 
     analytics.log(.filterContainer(isFiltered: isFiltered))
-    Task {
-      await reloadContactsAfterChange()
-    }
+    invalidateCachedContactsForContainerSwitch()
+    startBackgroundFetch(
+      queueReloadIfRunning: true,
+      preservePendingCountryFlag: false
+    )
   }
 
   // MARK: - Derived Health & Formatting State
@@ -833,9 +850,10 @@ final class ContactListViewModel {
 
     operationErrorMessage =
       "This contact was modified or deleted outside Clean Dial. Refreshing your contacts."
-    Task {
-      await reloadContactsAfterChange()
-    }
+    startBackgroundFetch(
+      queueReloadIfRunning: true,
+      preservePendingCountryFlag: true
+    )
 
     return nil
   }
@@ -990,24 +1008,28 @@ final class ContactListViewModel {
 
   func restoreIgnoredSuggestion(digest: String) {
     ignoredDigests = ignoredStore.removeDigest(digest)
-    activeIgnoredItems.removeAll { $0.digest == digest }
-    Task {
-      await reloadContactsAfterChange()
+    activeIgnoredItems.removeAll { item in
+      return item.digest == digest
     }
+    startBackgroundFetch(
+      queueReloadIfRunning: true,
+      preservePendingCountryFlag: true
+    )
   }
 
   func restoreAllIgnoredSuggestions() {
     ignoredStore.clearAll()
     ignoredDigests = []
     activeIgnoredItems = []
-    Task {
-      await reloadContactsAfterChange()
-    }
+    startBackgroundFetch(
+      queueReloadIfRunning: true,
+      preservePendingCountryFlag: true
+    )
   }
 
   // MARK: - Undo & vCard Backup Actions
 
-  private func awaitPendingEvaluations(awaitActiveFetch: Bool = true) async -> Bool {
+  func awaitPendingEvaluations(awaitActiveFetch: Bool = true) async -> Bool {
     while !Task.isCancelled {
       if awaitActiveFetch && isLoading {
         await startOrJoinFetchLoop()
@@ -2125,11 +2147,26 @@ final class ContactListViewModel {
   }
 
   func reloadContactsAfterChange() async {
+    preemptInFlightReevaluation(preservePendingCountryFlag: true)
     if let existingSession = activeFetchSession, !existingSession.isCancelled {
       pendingReloadAfterFetch = true
     }
 
     await startOrJoinFetchLoop()
+  }
+
+  func triggerForegroundContactsRefresh() {
+    startBackgroundFetch(
+      queueReloadIfRunning: false,
+      preservePendingCountryFlag: true
+    )
+  }
+
+  func triggerReloadContactsAfterChange() {
+    startBackgroundFetch(
+      queueReloadIfRunning: true,
+      preservePendingCountryFlag: true
+    )
   }
 
   func loadInitialContactsIfNeeded() async {
@@ -2175,54 +2212,139 @@ final class ContactListViewModel {
     return false
   }
 
+  private func preemptInFlightReevaluation(preservePendingCountryFlag: Bool) {
+    if preservePendingCountryFlag && (reevaluationTask != nil || isReevaluating) {
+      needsCachedCountryReevaluation = true
+    }
+
+    reevaluationGeneration &+= 1
+    reevaluationTask?.cancel()
+    reevaluationTask = nil
+    isReevaluating = false
+  }
+
+  private func invalidateCachedContactsForContainerSwitch() {
+    allValidContactsCache = []
+    explicitInvalidContactsCache = []
+    nonExplicitContactsCache = []
+    allUniqueDeviceContactsCache = []
+    streamedTotalPhoneCount = 0
+    countryProfile = .empty
+    lastPublishedCountryConfiguration = nil
+    needsCachedCountryReevaluation = false
+  }
+
+  private func createAndRegisterFetchLoopSession(
+    preservePendingCountryFlag: Bool
+  ) -> FetchLoopSession {
+    preemptInFlightReevaluation(preservePendingCountryFlag: preservePendingCountryFlag)
+    isFetchingContacts = true
+    isLoading = true
+
+    let createdTask = Task { @MainActor in
+      repeat {
+        pendingReloadAfterFetch = false
+        await executeSingleFetchPass()
+      } while pendingReloadAfterFetch && !Task.isCancelled
+
+      if Task.isCancelled {
+        pendingReloadAfterFetch = false
+      }
+
+      activeFetchSession = nil
+      isFetchingContacts = false
+
+      if self.pendingBackgroundReloadAfterCancellation {
+        self.pendingBackgroundReloadAfterCancellation = false
+        let replacement = self.createAndRegisterFetchLoopSession(
+          preservePendingCountryFlag: false
+        )
+        _ = replacement.markUncancellableBackgroundOwner()
+        return
+      }
+
+      if self.waitingToStartFetchCount == 0 {
+        if self.shouldScheduleFallbackCountryReevaluation() {
+          self.scheduleCachedReevaluation()
+        }
+
+        self.isLoading = false
+      } else if self.shouldScheduleFallbackCountryReevaluation() {
+        self.needsCachedCountryReevaluation = true
+      }
+    }
+    let createdSession = FetchLoopSession(task: createdTask)
+    activeFetchSession = createdSession
+    return createdSession
+  }
+
+  private func startBackgroundFetch(
+    queueReloadIfRunning: Bool,
+    preservePendingCountryFlag: Bool
+  ) {
+    preemptInFlightReevaluation(preservePendingCountryFlag: preservePendingCountryFlag)
+    isLoading = true
+
+    if let existingSession = activeFetchSession {
+      if existingSession.markUncancellableBackgroundOwner() {
+        if queueReloadIfRunning {
+          pendingReloadAfterFetch = true
+        }
+      } else {
+        pendingBackgroundReloadAfterCancellation = true
+      }
+
+      return
+    }
+
+    let createdSession = createAndRegisterFetchLoopSession(
+      preservePendingCountryFlag: false
+    )
+    _ = createdSession.markUncancellableBackgroundOwner()
+  }
+
   private func startOrJoinFetchLoop() async {
     while !Task.isCancelled {
       if let windingDown = activeFetchSession, windingDown.isCancelled {
+        waitingToStartFetchCount += 1
         await windingDown.task.value
+        waitingToStartFetchCount -= 1
+        if Task.isCancelled && activeFetchSession == nil && waitingToStartFetchCount == 0 {
+          if shouldScheduleFallbackCountryReevaluation() {
+            scheduleCachedReevaluation()
+          }
+
+          isLoading = false
+          break
+        }
+
         continue
       }
 
       let session: FetchLoopSession
       if let existingSession = activeFetchSession {
         if !existingSession.tryAddWaiter() {
+          waitingToStartFetchCount += 1
           await existingSession.task.value
+          waitingToStartFetchCount -= 1
+          if Task.isCancelled && activeFetchSession == nil && waitingToStartFetchCount == 0 {
+            if shouldScheduleFallbackCountryReevaluation() {
+              scheduleCachedReevaluation()
+            }
+
+            isLoading = false
+            break
+          }
+
           continue
         }
 
         session = existingSession
       } else {
-        if reevaluationTask != nil || isReevaluating {
-          needsCachedCountryReevaluation = true
-        }
-
-        reevaluationGeneration &+= 1
-        reevaluationTask?.cancel()
-        reevaluationTask = nil
-        isReevaluating = false
-        isFetchingContacts = true
-        isLoading = true
-
-        let createdTask = Task { @MainActor in
-          repeat {
-            pendingReloadAfterFetch = false
-            await executeSingleFetchPass()
-          } while pendingReloadAfterFetch && !Task.isCancelled
-
-          if Task.isCancelled {
-            pendingReloadAfterFetch = false
-          }
-
-          activeFetchSession = nil
-          isFetchingContacts = false
-          if self.shouldScheduleFallbackCountryReevaluation() {
-            self.scheduleCachedReevaluation()
-          }
-
-          isLoading = false
-        }
-        let createdSession = FetchLoopSession(task: createdTask)
+        let createdSession = createAndRegisterFetchLoopSession(
+          preservePendingCountryFlag: true
+        )
         _ = createdSession.tryAddWaiter()
-        activeFetchSession = createdSession
         session = createdSession
       }
 
