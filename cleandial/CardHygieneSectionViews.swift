@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SmartInvalidContactRowView: View {
   let item: InvalidNumberItem
+  var isBusy: Bool = false
   let onApplyRepair: () -> Void
   let onIgnore: () -> Void
   let onEditDetail: () -> Void
@@ -105,6 +106,7 @@ struct SmartInvalidContactRowView: View {
                 .lineLimit(1)
             }
             .buttonStyle(.borderless)
+            .disabled(isBusy)
           }
 
           Button(action: onEditDetail) {

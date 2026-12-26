@@ -109,7 +109,16 @@ final class ContactListViewModel {
   private(set) var pinnedCountryRegionCodes: [String]
   private(set) var countryProfile: AddressBookCountryProfile = .empty
   private(set) var isLoading = false
+  private(set) var isReevaluating = false
   private(set) var hasCompletedInitialLoad = false
+
+  var isBusy: Bool {
+    if isLoading || isReevaluating {
+      return true
+    } else {
+      return false
+    }
+  }
 
   struct ConfirmedBatchTarget: Equatable, Sendable {
     let id: String
@@ -133,6 +142,7 @@ final class ContactListViewModel {
   private var isFetchingContacts = false
   private var pendingReloadAfterFetch = false
   private var activeFetchSession: FetchLoopSession?
+  private var reevaluationGeneration: UInt64 = 0
   private(set) var reevaluationTask: Task<Void, Never>?
   private let batchSize: Int
   private var allValidContactsCache: [Contact] = []
@@ -225,7 +235,7 @@ final class ContactListViewModel {
   }
 
   var shouldShowRatingBanner: Bool {
-    guard hasCompletedInitialLoad && !isLoading else {
+    guard hasCompletedInitialLoad && !isBusy else {
       return false
     }
 
@@ -980,7 +990,25 @@ final class ContactListViewModel {
 
   // MARK: - Undo & vCard Backup Actions
 
+  private func awaitPendingEvaluations(awaitActiveFetch: Bool = true) async {
+    while !Task.isCancelled {
+      if awaitActiveFetch && isLoading {
+        await startOrJoinFetchLoop()
+        continue
+      }
+
+      if let activeReevaluation = reevaluationTask {
+        await activeReevaluation.value
+        continue
+      }
+
+      break
+    }
+  }
+
   func undoLastAction() async {
+    await awaitPendingEvaluations()
+
     guard let latest = undoStack.first else {
       return
     }
@@ -1057,6 +1085,8 @@ final class ContactListViewModel {
   }
 
   func prepareVCardBackupDocument() async -> VCardBackupDocument? {
+    await awaitPendingEvaluations()
+
     let snapshotContacts = allUniqueDeviceContactsCache
     guard !snapshotContacts.isEmpty else {
       operationErrorMessage = "There are no contacts available to export."
@@ -1348,10 +1378,15 @@ final class ContactListViewModel {
 
   @discardableResult
   func prepareBatchDuplicateMergeConfirmation() -> [ConfirmedBatchTarget] {
+    guard !isBusy else {
+      pendingBatchMergeTargets = []
+      return []
+    }
+
     let snapshot = visibleDuplicateGroups
       .filter(\.isChecked)
       .map { group in
-        ConfirmedBatchTarget(id: group.id, signature: group.ignoreSignature)
+        ConfirmedBatchTarget(id: group.id, signature: group.confirmationSignature)
       }
     pendingBatchMergeTargets = snapshot
     return snapshot
@@ -1372,7 +1407,7 @@ final class ContactListViewModel {
   @discardableResult
   func prepareSingleDuplicateMergeConfirmation(for groupID: String) -> ConfirmedBatchTarget? {
     guard
-      !isLoading,
+      !isBusy,
       let group = duplicateGroups.first(where: { candidate in
         return candidate.id == groupID
       })
@@ -1381,7 +1416,7 @@ final class ContactListViewModel {
       return nil
     }
 
-    let snapshot = ConfirmedBatchTarget(id: group.id, signature: group.ignoreSignature)
+    let snapshot = ConfirmedBatchTarget(id: group.id, signature: group.confirmationSignature)
     pendingSingleMergeTarget = snapshot
     return snapshot
   }
@@ -1391,13 +1426,7 @@ final class ContactListViewModel {
   }
 
   func confirmPendingSingleDuplicateMerge() async {
-    if isLoading {
-      await startOrJoinFetchLoop()
-    }
-
-    if let reevaluationTask {
-      await reevaluationTask.value
-    }
+    await awaitPendingEvaluations()
 
     guard let target = pendingSingleMergeTarget else {
       return
@@ -1411,9 +1440,7 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchDuplicateMerge() async {
-    if isLoading {
-      await startOrJoinFetchLoop()
-    }
+    await awaitPendingEvaluations()
 
     let targets = pendingBatchMergeTargets
     guard !targets.isEmpty else {
@@ -1430,7 +1457,7 @@ final class ContactListViewModel {
         return false
       }
 
-      return group.ignoreSignature == expectedSignature
+      return group.confirmationSignature == expectedSignature
     }
 
     guard !selectedGroups.isEmpty else {
@@ -1443,9 +1470,7 @@ final class ContactListViewModel {
   }
 
   func mergeSelectedDuplicates(confirmedGroupIDs: Set<String>? = nil) async {
-    if isLoading && confirmedGroupIDs != nil {
-      await startOrJoinFetchLoop()
-    }
+    await awaitPendingEvaluations()
 
     let selectedGroups: [DuplicateGroup]
     if let confirmedGroupIDs {
@@ -1464,15 +1489,13 @@ final class ContactListViewModel {
   }
 
   func mergeSingleDuplicateGroup(id groupID: String, expectedSignature: String? = nil) async {
-    if isLoading && expectedSignature != nil {
-      await startOrJoinFetchLoop()
-    }
+    await awaitPendingEvaluations()
 
     guard let group = duplicateGroups.first(where: { $0.id == groupID }) else {
       return
     }
 
-    if let expectedSignature, group.ignoreSignature != expectedSignature {
+    if let expectedSignature, group.confirmationSignature != expectedSignature {
       return
     }
 
@@ -1583,6 +1606,8 @@ final class ContactListViewModel {
   // MARK: - Inline Invalid Number Repair Actions
 
   func applyInvalidRepair(for itemID: String) async {
+    await awaitPendingEvaluations()
+
     guard let item = invalidNumberItems.first(where: { $0.id == itemID }),
       let action = item.repairAction
     else {
@@ -1655,6 +1680,8 @@ final class ContactListViewModel {
   }
 
   func saveCardPolish() async {
+    await awaitPendingEvaluations()
+
     let selectedItems = visibleCardPolishItems.filter(\.isChecked)
     guard !selectedItems.isEmpty else {
       return
@@ -1758,6 +1785,11 @@ final class ContactListViewModel {
 
   @discardableResult
   func prepareBatchIncompleteRemovalConfirmation() -> [ConfirmedBatchTarget] {
+    guard !isBusy else {
+      pendingBatchIncompleteTargets = []
+      return []
+    }
+
     let snapshot = visibleIncompleteCardItems
       .filter(\.isChecked)
       .map { item in
@@ -1772,9 +1804,7 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchIncompleteRemoval() async {
-    if isLoading {
-      await startOrJoinFetchLoop()
-    }
+    await awaitPendingEvaluations()
 
     let targets = pendingBatchIncompleteTargets
     guard !targets.isEmpty else {
@@ -1804,9 +1834,7 @@ final class ContactListViewModel {
   }
 
   func removeSelectedIncompleteCards(confirmedItemIDs: Set<String>? = nil) async {
-    if isLoading && confirmedItemIDs != nil {
-      await startOrJoinFetchLoop()
-    }
+    await awaitPendingEvaluations()
 
     let selectedItems: [IncompleteCardItem]
     if let confirmedItemIDs {
@@ -1870,6 +1898,8 @@ final class ContactListViewModel {
   // MARK: - Contact Loading & Saving
 
   func saveContacts() async {
+    await awaitPendingEvaluations()
+
     guard anyContactNeedsFormatting() else {
       return
     }
@@ -1924,6 +1954,8 @@ final class ContactListViewModel {
   }
 
   func saveCountryCodes() async {
+    await awaitPendingEvaluations()
+
     let checkedItems = visibleCountryCodeItems.filter { $0.isChecked }
     guard !checkedItems.isEmpty else {
       return
@@ -2038,7 +2070,10 @@ final class ContactListViewModel {
 
         session = existingSession
       } else {
+        reevaluationGeneration &+= 1
         reevaluationTask?.cancel()
+        reevaluationTask = nil
+        isReevaluating = false
         isFetchingContacts = true
         isLoading = true
 
@@ -2105,6 +2140,10 @@ final class ContactListViewModel {
   }
 
   private func clearLoadedContactsState() {
+    reevaluationGeneration &+= 1
+    reevaluationTask?.cancel()
+    reevaluationTask = nil
+    isReevaluating = false
     validContacts = []
     countryCodeItems = []
     duplicateGroups = []
@@ -2622,7 +2661,7 @@ final class ContactListViewModel {
       for target in pendingBatchMergeTargets {
         if let liveGroup = liveGroupsByID[target.id],
           liveGroup.isChecked,
-          liveGroup.ignoreSignature == target.signature
+          liveGroup.confirmationSignature == target.signature
         {
           retainedMergeTargets.append(target)
         }
@@ -2635,7 +2674,7 @@ final class ContactListViewModel {
       if let liveGroup = duplicateGroups.first(where: { group in
         return group.id == target.id
       }),
-        liveGroup.ignoreSignature == target.signature
+        liveGroup.confirmationSignature == target.signature
       {
         pendingSingleMergeTarget = target
       } else {
@@ -2781,8 +2820,11 @@ final class ContactListViewModel {
   }
 
   private func scheduleCachedReevaluation() {
+    reevaluationGeneration &+= 1
     reevaluationTask?.cancel()
+    reevaluationTask = nil
     if isFetchingContacts {
+      isReevaluating = false
       return
     }
 
@@ -2791,9 +2833,12 @@ final class ContactListViewModel {
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
     guard !cachedNonExplicit.isEmpty || !cachedDeviceContacts.isEmpty else {
+      isReevaluating = false
       return
     }
 
+    let generation = reevaluationGeneration
+    isReevaluating = true
     let defaultRegion = defaultCountryRegionCode
     let pinnedRegions = pinnedCountryRegionCodes
     let profile = countryProfile
@@ -2805,6 +2850,13 @@ final class ContactListViewModel {
     let savedIncompleteChecks = userIncompleteChecksByID
 
     reevaluationTask = Task { @MainActor in
+      defer {
+        if self.reevaluationGeneration == generation {
+          self.reevaluationTask = nil
+          self.isReevaluating = false
+        }
+      }
+
       let worker = Task.detached(priority: .userInitiated) {
         () -> (
           [CountryCodeItem],
@@ -2881,6 +2933,7 @@ final class ContactListViewModel {
       guard
         !Task.isCancelled,
         !isFetchingContacts,
+        self.reevaluationGeneration == generation,
         let (
           rawNewItems,
           rawUnresolvedInvalids,

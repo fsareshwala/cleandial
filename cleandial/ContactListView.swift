@@ -142,9 +142,9 @@ struct ContactListView: View {
         }) {
           DuplicateGroupDetailSheet(
             group: group,
-            isLoading: viewModel.isLoading || isOperationInProgress,
+            isLoading: viewModel.isBusy || isOperationInProgress,
             hasPendingMergeConfirmation: viewModel.pendingSingleMergeTarget?.id == group.id
-              && viewModel.pendingSingleMergeTarget?.signature == group.ignoreSignature,
+              && viewModel.pendingSingleMergeTarget?.signature == group.confirmationSignature,
             onUpdateCustomization: { updatedCustomization in
               viewModel.updateDuplicateGroupCustomization(updatedCustomization, for: group.id)
             },
@@ -187,7 +187,7 @@ struct ContactListView: View {
       ) {
         UndoHistorySheet(
           entries: viewModel.undoStack,
-          isBusy: isOperationInProgress,
+          isBusy: isOperationInProgress || viewModel.isBusy,
           onUndoMostRecent: {
             pendingHistoryUndo = true
           }
@@ -267,7 +267,7 @@ struct ContactListView: View {
             }) {
               Label("Undo", systemImage: "arrow.uturn.backward")
             }
-            .disabled(isOperationInProgress)
+            .disabled(isOperationInProgress || viewModel.isBusy)
             .accessibilityLabel("Undo last cleanup")
           }
         }
@@ -287,7 +287,9 @@ struct ContactListView: View {
         Label("Export Contacts Backup (.vcf)", systemImage: "square.and.arrow.up")
       }
       .disabled(
-        !viewModel.hasCompletedInitialLoad || viewModel.addressBookHealth.totalContactCards == 0
+        !viewModel.hasCompletedInitialLoad
+          || viewModel.isBusy
+          || viewModel.addressBookHealth.totalContactCards == 0
       )
 
       Button {
@@ -457,6 +459,7 @@ struct ContactListView: View {
       .font(.caption.weight(.semibold))
       .buttonStyle(.borderedProminent)
       .buttonBorderShape(.capsule)
+      .disabled(isOperationInProgress || viewModel.isBusy)
 
       Button {
         viewModel.latestUndoBannerTitle = nil
@@ -933,6 +936,7 @@ struct ContactListView: View {
         ForEach(visibleItems) { item in
           SmartInvalidContactRowView(
             item: item,
+            isBusy: isOperationInProgress || viewModel.isBusy,
             onApplyRepair: {
               executeInvalidSmartRepair(itemID: item.id)
             },
@@ -1446,7 +1450,7 @@ struct ContactListView: View {
       .frame(maxWidth: .infinity, minHeight: 28)
     }
     .tint(bottomActionTint)
-    .disabled(selectedCount == 0 || isOperationInProgress || viewModel.isLoading)
+    .disabled(selectedCount == 0 || isOperationInProgress || viewModel.isBusy)
 
     Group {
       if #available(iOS 26.0, *) {
@@ -1545,7 +1549,7 @@ struct ContactListView: View {
   }
 
   private func performPrimaryAction() {
-    guard !isOperationInProgress && !viewModel.isLoading else {
+    guard !isOperationInProgress && !viewModel.isBusy else {
       return
     }
 
@@ -1586,6 +1590,10 @@ struct ContactListView: View {
   }
 
   private func executeBatchDuplicateMerge() {
+    guard !isOperationInProgress else {
+      return
+    }
+
     overlayActivity = .primaryCategoryAction
     isOperationInProgress = true
     Task {
@@ -1595,6 +1603,10 @@ struct ContactListView: View {
   }
 
   private func executeConfirmedSingleGroupMerge() {
+    guard !isOperationInProgress else {
+      return
+    }
+
     overlayActivity = .primaryCategoryAction
     isOperationInProgress = true
     Task {
@@ -1604,6 +1616,10 @@ struct ContactListView: View {
   }
 
   private func executeBatchIncompleteRemoval() {
+    guard !isOperationInProgress else {
+      return
+    }
+
     overlayActivity = .primaryCategoryAction
     isOperationInProgress = true
     Task {
@@ -1613,7 +1629,7 @@ struct ContactListView: View {
   }
 
   private func executeInvalidSmartRepair(itemID: String) {
-    guard !isOperationInProgress else {
+    guard !isOperationInProgress && !viewModel.isBusy else {
       return
     }
 
@@ -1626,7 +1642,7 @@ struct ContactListView: View {
   }
 
   private func executeUndoLastAction() {
-    guard !isOperationInProgress else {
+    guard !isOperationInProgress && !viewModel.isBusy else {
       return
     }
 
@@ -1639,7 +1655,7 @@ struct ContactListView: View {
   }
 
   private func startVCardBackupExport() {
-    guard !isOperationInProgress else {
+    guard !isOperationInProgress && !viewModel.isBusy else {
       return
     }
 

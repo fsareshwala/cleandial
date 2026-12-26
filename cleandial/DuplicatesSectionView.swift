@@ -172,7 +172,7 @@ struct DuplicateGroupDetailSheet: View {
           showingConfirmation = false
         }
       }
-      .onChange(of: group.ignoreSignature) { _, _ in
+      .onChange(of: group.confirmationSignature) { _, _ in
         if showingConfirmation {
           showingConfirmation = false
         }

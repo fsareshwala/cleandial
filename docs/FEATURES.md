@@ -76,9 +76,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 - `ContactListViewModel.getContacts()` ingests batches (`AGENTS.md §3`), queues mid-scan reloads,
   builds `AddressBookCountryProfile`, and resolves `countryCodeItems` (`§9`), `invalidContacts`
   (`§5`), `duplicateGroups` (`§10`), `cardPolishItems` (`§11`), and `incompleteCardItems` (`§12`)
-  off-thread—filtering ignored digests (`§13`), preserving selections/overrides/customizations (and
-  mid-scan customization resets) across container/region changes, and reloading on appear, `.active`
-  `scenePhase`, `.refreshable`, container switch, detail dismiss, and save/undo.
+  off-thread—tracking observable `isReevaluating` (`isBusy = isLoading || isReevaluating`) during
+  country-triggered `reevaluationTask` passes so UI execution/confirmation/undo/export CTAs and
+  confirmation-preparation snapshots stay gated while every async save, repair, merge, removal,
+  undo, and `.vcf` export entry point awaits in-flight scans and re-evaluations, filtering ignored
+  digests (`§13`), preserving selections/overrides/customizations (and mid-scan customization
+  resets) across container/region changes, and reloading on appear, `.active` `scenePhase`,
+  `.refreshable`, container switch, detail dismiss, and save/undo.
 - **Rationale:** Reflects external edits immediately while keeping 6-category resolution off-thread.
 - **Files:** `Contact.swift`, `CountryCodeInference.swift`, `DuplicateContactsEngine.swift`,
   `CardHygieneEngine.swift`, `InvalidNumberRepairEngine.swift`.
@@ -242,10 +246,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   the effective `MergedContactPreview` state across external contact edits, safeguard restores, and
   refreshes),
   and **Reset**. Both `"Merge N Duplicate Groups"` and single-group
-  `"Merge These N Cards"` CTAs (disabled during active scans) snapshot confirmed target
-  IDs/signatures at confirmation-dialog presentation time (reconciling or auto-dismissing across
-  background refreshes if `ignoreSignature` changes or groups disappear, without merging mutated or
-  newly arrived groups) and run
+  `"Merge These N Cards"` CTAs (disabled during active scans and country re-evaluations) snapshot
+  confirmed target IDs and `confirmationSignature`s (capturing confidence, reason, survivor/absorbed
+  IDs, and country-dependent merged preview/survivor output without altering country-independent
+  `ignoreSignature` digests in `IgnoredSuggestionsStore`) at confirmation-dialog presentation time
+  (reconciling or auto-dismissing across background refreshes and country changes if
+  `confirmationSignature` changes or groups disappear, without merging mutated or newly arrived
+  groups) and run
   `ContactStoreService.mergeDuplicateGroups(_:)`
   (`MergeGroupUndoSnapshot` undo, `§13`): `ContactMerger` updates survivor in-place
   (`settingLabel`/`settingValue`; scores survivorship and builds titles, source summaries/URL

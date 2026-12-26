@@ -123,6 +123,79 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     return parts.sorted().joined(separator: "|")
   }
 
+  /// Validation signature snapshotted when presenting a batch or single-group merge confirmation
+  /// dialog so country re-evaluations, confidence downgrades, merge customizations, or external
+  /// contact edits invalidate stale `DuplicateMergeOperation`s without altering country-independent
+  /// `ignoreSignature` digests stored in `IgnoredSuggestionsStore`.
+  var confirmationSignature: String {
+    let confidenceToken: String
+    switch confidence {
+    case .high:
+      confidenceToken = "high"
+    case .needsReview:
+      confidenceToken = "needsReview"
+    }
+
+    let sourcePart = sourceSummaries.map { summary in
+      let phones = summary.phoneSummaries.joined(separator: ",")
+      let emails = summary.emailSummaries.joined(separator: ",")
+      let addresses = summary.addressSummaries.joined(separator: ",")
+      let badges = summary.metadataBadges.joined(separator: ",")
+      return
+        "\(summary.id):\(summary.displayName):\(summary.organizationSummary ?? ""):\(phones):\(emails):\(addresses):\(badges):\(summary.isPrimarySurvivor)"
+    }.sorted().joined(separator: "|")
+
+    let previewPhones = mergedPreview.phones.map { item in
+      "\(item.selectionKey):\(item.label):\(item.value):\(item.isIncluded)"
+    }.joined(separator: ",")
+    let previewEmails = mergedPreview.emails.map { item in
+      "\(item.selectionKey):\(item.label):\(item.value):\(item.isIncluded)"
+    }.joined(separator: ",")
+    let previewAddresses = mergedPreview.addresses.map { item in
+      "\(item.selectionKey):\(item.label):\(item.value):\(item.isIncluded)"
+    }.joined(separator: ",")
+
+    let survivor = mergeOperation.survivorMutableContact
+    let survivorPhones: String
+    if survivor.isKeyAvailable(CNContactPhoneNumbersKey) {
+      survivorPhones = survivor.phoneNumbers.map { entry in
+        "\(entry.label ?? "")=\(entry.value.stringValue)"
+      }.joined(separator: ",")
+    } else {
+      survivorPhones = ""
+    }
+
+    let survivorEmails: String
+    if survivor.isKeyAvailable(CNContactEmailAddressesKey) {
+      survivorEmails = survivor.emailAddresses.map { entry in
+        "\(entry.label ?? "")=\(entry.value)"
+      }.joined(separator: ",")
+    } else {
+      survivorEmails = ""
+    }
+
+    let absorbedIDs = mergeOperation.absorbedIdentifiers.sorted().joined(separator: ",")
+
+    return [
+      confidenceToken,
+      reason,
+      mergeOperation.survivorIdentifier,
+      absorbedIDs,
+      mergeOperation.photoDonorIdentifier ?? "",
+      mergedPreview.displayName,
+      mergedPreview.organizationSummary ?? "",
+      mergedPreview.birthdaySummary ?? "",
+      "\(mergedPreview.hasPhoto)",
+      "\(mergedPreview.extraFieldsCount)",
+      previewPhones,
+      previewEmails,
+      previewAddresses,
+      survivorPhones,
+      survivorEmails,
+      sourcePart,
+    ].joined(separator: "||")
+  }
+
   /// Returns a copy of `customization` whose winner overrides and exclusion sets match the live
   /// `sourceSummaries` and `mergedPreview` state so UI mutations never retain stale survivor,
   /// name, or photo source IDs or resurrect safeguard-cleared exclusion keys.

@@ -96,6 +96,7 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   private(set) var savedModifiedBatches: [[CNMutableContact]] = []
   private(set) var deletedBatches: [[CNContact]] = []
   private(set) var savedFormattedBatches: [[Contact]] = []
+  private(set) var savedPhoneUpdateBatches: [[PhoneNumberUpdate]] = []
   private(set) var mergedBatches: [[DuplicateMergeOperation]] = []
   private(set) var undoOperations: [ContactUndoOperation] = []
 
@@ -174,7 +175,10 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   }
 
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
-    return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
+    return lock.withLock {
+      savedPhoneUpdateBatches.append(updates)
+      return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
+    }
   }
 
   func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
@@ -4322,12 +4326,12 @@ struct CleanupEnhancementsTests {
       viewModel.prepareSingleDuplicateMergeConfirmation(for: initialGroup.id)
     )
     #expect(snapshot.id == initialGroup.id)
-    #expect(snapshot.signature == initialGroup.ignoreSignature)
+    #expect(snapshot.signature == initialGroup.confirmationSignature)
     #expect(viewModel.hasPendingSingleMergeConfirmation)
     #expect(viewModel.pendingSingleMergeTarget == snapshot)
 
     // External edit adds a work email to alice2 while the confirmation dialog is open, keeping
-    // group.id identical while changing group.ignoreSignature.
+    // group.id identical while changing group.ignoreSignature and group.confirmationSignature.
     let editedAlice2Mutable = alice2.mutableCopy() as! CNMutableContact
     editedAlice2Mutable.emailAddresses = [
       CNLabeledValue(label: CNLabelWork, value: "alice.new@company.com" as NSString)
@@ -4340,7 +4344,8 @@ struct CleanupEnhancementsTests {
 
     let refreshedGroup = try #require(viewModel.duplicateGroups.first)
     #expect(refreshedGroup.id == initialGroup.id)
-    #expect(refreshedGroup.ignoreSignature != snapshot.signature)
+    #expect(refreshedGroup.ignoreSignature != initialGroup.ignoreSignature)
+    #expect(refreshedGroup.confirmationSignature != snapshot.signature)
     #expect(!viewModel.hasPendingSingleMergeConfirmation)
     #expect(viewModel.pendingSingleMergeTarget == nil)
 
@@ -12250,5 +12255,333 @@ struct CleanupEnhancementsTests {
         }
       }
     }
+  }
+
+  @MainActor
+  @Test
+  func inFlightReevaluationGatesConfirmationPreparationAndAwaitsCountryChangesAcrossAllMutations()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    // 1. Seed cards spanning Country Codes, Invalid Repair, Card Polish, Duplicates, Format
+    // Numbers, and Incomplete Cards whose resolutions change when Default Country or pinned
+    // countries change.
+    let usBareCard = makeTestCNContact(
+      givenName: "Nora",
+      familyName: "Stone",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "202-555-0144")]
+    )
+    let usMultiInvalidCard = makeTestCNContact(
+      givenName: "Owen",
+      familyName: "Grant",
+      phones: [(label: CNLabelWork, value: "202-555-0177 / 202-555-0178")]
+    )
+    let ukPolishCard = makeTestCNContact(
+      givenName: "Claire",
+      familyName: "Bennett",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "020 7946 0958"),
+        (label: CNLabelHome, value: "20 7946 0958"),
+      ]
+    )
+    let dupGB1 = makeTestCNContact(
+      givenName: "Liam",
+      familyName: "Brooks",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "020 7946 0988")]
+    )
+    let dupGB2 = makeTestCNContact(
+      givenName: "Liam",
+      familyName: "Brooks",
+      phones: [(label: CNLabelHome, value: "20 7946 0988")]
+    )
+    let ghostCard = makeTestCNContact()
+
+    store.allRecords =
+      [usBareCard, usMultiInvalidCard, ukPolishCard, dupGB1, dupGB2]
+      .flatMap(makePhoneContacts)
+      .map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(ghostCard)]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    #expect(!viewModel.isLoading)
+    #expect(!viewModel.isReevaluating)
+    #expect(!viewModel.isBusy)
+
+    let liamGroupID = try #require(viewModel.duplicateGroups.first?.id)
+    let multiInvalidID = try #require(
+      viewModel.invalidNumberItems.first { item in
+        return item.contact.deviceContact.identifier == usMultiInvalidCard.identifier
+      }?.id
+    )
+    #expect(viewModel.selectedCountryCodeCount == 3)
+    #expect(viewModel.selectedDuplicateGroupCount == 0)
+
+    // 2. While a contact scan is in flight (isLoading == true), all three confirmation-preparation
+    // methods reject stale snapshots and leave pending targets empty.
+    store.streamDelayNanoseconds = 60_000_000
+    let inFlightScan = Task {
+      await viewModel.getContacts()
+    }
+    while !viewModel.isLoading {
+      await Task.yield()
+    }
+
+    #expect(viewModel.isBusy)
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().isEmpty)
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: liamGroupID) == nil)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().isEmpty)
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+
+    await inFlightScan.value
+    store.streamDelayNanoseconds = 0
+    #expect(!viewModel.isBusy)
+
+    // 3. Triggering setDefaultCountryRegionCode("GB") immediately marks isReevaluating/isBusy true
+    // on @MainActor, gating all three confirmation-preparation methods while reevaluationTask runs.
+    viewModel.setDefaultCountryRegionCode("GB")
+    #expect(viewModel.isReevaluating)
+    #expect(viewModel.isBusy)
+    #expect(viewModel.prepareBatchDuplicateMergeConfirmation().isEmpty)
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.prepareSingleDuplicateMergeConfirmation(for: liamGroupID) == nil)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.prepareBatchIncompleteRemovalConfirmation().isEmpty)
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+
+    // Calling saveCountryCodes() while GB reevaluationTask is still in flight awaits the GB
+    // re-evaluation instead of saving Nora's stale "+1 202-555-0144" US candidate: instead,
+    // Claire's and Liam's London numbers resolve to "+44 20 7946 0958" / "+44 20 7946 0988".
+    await viewModel.saveCountryCodes()
+    #expect(!viewModel.isReevaluating)
+    #expect(!viewModel.isBusy)
+    #expect(store.savedPhoneUpdateBatches.count == 1)
+    let savedCountryReplacements = Set(
+      store.savedPhoneUpdateBatches[0].map(\.replacementPhoneNumber)
+    )
+    #expect(savedCountryReplacements == ["+44 20 7946 0958", "+44 20 7946 0988"])
+
+    // 4. Card Polish: under GB, Claire's card has a checked same-card duplicate collapse item
+    // ("020 7946 0958" + "20 7946 0958"). Switching Default Country back to "US" and immediately
+    // calling saveCardPolish() without awaiting reevaluationTask must await the US re-evaluation
+    // (under which Claire's UK numbers do not collapse) and save 0 modified contacts.
+    #expect(viewModel.selectedCardPolishCount == 1)
+    viewModel.setDefaultCountryRegionCode("US")
+    #expect(viewModel.isReevaluating)
+    await viewModel.saveCardPolish()
+    #expect(!viewModel.isReevaluating)
+    #expect(store.savedModifiedBatches.isEmpty)
+
+    // 5. Invalid Repair: under US, Owen's "202-555-0177 / 202-555-0178" has a .splitMultiple
+    // repair action. Switching Default Country to "GB" and immediately calling applyInvalidRepair
+    // must await the GB re-evaluation (under which the bare US numbers are not repairable) and
+    // perform 0 saves; switching back to "US" and immediately calling applyInvalidRepair awaits
+    // the US re-evaluation and applies the fresh +1 split.
+    let usRepairBeforeSwitch = try #require(
+      viewModel.invalidNumberItems.first { item in
+        return item.id == multiInvalidID
+      }
+    )
+    #expect(usRepairBeforeSwitch.repairAction != nil)
+
+    viewModel.setDefaultCountryRegionCode("GB")
+    #expect(viewModel.isReevaluating)
+    await viewModel.applyInvalidRepair(for: multiInvalidID)
+    #expect(!viewModel.isReevaluating)
+    #expect(store.savedModifiedBatches.isEmpty)
+
+    viewModel.setDefaultCountryRegionCode("US")
+    #expect(viewModel.isReevaluating)
+    await viewModel.applyInvalidRepair(for: multiInvalidID)
+    #expect(!viewModel.isReevaluating)
+    #expect(store.savedModifiedBatches.count == 1)
+    #expect(
+      store.savedModifiedBatches[0][0].phoneNumbers.map(\.value.stringValue) == [
+        "+1 202-555-0177",
+        "+1 202-555-0178",
+      ]
+    )
+
+    // 6. Direct batch merge: under GB, Liam's "0161 496 0188" and "161 496 0188" form a checked
+    // .high duplicate group. Switching Default Country to "US" and immediately calling
+    // mergeSelectedDuplicates() awaits the US re-evaluation, downgrading the group to unchecked
+    // .needsReview and executing 0 merges.
+    viewModel.setDefaultCountryRegionCode("GB")
+    await viewModel.reevaluationTask?.value
+    #expect(viewModel.selectedDuplicateGroupCount == 1)
+
+    viewModel.setDefaultCountryRegionCode("US")
+    #expect(viewModel.isReevaluating)
+    await viewModel.mergeSelectedDuplicates()
+    #expect(!viewModel.isReevaluating)
+    #expect(store.mergedBatches.isEmpty)
+
+    // 7. Format Numbers, Incomplete Removal, Backup Export, and Undo each await any in-flight
+    // pinned-country re-evaluation cleanly (including rapid back-to-back country changes).
+    let unformattedIntlCard = makeTestCNContact(
+      givenName: "Maya",
+      familyName: "Lin",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550191")]
+    )
+    store.allRecords =
+      makePhoneContacts(from: unformattedIntlCard).map(StreamedContactRecord.phoneEntry)
+      + [.phonelessContact(ghostCard)]
+    await viewModel.getContacts()
+
+    viewModel.togglePinnedCountryRegionCode("DE")
+    viewModel.togglePinnedCountryRegionCode("FR")
+    #expect(viewModel.isReevaluating)
+    let backupDoc = await viewModel.prepareVCardBackupDocument()
+    #expect(!viewModel.isReevaluating)
+    #expect(backupDoc != nil)
+
+    viewModel.togglePinnedCountryRegionCode("JP")
+    #expect(viewModel.isReevaluating)
+    await viewModel.saveContacts()
+    #expect(!viewModel.isReevaluating)
+    #expect(store.savedFormattedBatches.count == 1)
+
+    let incompleteSnapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
+    #expect(incompleteSnapshot.count == 1)
+    viewModel.togglePinnedCountryRegionCode("AU")
+    #expect(viewModel.isReevaluating)
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(!viewModel.isReevaluating)
+    #expect(store.deletedBatches.count == 1)
+
+    viewModel.togglePinnedCountryRegionCode("ES")
+    #expect(viewModel.isReevaluating)
+    await viewModel.undoLastAction()
+    #expect(!viewModel.isReevaluating)
+    #expect(store.undoOperations.count == 1)
+
+    viewModel.togglePinnedCountryRegionCode("IT")
+    #expect(viewModel.isReevaluating)
+    await viewModel.removeSelectedIncompleteCards()
+    #expect(!viewModel.isReevaluating)
+    #expect(store.deletedBatches.count == 2)
+  }
+
+  @MainActor
+  @Test
+  func duplicateMergeConfirmationInvalidatesStaleCountryDependentMergeOutputWhilePreservingIgnoreSignature()
+    async throws
+  {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("GB")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let analytics = EnhancementMockAnalytics()
+
+    // Two cards share an email (so confidence stays .high and isChecked stays true under BOTH GB
+    // and US) and carry bare UK landline forms ("020 7946 0958" and "20 7946 0958"):
+    // - Under GB: both phones resolve to +442079460958 and deduplicate to 1 survivor phone.
+    // - Under US: neither phone resolves to +44, so survivor keeps 2 raw phones.
+    // Notice group.id and group.ignoreSignature stay identical across GB and US, whereas
+    // group.confirmationSignature changes because the merged survivor phone output changed!
+    let card1 = makeTestCNContact(
+      givenName: "Hannah",
+      familyName: "Abbott",
+      phones: [(label: CNLabelPhoneNumberMain, value: "020 7946 0958")],
+      emails: [(label: CNLabelWork, value: "hannah@abbott.org")]
+    )
+    let card2 = makeTestCNContact(
+      givenName: "Hannah",
+      familyName: "Abbott",
+      phones: [(label: CNLabelWork, value: "20 7946 0958")],
+      emails: [(label: CNLabelWork, value: "hannah@abbott.org")]
+    )
+
+    store.allRecords =
+      makePhoneContacts(from: card1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: card2).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      analytics: analytics,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let gbGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(gbGroup.confidence == .high)
+    #expect(gbGroup.isChecked)
+    #expect(gbGroup.mergedPreview.phones.count == 1)
+
+    // 1. Batch confirmation prepared under GB must NOT execute after switching to US (even when
+    // confirmPendingBatchDuplicateMerge() is called immediately while reevaluationTask is running).
+    let batchTargets = viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(batchTargets.count == 1)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+
+    viewModel.setDefaultCountryRegionCode("US")
+    #expect(viewModel.isReevaluating)
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(!viewModel.isReevaluating)
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(store.mergedBatches.isEmpty)
+
+    let usGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(usGroup.id == gbGroup.id)
+    #expect(usGroup.confidence == .high)
+    #expect(usGroup.isChecked)
+    #expect(usGroup.mergedPreview.phones.count == 2)
+    #expect(usGroup.ignoreSignature == gbGroup.ignoreSignature)
+    #expect(usGroup.confirmationSignature != gbGroup.confirmationSignature)
+
+    // 2. Single-group confirmation prepared under US must NOT execute after switching back to GB.
+    let singleTarget = try #require(
+      viewModel.prepareSingleDuplicateMergeConfirmation(for: usGroup.id)
+    )
+    #expect(singleTarget.signature == usGroup.confirmationSignature)
+    #expect(viewModel.hasPendingSingleMergeConfirmation)
+
+    viewModel.setDefaultCountryRegionCode("GB")
+    #expect(viewModel.isReevaluating)
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    #expect(!viewModel.isReevaluating)
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(store.mergedBatches.isEmpty)
+
+    // 3. Direct unconfirmed mergeSingleDuplicateGroup(id:) awaits an in-flight country change and
+    // executes the fresh post-reevaluation merge operation (1 deduplicated phone under GB when
+    // switched from US -> GB immediately before calling mergeSingleDuplicateGroup).
+    viewModel.setDefaultCountryRegionCode("US")
+    await viewModel.reevaluationTask?.value
+    #expect(viewModel.duplicateGroups.first?.mergedPreview.phones.count == 2)
+
+    viewModel.setDefaultCountryRegionCode("GB")
+    #expect(viewModel.isReevaluating)
+    await viewModel.mergeSingleDuplicateGroup(id: gbGroup.id)
+    #expect(!viewModel.isReevaluating)
+    #expect(store.mergedBatches.count == 1)
+    #expect(store.mergedBatches[0][0].survivorMutableContact.phoneNumbers.count == 1)
+
+    // 4. Swipe-to-ignore still uses country-independent ignoreSignature so dismissals survive
+    // subsequent country switches in UserDefaults.
+    let currentGroup = try #require(viewModel.duplicateGroups.first)
+    viewModel.ignoreDuplicateGroup(currentGroup)
+    #expect(viewModel.duplicateGroups.isEmpty)
+
+    viewModel.setDefaultCountryRegionCode("US")
+    await viewModel.reevaluationTask?.value
+    #expect(viewModel.duplicateGroups.isEmpty)
   }
 }
