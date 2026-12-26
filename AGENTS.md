@@ -16,7 +16,7 @@ checkboxes, session undo, and `.vcf` backups.
   `com.fsareshwala.contactformatterUITests`, XCTest/XCUIAutomation).
 - **Packages & CI:** `PhoneNumberKit` (`PhoneNumberKit-Static`: `PhoneNumberUtility`,
   `PhoneNumberFormat`, `PhoneNumber`), `firebase-ios-sdk` (`FirebaseAnalyticsWithoutAdIdSupport`,
-  `FirebaseCrashlytics`; `FirebaseCore`, `FirebaseAnalytics`), `ios-shared` (`AppRating`:
+  `FirebaseCrashlytics`; `FirebaseCore`, `FirebaseAnalytics`), `ios-shared` `1.2.1+` (`AppRating`:
   `RatingPromptCardView`, `RatingPromptStore`; `OtherApps`: `OtherAppsView`,
   `DeveloperAppsCatalog`, `DeveloperAppInfo`); `.github/workflows/release.yml` →
   `fsareshwala/ios-shared/.github/actions/ios-release@master` (`ASC_ISSUER_ID`, `ASC_KEY_ID`,
@@ -26,17 +26,21 @@ checkboxes, session undo, and `.vcf` backups.
 
 - **On-Device Privacy:** Process/save strictly on-device (`Contacts.framework`); never transmit/log
   PII; keep undo in memory and persist only ISO country prefs, rating-banner milestone/dismissal
-  state, and dismissed `CryptoKit` SHA-256 digests in `UserDefaults`. Disable `Analytics`/`Crashlytics`
-  under `#if DEBUG` (`cleandial/cleandialApp.swift`); keep
-  `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED = false` (`cleandial/Info.plist`).
+  state, and dismissed `CryptoKit` SHA-256 digests in `UserDefaults`. Default
+  `FIREBASE_ANALYTICS_COLLECTION_ENABLED`, `FirebaseCrashlyticsCollectionEnabled`, and
+  `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED` to `false` (`cleandial/Info.plist`);
+  after `FirebaseApp.configure()`, disable `Analytics`/`Crashlytics` under `#if DEBUG` and enable
+  only in `#else` Release (`cleandial/cleandialApp.swift`).
 - **Contacts Keys & Isolation:** `ContactStoreService.fetchContactRecords()` /
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   and `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, deferring
-  `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)`,
+  `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)` and
   full-res `CNContactImageDataKey` to `mergeDuplicateGroups(_:)` / `captureDeletedSnapshots(for:)` /
-  `fetchFullResolutionImageData(for:)`, and chunking `.vcf` exports via fresh `CNMutableContact`
-  copies (avoiding image OOM and `CNPropertyNotFetchedException`). Never fetch restricted
-  `CNContactNoteKey`; set `unifyResults = false` on container-scoped fetches/counts.
+  `fetchFullResolutionImageData(for:)`. Guard every `CNContact`/`CNMutableContact` property read
+  and write with `isKeyAvailable(_:)` so partial-key contacts never throw
+  `CNPropertyNotFetchedException`. Chunk `.vcf` exports via fresh `CNMutableContact` copies (avoids
+  image OOM). Never fetch restricted `CNContactNoteKey`; set `unifyResults = false` on
+  container-scoped fetches/counts and exact constituent lookups.
 - **Streaming & Precomputation:** Stream `AsyncStream<StreamedContactRecord>` /
   `AsyncStream<Contact>` via detached cancellation-aware `.userInitiated` tasks
   (`ContactListViewModel` 50-item batches, `isFetchingContacts`-coalesced; no monolithic fetches).
@@ -62,4 +66,4 @@ Follow `docs/CODING_STYLE.md` across production and test Swift: explicit `Bool` 
 functions/methods/computed properties; no `!` on `Bool` returns (use multi-line `if`/`else`
 returning `true`/`false`); no single-line `if`/`guard`; blank line after closing `}` of `if`,
 `guard`, `for`, `while`, `repeat`/`while`, `switch`, `do`/`catch`, `defer`, `#if`/`#endif` (except
-before `}`, `else`, `catch`, `case`); no ternary (`? :`).
+before `}`, `else`, `catch`, `case`, or `while` in `repeat`/`while`); no ternary (`? :`).
