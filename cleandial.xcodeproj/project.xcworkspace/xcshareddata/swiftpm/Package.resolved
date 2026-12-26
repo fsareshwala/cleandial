@@ -96,8 +96,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/fsareshwala/ios-shared.git",
       "state" : {
-        "revision" : "2d9386a6edf9057ae6ad141f339355707c3c92de",
-        "version" : "1.2.0"
+        "revision" : "d9437219a0a18679986b0e1f417d2901babb7c58",
+        "version" : "1.2.1"
       }
     },
     {
