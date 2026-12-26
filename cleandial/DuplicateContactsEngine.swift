@@ -661,7 +661,6 @@ enum DuplicateDetector {
         fullNameBuckets[nameBucketKey, default: []].append(index)
       } else if !hasPrimaryStructuredPersonOrNickname(fp)
         && fp.foldedOrgName.isEmpty
-        && fp.foldedPhoneticOrgName.isEmpty
         && fp.previousFamilyFolded.count >= 2
       {
         fullNameBuckets["prevfamily:\(fp.previousFamilyFolded)", default: []].append(index)
@@ -2172,8 +2171,12 @@ enum DuplicateDetector {
       return .distinctNames
     }
 
-    if !hasPrimaryStructuredPersonOrNickname(a) && !hasPrimaryStructuredPersonOrNickname(b) {
-      if !a.foldedPhoneticOrgName.isEmpty || !b.foldedPhoneticOrgName.isEmpty {
+    if !hasPrimaryStructuredPersonOrNickname(a)
+      && !hasPrimaryStructuredPersonOrNickname(b)
+      && a.foldedOrgName.isEmpty
+      && b.foldedOrgName.isEmpty
+    {
+      if a.foldedPhoneticOrgName != b.foldedPhoneticOrgName {
         if (a.foldedPhoneticOrgName.isEmpty && !hasPhoneticPersonIdentity(b))
           || (b.foldedPhoneticOrgName.isEmpty && !hasPhoneticPersonIdentity(a))
         {

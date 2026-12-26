@@ -23614,6 +23614,199 @@ struct CleanupEnhancementsTests {
     )
     #expect(wonPlainHanako.mergeOperation.survivorMutableContact.phoneticOrganizationName.isEmpty)
   }
+
+  @Test
+  func duplicateDetectorBucketsAndMatchesPreviousFamilyPersonCardsWithSamePhoneticOrganizationName()
+    throws
+  {
+    func makePrevFamilyCard(
+      contactType: CNContactType = .person,
+      previousFamilyName: String,
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      phone: String? = nil,
+      email: String? = nil
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.previousFamilyName = previousFamilyName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      if let phone {
+        mutable.phoneNumbers = [
+          CNLabeledValue(
+            label: CNLabelPhoneNumberMobile,
+            value: CNPhoneNumber(stringValue: phone)
+          )
+        ]
+      }
+
+      if let email {
+        mutable.emailAddresses = [
+          CNLabeledValue(label: CNLabelWork, value: email as NSString)
+        ]
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Byte-for-byte identical (and Kana-variant matching) .person cards carrying
+    // previousFamilyName + phoneticOrganizationName (empty organizationName) classify as .high
+    // when sharing a phone or email, and surface in .needsReview ("Same name — verify same
+    // person") via the prevfamily: bucket when sharing no contact points.
+    let satoSharedA = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phoneticOrganizationName: "ソニー",
+      phone: "+81 3-1234-5678"
+    )
+    let satoSharedB = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phoneticOrganizationName: "ソニー",
+      phone: "+81 3-1234-5678"
+    )
+    let highGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoSharedA, satoSharedB],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(highGroup.confidence == .high)
+    #expect(highGroup.isChecked)
+    #expect(highGroup.mergeOperation.survivorMutableContact.previousFamilyName == "佐藤")
+    #expect(highGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "サトウ")
+    #expect(highGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName == "ソニー")
+
+    let satoHiraganaOrg = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phoneticOrganizationName: "そにー",
+      phone: "+81 3-1234-5678"
+    )
+    let kanaVariantHighGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoSharedA, satoHiraganaOrg],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(kanaVariantHighGroup.confidence == .high)
+    #expect(kanaVariantHighGroup.isChecked)
+    #expect(
+      ["ソニー", "そにー"].contains(
+        kanaVariantHighGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName
+      )
+    )
+
+    let satoNoFuriganaSharedA = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticOrganizationName: "ソニー",
+      email: "sato@example.jp"
+    )
+    let satoNoFuriganaSharedB = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticOrganizationName: "ソニー",
+      email: "sato@example.jp"
+    )
+    let highEmailGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoNoFuriganaSharedA, satoNoFuriganaSharedB],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(highEmailGroup.confidence == .high)
+    #expect(highEmailGroup.isChecked)
+
+    let satoNameOnlyA = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phoneticOrganizationName: "ソニー",
+      phone: "+81 90-1111-2222"
+    )
+    let satoNameOnlyB = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phoneticOrganizationName: "ソニー",
+      phone: "+81 90-3333-4444"
+    )
+    let nameOnlyGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoNameOnlyA, satoNameOnlyB],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(nameOnlyGroup.confidence == .needsReview)
+    #expect(!nameOnlyGroup.isChecked)
+    #expect(nameOnlyGroup.reason == "Same name — verify same person")
+
+    // 2. Mismatched phoneticOrganizationName (one empty and one non-empty, or two distinct
+    // non-empty phonetic org strings) never auto-merges or matches by name alone.
+    let satoEmptyPhoneticOrgShared = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phone: "+81 3-1234-5678"
+    )
+    let satoPanasonicShared = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phoneticOrganizationName: "パナソニック",
+      phone: "+81 3-1234-5678"
+    )
+    let oneEmptySharedGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoSharedA, satoEmptyPhoneticOrgShared],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(oneEmptySharedGroup.confidence == .needsReview)
+    #expect(!oneEmptySharedGroup.isChecked)
+
+    let differentPhoneticOrgSharedGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoSharedA, satoPanasonicShared],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(differentPhoneticOrgSharedGroup.confidence == .needsReview)
+    #expect(!differentPhoneticOrgSharedGroup.isChecked)
+
+    let satoEmptyPhoneticOrgNameOnly = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phone: "+81 90-5555-6666"
+    )
+    let satoPanasonicNameOnly = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      phoneticFamilyName: "サトウ",
+      phoneticOrganizationName: "パナソニック",
+      phone: "+81 90-7777-8888"
+    )
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [satoNameOnlyA, satoEmptyPhoneticOrgNameOnly],
+        defaultRegionCode: "JP"
+      ).isEmpty
+    )
+    #expect(
+      DuplicateDetector.detectGroups(
+        from: [satoNameOnlyA, satoPanasonicNameOnly],
+        defaultRegionCode: "JP"
+      ).isEmpty
+    )
+
+    let satoEmptyNoPersonPhoneticShared = makePrevFamilyCard(
+      previousFamilyName: "佐藤",
+      email: "sato@example.jp"
+    )
+    let orgVsPersonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [satoNoFuriganaSharedA, satoEmptyNoPersonPhoneticShared],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(orgVsPersonGroup.confidence == .needsReview)
+    #expect(!orgVsPersonGroup.isChecked)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

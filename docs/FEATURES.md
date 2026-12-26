@@ -248,10 +248,13 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   blocks
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
   buckets + two-phase Union-Find): **Ready to Merge** (checked; shared canonical phone+ext/email,
-  compatible primary or phonetic-only names—including phonetic-only or `.organization`-with-rep
+  compatible primary or phonetic-only names—including matching `previousFamilyName`-only `.person`
+  cards carrying the same `phoneticOrganizationName` with empty `organizationName`, as well as
+  phonetic-only or `.organization`-with-rep
   cards paired with truly nameless
   cards—and no identity or phonetic-reading conflicts) vs. **Needs Review** (unchecked; name-only
-  including matching phonetic-only names, ambiguous
+  including matching phonetic-only or `previousFamilyName`+`phoneticOrganizationName` `.person`
+  names, ambiguous
   bare digits, main vs. extension, org+person across primary or phonetic-only cards [including
   `.organization` cards with contact-person fields paired with `.person` cards, as well as
   `nickname`-, `middleName`-, `previousFamilyName`-, `namePrefix`-, or `nameSuffix`-only person
