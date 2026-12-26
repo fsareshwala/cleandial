@@ -15980,6 +15980,286 @@ struct CleanupEnhancementsTests {
     store.simulateMissingDetailContact = false
     store.streamDelayNanoseconds = 0
   }
+
+  @Test
+  func emojiSymbolAndPunctuationOnlyNamesAndPostalAddressesPreserveNonEmptyIdentityTokens()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0140")
+      )
+    ]
+    let sharedEmail = [
+      CNLabeledValue(label: CNLabelHome, value: "shared@cleandial.example" as NSString)
+    ]
+
+    func makeEmojiCard(
+      contactType: CNContactType = .person,
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticOrganizationName: String = "",
+      phones: [CNLabeledValue<CNPhoneNumber>] = [],
+      emails: [CNLabeledValue<NSString>] = [],
+      street: String? = nil,
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = phones
+      mutable.emailAddresses = emails
+      if let street {
+        let addr = CNMutablePostalAddress()
+        addr.street = street
+        mutable.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: addr.copy() as! CNPostalAddress)
+        ]
+      }
+
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Distinct emoji-named pairs sharing a phone or email ("❤️" + "🏠", "❤️" + "Alice Smith",
+    // "❤️" + "Pizza Hut", and punctuation-only "???" + "Alice Smith") route to .needsReview
+    // (unchecked) instead of .high, and never graft "Smith" onto "❤️" or "???".
+    let heartCard = makeEmojiCard(givenName: "❤️", phones: sharedPhone, hasPhoto: true)
+    let houseCard = makeEmojiCard(givenName: "🏠", phones: sharedPhone)
+    let aliceSmithCard = makeEmojiCard(
+      givenName: "Alice",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+    let pizzaHutCard = makeEmojiCard(
+      contactType: .organization,
+      organizationName: "Pizza Hut",
+      phones: sharedPhone
+    )
+    let questionCard = makeEmojiCard(givenName: "???", phones: sharedPhone, hasPhoto: true)
+
+    let heartVsHouseGroup = try #require(
+      DuplicateDetector.detectGroups(from: [heartCard, houseCard], defaultRegionCode: "US").first
+    )
+    #expect(heartVsHouseGroup.confidence == .needsReview)
+    #expect(!heartVsHouseGroup.isChecked)
+
+    let heartVsAliceGroup = try #require(
+      DuplicateDetector.detectGroups(from: [heartCard, aliceSmithCard], defaultRegionCode: "US")
+        .first
+    )
+    #expect(heartVsAliceGroup.confidence == .needsReview)
+    #expect(!heartVsAliceGroup.isChecked)
+    #expect(heartVsAliceGroup.mergeOperation.survivorIdentifier == heartCard.identifier)
+    #expect(heartVsAliceGroup.mergeOperation.survivorMutableContact.givenName == "❤️")
+    #expect(heartVsAliceGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+    #expect(heartVsAliceGroup.mergedPreview.displayName == "❤️")
+
+    let heartVsPizzaHutGroup = try #require(
+      DuplicateDetector.detectGroups(from: [heartCard, pizzaHutCard], defaultRegionCode: "US").first
+    )
+    #expect(heartVsPizzaHutGroup.confidence == .needsReview)
+    #expect(!heartVsPizzaHutGroup.isChecked)
+    #expect(heartVsPizzaHutGroup.reason == "Shared phone, business & person")
+
+    let questionVsAliceGroup = try #require(
+      DuplicateDetector.detectGroups(from: [questionCard, aliceSmithCard], defaultRegionCode: "US")
+        .first
+    )
+    #expect(questionVsAliceGroup.confidence == .needsReview)
+    #expect(!questionVsAliceGroup.isChecked)
+    #expect(questionVsAliceGroup.mergeOperation.survivorIdentifier == questionCard.identifier)
+    #expect(questionVsAliceGroup.mergeOperation.survivorMutableContact.givenName == "???")
+    #expect(questionVsAliceGroup.mergeOperation.survivorMutableContact.familyName.isEmpty)
+    #expect(questionVsAliceGroup.mergedPreview.displayName == "???")
+
+    // Distinct emoji nicknames, organization names, phonetic names, and non-alphabetic 1-character
+    // emoji prefixes ("❤️ Smith" vs "❤️🏠 Smith") also route to .needsReview.
+    let nickHeartEmail = makeEmojiCard(nickname: "❤️", emails: sharedEmail)
+    let nickHouseEmail = makeEmojiCard(nickname: "🏠", emails: sharedEmail)
+    let nickEmojiConflict = try #require(
+      DuplicateDetector.detectGroups(
+        from: [nickHeartEmail, nickHouseEmail],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(nickEmojiConflict.confidence == .needsReview)
+    #expect(!nickEmojiConflict.isChecked)
+
+    let orgPizza = makeEmojiCard(
+      contactType: .organization,
+      organizationName: "🍕",
+      phones: sharedPhone
+    )
+    let orgHouse = makeEmojiCard(
+      contactType: .organization,
+      organizationName: "🏠",
+      phones: sharedPhone
+    )
+    let orgEmojiConflict = try #require(
+      DuplicateDetector.detectGroups(from: [orgPizza, orgHouse], defaultRegionCode: "US").first
+    )
+    #expect(orgEmojiConflict.confidence == .needsReview)
+    #expect(!orgEmojiConflict.isChecked)
+
+    let phoneticHeart = makeEmojiCard(phoneticGivenName: "❤️", phones: sharedPhone)
+    let phoneticHouse = makeEmojiCard(phoneticGivenName: "🏠", phones: sharedPhone)
+    let phoneticEmojiConflict = try #require(
+      DuplicateDetector.detectGroups(
+        from: [phoneticHeart, phoneticHouse],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(phoneticEmojiConflict.confidence == .needsReview)
+    #expect(!phoneticEmojiConflict.isChecked)
+
+    let heartSmith = makeEmojiCard(givenName: "❤️", familyName: "Smith", phones: sharedPhone)
+    let heartHouseSmith = makeEmojiCard(
+      givenName: "❤️🏠",
+      familyName: "Smith",
+      phones: sharedPhone
+    )
+    let nonInitialEmojiGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [heartSmith, heartHouseSmith],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(nonInitialEmojiGroup.confidence == .needsReview)
+    #expect(!nonInitialEmojiGroup.isChecked)
+
+    // 2. Identical emoji-named pairs sharing a phone/email ("❤️" + "❤️", text-presentation "❤" +
+    // emoji-presentation "❤️", and U+FE0E "❤︎" + U+FE0F "❤️") match as .exact -> .high, while
+    // ordinary punctuation separators between words continue to fold normally.
+    let heartDuplicate = makeEmojiCard(givenName: "❤️", phones: sharedPhone)
+    let bareHeartCard = makeEmojiCard(givenName: "❤", phones: sharedPhone)
+    let textHeartEmail = makeEmojiCard(givenName: "❤\u{FE0E}", emails: sharedEmail)
+    let emojiHeartEmail = makeEmojiCard(givenName: "❤\u{FE0F}", emails: sharedEmail)
+
+    let exactEmojiHeartGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [heartCard, heartDuplicate],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(exactEmojiHeartGroup.confidence == .high)
+    #expect(exactEmojiHeartGroup.isChecked)
+
+    let variationHeartGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [heartCard, bareHeartCard],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(variationHeartGroup.confidence == .high)
+    #expect(variationHeartGroup.isChecked)
+
+    let variationHeartEmailGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [textHeartEmail, emojiHeartEmail],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(variationHeartEmailGroup.confidence == .high)
+    #expect(variationHeartEmailGroup.isChecked)
+
+    let punctuatedNameA = makeEmojiCard(
+      givenName: "Jean-Luc",
+      familyName: "O'Connor",
+      phones: sharedPhone
+    )
+    let punctuatedNameB = makeEmojiCard(
+      givenName: "Jean Luc",
+      familyName: "O’Connor",
+      phones: sharedPhone
+    )
+    let punctuatedMatchGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [punctuatedNameA, punctuatedNameB],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(punctuatedMatchGroup.confidence == .high)
+    #expect(punctuatedMatchGroup.isChecked)
+
+    // 3. Distinct emoji/symbol/punctuation-only postal addresses produce distinct non-empty
+    // canonicalPostalAddressSelectionKeys (never collapsing to "||||||") and are both preserved
+    // during merging, while variation-selector-equivalent emoji addresses deduplicate cleanly.
+    let addrHomeEmoji = CNMutablePostalAddress()
+    addrHomeEmoji.street = "🏠"
+    let addrPizzaEmoji = CNMutablePostalAddress()
+    addrPizzaEmoji.street = "🍕"
+    let addrBareHeart = CNMutablePostalAddress()
+    addrBareHeart.street = "❤"
+    let addrEmojiHeart = CNMutablePostalAddress()
+    addrEmojiHeart.street = "❤️"
+    let addrQuestions = CNMutablePostalAddress()
+    addrQuestions.street = "???"
+
+    let homeKey = ContactMerger.canonicalPostalAddressSelectionKey(
+      addrHomeEmoji.copy() as! CNPostalAddress
+    )
+    let pizzaKey = ContactMerger.canonicalPostalAddressSelectionKey(
+      addrPizzaEmoji.copy() as! CNPostalAddress
+    )
+    let bareHeartKey = ContactMerger.canonicalPostalAddressSelectionKey(
+      addrBareHeart.copy() as! CNPostalAddress
+    )
+    let emojiHeartKey = ContactMerger.canonicalPostalAddressSelectionKey(
+      addrEmojiHeart.copy() as! CNPostalAddress
+    )
+    let questionsKey = ContactMerger.canonicalPostalAddressSelectionKey(
+      addrQuestions.copy() as! CNPostalAddress
+    )
+
+    #expect(homeKey != "||||||")
+    #expect(pizzaKey != "||||||")
+    #expect(questionsKey != "||||||")
+    #expect(homeKey != pizzaKey)
+    #expect(homeKey != questionsKey)
+    #expect(bareHeartKey == emojiHeartKey)
+
+    let emojiAddrCardA = makeEmojiCard(
+      givenName: "Maya",
+      familyName: "Lin",
+      phones: sharedPhone,
+      street: "🏠"
+    )
+    let emojiAddrCardB = makeEmojiCard(
+      givenName: "Maya",
+      familyName: "Lin",
+      phones: sharedPhone,
+      street: "🍕"
+    )
+    let mergedEmojiAddrGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [emojiAddrCardA, emojiAddrCardB],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(mergedEmojiAddrGroup.mergedPreview.addresses.count == 2)
+    #expect(
+      Set(mergedEmojiAddrGroup.mergedPreview.addresses.map(\.selectionKey))
+        == Set([homeKey, pizzaKey])
+    )
+    #expect(
+      mergedEmojiAddrGroup.mergeOperation.survivorMutableContact.postalAddresses.count == 2
+    )
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

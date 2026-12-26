@@ -1575,7 +1575,7 @@ enum DuplicateDetector {
       return false
     }
 
-    if middleA.hasPrefix(middleB) || middleB.hasPrefix(middleA) {
+    if canMatchAsAlphabeticPrefix(middleA, middleB) {
       return false
     }
 
@@ -1977,7 +1977,7 @@ enum DuplicateDetector {
         return .exact
       }
 
-      if a.middleFolded.hasPrefix(b.middleFolded) || b.middleFolded.hasPrefix(a.middleFolded) {
+      if canMatchAsAlphabeticPrefix(a.middleFolded, b.middleFolded) {
         return .compatibleSubsetOrInitial
       }
 
@@ -2008,8 +2008,8 @@ enum DuplicateDetector {
         return .compatibleSubsetOrInitial
       }
 
-      if (a.givenFolded.count == 1 && b.givenFolded.hasPrefix(a.givenFolded))
-        || (b.givenFolded.count == 1 && a.givenFolded.hasPrefix(b.givenFolded))
+      if (isSingleAlphabeticInitial(a.givenFolded) && b.givenFolded.hasPrefix(a.givenFolded))
+        || (isSingleAlphabeticInitial(b.givenFolded) && a.givenFolded.hasPrefix(b.givenFolded))
       {
         if middleNamesConflict(a.middleFolded, b.middleFolded) {
           return .distinctNames
@@ -2589,21 +2589,7 @@ enum ContactMerger {
     }
 
     func isSingleLetterInitial(_ folded: String) -> Bool {
-      guard folded.count == 1, let scalar = folded.unicodeScalars.first else {
-        return false
-      }
-
-      let v = scalar.value
-      if (v >= 0x3040 && v <= 0x312F)
-        || (v >= 0x3400 && v <= 0x9FFF)
-        || (v >= 0xAC00 && v <= 0xD7AF)
-        || (v >= 0xF900 && v <= 0xFAFF)
-        || (v >= 0xFF66 && v <= 0xFF9F)
-      {
-        return false
-      }
-
-      return scalar.properties.isAlphabetic
+      return isSingleAlphabeticInitial(folded)
     }
 
     func tokensOverlapInitialOrExact(_ a: String, _ b: String) -> Bool {
@@ -2636,7 +2622,7 @@ enum ContactMerger {
       }
 
       if !containsKanaScalar(a) && !containsKanaScalar(b) {
-        if a.hasPrefix(b) || b.hasPrefix(a) {
+        if canMatchAsAlphabeticPrefix(a, b) {
           return false
         }
       }
@@ -3010,10 +2996,20 @@ enum ContactMerger {
         return words
       }
 
+      let suffixContainsPunctuationOnly = suffixTokens.contains { token in
+        return extractFoldedPrimaryTokens(fromNormalizedVisible: token).isEmpty
+      }
       var collectedTokens: [String] = []
       var cutIndex = words.count
       while cutIndex > 1 && collectedTokens.count < suffixTokens.count {
-        let wordTokens = foldToken(words[cutIndex - 1]).split(separator: " ").map(String.init)
+        let wordTokens: [String]
+        if suffixContainsPunctuationOnly {
+          wordTokens = foldToken(words[cutIndex - 1]).split(separator: " ").map(String.init)
+        } else {
+          let strippedWord = normalizeVisibleTextForTokenFolding(words[cutIndex - 1])
+          wordTokens = extractFoldedPrimaryTokens(fromNormalizedVisible: strippedWord)
+        }
+
         if wordTokens.isEmpty {
           cutIndex -= 1
           continue
@@ -5497,14 +5493,144 @@ private func containsKanaUnicodeScalar(_ text: String) -> Bool {
   return false
 }
 
-private func foldPhoneticToken(_ raw: String) -> String {
+private func isCJKKanaOrHangulScalar(_ scalar: UnicodeScalar) -> Bool {
+  let v = scalar.value
+  if (v >= 0x3040 && v <= 0x312F)
+    || (v >= 0x3400 && v <= 0x9FFF)
+    || (v >= 0xAC00 && v <= 0xD7AF)
+    || (v >= 0xF900 && v <= 0xFAFF)
+    || (v >= 0xFF66 && v <= 0xFF9F)
+  {
+    return true
+  } else {
+    return false
+  }
+}
+
+private func isSingleAlphabeticInitial(_ folded: String) -> Bool {
+  guard folded.count == 1, let scalar = folded.unicodeScalars.first else {
+    return false
+  }
+
+  if isCJKKanaOrHangulScalar(scalar) {
+    return false
+  }
+
+  return scalar.properties.isAlphabetic
+}
+
+private func canMatchAsAlphabeticPrefix(_ a: String, _ b: String) -> Bool {
+  guard !a.isEmpty && !b.isEmpty else {
+    return false
+  }
+
+  for scalar in a.unicodeScalars {
+    if scalar.properties.isWhitespace {
+      continue
+    }
+
+    if !scalar.properties.isAlphabetic || isCJKKanaOrHangulScalar(scalar) {
+      return false
+    }
+  }
+
+  for scalar in b.unicodeScalars {
+    if scalar.properties.isWhitespace {
+      continue
+    }
+
+    if !scalar.properties.isAlphabetic || isCJKKanaOrHangulScalar(scalar) {
+      return false
+    }
+  }
+
+  if a.hasPrefix(b) || b.hasPrefix(a) {
+    return true
+  } else {
+    return false
+  }
+}
+
+private func stripEmojiPresentationVariationSelectors(_ text: String) -> String {
+  var output = String.UnicodeScalarView()
+  for scalar in text.unicodeScalars {
+    if scalar.value == 0xFE0E || scalar.value == 0xFE0F {
+      continue
+    }
+
+    output.append(scalar)
+  }
+
+  return String(output)
+}
+
+private func normalizeVisibleTextForTokenFolding(_ raw: String) -> String {
   let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(raw)
-  let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(stripped)
+  let withoutVariationSelectors = stripEmojiPresentationVariationSelectors(stripped)
+  return CountryCodeResolver.trimInvisibleAndWhitespace(withoutVariationSelectors)
+}
+
+private func isEmojiOrSymbolTokenCharacter(_ ch: Character) -> Bool {
+  if ch.isSymbol {
+    return true
+  }
+
+  for scalar in ch.unicodeScalars {
+    let v = scalar.value
+    if v == 0x20E3 || v == 0x203C || v == 0x2049 || v == 0x3030 || v == 0x303D {
+      return true
+    }
+
+    if scalar.properties.isEmojiPresentation {
+      return true
+    }
+  }
+
+  return false
+}
+
+private func extractFoldedPrimaryTokens(fromNormalizedVisible text: String) -> [String] {
+  var tokens: [String] = []
+  var currentToken = ""
+
+  for ch in text {
+    if isEmojiOrSymbolTokenCharacter(ch) {
+      currentToken += String(ch).lowercased()
+    } else if ch.isLetter || ch.isNumber {
+      let folded = String(ch).folding(
+        options: [.diacriticInsensitive, .caseInsensitive],
+        locale: Locale(identifier: "en_US_POSIX")
+      )
+      for sub in folded {
+        if sub.isLetter || sub.isNumber || isEmojiOrSymbolTokenCharacter(sub) {
+          currentToken.append(sub)
+        } else if !currentToken.isEmpty {
+          tokens.append(currentToken)
+          currentToken = ""
+        }
+      }
+    } else if !currentToken.isEmpty {
+      tokens.append(currentToken)
+      currentToken = ""
+    }
+  }
+
+  if !currentToken.isEmpty {
+    tokens.append(currentToken)
+  }
+
+  return tokens
+}
+
+private func foldPhoneticToken(_ raw: String) -> String {
+  let trimmed = normalizeVisibleTextForTokenFolding(raw)
   guard !trimmed.isEmpty else {
     return ""
   }
 
-  let compat = trimmed.precomposedStringWithCompatibilityMapping
+  let compat = stripEmojiPresentationVariationSelectors(
+    trimmed.precomposedStringWithCompatibilityMapping
+  )
   if containsKanaUnicodeScalar(compat) {
     var normalizedScalars = String.UnicodeScalarView()
     for scalar in compat.unicodeScalars {
@@ -5524,31 +5650,40 @@ private func foldPhoneticToken(_ raw: String) -> String {
 
     let normalized = String(normalizedScalars)
     let parts = normalized.split { ch in
-      if ch.isLetter || ch.isNumber {
+      if ch.isLetter || ch.isNumber || isEmojiOrSymbolTokenCharacter(ch) {
         return false
       } else {
         return true
       }
     }
-    return parts.joined(separator: " ")
+    if !parts.isEmpty {
+      return parts.joined(separator: " ")
+    }
+
+    let fallbackParts = normalized.split { ch in
+      return ch.isWhitespace
+    }
+    return fallbackParts.joined(separator: " ")
   }
 
   return foldToken(compat)
 }
 
 private func foldToken(_ raw: String) -> String {
-  let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(raw)
-  let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(stripped)
+  let trimmed = normalizeVisibleTextForTokenFolding(raw)
   guard !trimmed.isEmpty else {
     return ""
   }
 
-  let folded = trimmed.folding(
-    options: [.diacriticInsensitive, .caseInsensitive],
-    locale: Locale(identifier: "en_US_POSIX")
-  )
-  let parts = folded.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-  return parts.joined(separator: " ")
+  let primaryTokens = extractFoldedPrimaryTokens(fromNormalizedVisible: trimmed)
+  if !primaryTokens.isEmpty {
+    return primaryTokens.joined(separator: " ")
+  }
+
+  let fallbackParts = trimmed.lowercased().split { ch in
+    return ch.isWhitespace
+  }
+  return fallbackParts.joined(separator: " ")
 }
 
 private func extractDigitsOnly(from text: String) -> String {

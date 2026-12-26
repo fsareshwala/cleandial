@@ -233,7 +233,11 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
 
 - `Duplicates` clusters unique `CNContact.identifier`s (including 0-phone cards; honors
   `CNContactFetchRequest.unifyResults = true`, ignores non-phone placeholders/all-zero strings/short
-  codes during phone matching, never matches distinct `+CC`s by national digits, normalizes
+  codes during phone matching, never matches distinct `+CC`s by national digits, preserves emoji,
+  symbol, and punctuation-only visible tokens across `foldToken` and `foldPhoneticToken`
+  [normalizing `U+FE0E`/`U+FE0F` presentation variation selectors so `"❤"` and `"❤️"` match while
+  keeping distinct emoji/symbols/punctuation non-empty across name identity, donor backfill, and
+  postal `selectionKey`s], normalizes
   phonetic/Furigana person and organization fingerprints across Hiragana and fullwidth/halfwidth
   Katakana while preserving voiced dakuten/handakuten distinctions, and blocks
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
