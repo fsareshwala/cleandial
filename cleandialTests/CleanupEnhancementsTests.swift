@@ -20009,6 +20009,188 @@ struct CleanupEnhancementsTests {
     #expect(mergedConflicting.previousFamilyName.isEmpty)
     #expect(mergedConflicting.phoneticMiddleName.isEmpty)
   }
+
+  @Test
+  func mixedScriptLatinAndKanaNamesFoldNonKanaDiacriticsWhilePreservingKanaDakutenAcrossDetectionAndMerge()
+    throws
+  {
+    let jpPhone = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+81 90-5555-0198")
+      )
+    ]
+
+    func makeMixedScriptCard(
+      contactType: CNContactType = .person,
+      namePrefix: String = "",
+      givenName: String = "",
+      familyName: String = "",
+      nickname: String = "",
+      organizationName: String = "",
+      phoneticGivenName: String = "",
+      phoneticFamilyName: String = "",
+      phoneticOrganizationName: String = "",
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = contactType
+      mutable.namePrefix = namePrefix
+      mutable.givenName = givenName
+      mutable.familyName = familyName
+      mutable.nickname = nickname
+      mutable.organizationName = organizationName
+      mutable.phoneticGivenName = phoneticGivenName
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneticOrganizationName = phoneticOrganizationName
+      mutable.phoneNumbers = jpPhone
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Mixed Latin+Kana person names ("José タロウ" vs "Jose タロウ", including decomposed
+    // accents and Hiragana "Jose たろう" phonetic readings) fold non-Kana diacritics in
+    // ContactMerger just like DuplicateDetector—absorbing familyName, namePrefix, nickname, and
+    // Furigana losslessly.
+    let joseAccentedPhoto = makeMixedScriptCard(
+      givenName: "José タロウ",
+      hasPhoto: true
+    )
+    let josePlainRich = makeMixedScriptCard(
+      namePrefix: "Dr.",
+      givenName: "Jose タロウ",
+      familyName: "山田",
+      nickname: "ホセ",
+      phoneticGivenName: "Jose\u{0301} たろう",
+      phoneticFamilyName: "ヤマダ"
+    )
+    let mixedPersonGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [joseAccentedPhoto, josePlainRich],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(mixedPersonGroup.confidence == .high)
+    #expect(mixedPersonGroup.isChecked)
+    let mergedMixedPerson = mixedPersonGroup.mergeOperation.survivorMutableContact
+    #expect(mergedMixedPerson.namePrefix == "Dr.")
+    #expect(mergedMixedPerson.givenName == "José タロウ")
+    #expect(mergedMixedPerson.familyName == "山田")
+    #expect(mergedMixedPerson.nickname == "ホセ")
+    #expect(mergedMixedPerson.phoneticGivenName == "Jose\u{0301} たろう")
+    #expect(mergedMixedPerson.phoneticFamilyName == "ヤマダ")
+
+    let joseHiraganaPrimaryDonor = makeMixedScriptCard(
+      namePrefix: "Dr.",
+      givenName: "Jose たろう",
+      familyName: "山田",
+      nickname: "ホセ"
+    )
+    let crossScriptPrimaryMerged = ContactMerger.makeDuplicateGroup(
+      from: [joseAccentedPhoto, joseHiraganaPrimaryDonor],
+      reason: "Same phone number",
+      confidence: .needsReview,
+      defaultRegionCode: "JP"
+    ).mergeOperation.survivorMutableContact
+    #expect(crossScriptPrimaryMerged.namePrefix == "Dr.")
+    #expect(crossScriptPrimaryMerged.familyName == "山田")
+    #expect(crossScriptPrimaryMerged.nickname == "ホセ")
+
+    // Mixed-script phonetic readings ("Jose タロウ" vs "José たろう") also match at .high
+    // confidence without false phonetic conflict flags.
+    let joseWithPlainPhoneticPhoto = makeMixedScriptCard(
+      givenName: "José タロウ",
+      phoneticGivenName: "Jose タロウ",
+      hasPhoto: true
+    )
+    let mixedPhoneticGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [joseWithPlainPhoneticPhoto, josePlainRich],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(mixedPhoneticGroup.confidence == .high)
+    #expect(mixedPhoneticGroup.mergeOperation.survivorMutableContact.familyName == "山田")
+    #expect(mixedPhoneticGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ")
+
+    // 2. Mixed Latin+Kana .organization names and phoneticOrganizationName values ("Café ソニー" vs
+    // "Cafe ソニー" / "Café そにー") match at .high confidence and backfill organization Furigana
+    // and contact-person readings losslessly.
+    let cafeSonyAccentedPhoto = makeMixedScriptCard(
+      contactType: .organization,
+      organizationName: "Café ソニー",
+      phoneticGivenName: "タロウ",
+      phoneticOrganizationName: "Café そにー",
+      hasPhoto: true
+    )
+    let cafeSonyPlainDonor = makeMixedScriptCard(
+      contactType: .organization,
+      organizationName: "Cafe ソニー",
+      phoneticGivenName: "タロウ",
+      phoneticFamilyName: "ヤマダ",
+      phoneticOrganizationName: "Cafe ソニー"
+    )
+    let mixedOrgGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [cafeSonyAccentedPhoto, cafeSonyPlainDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(mixedOrgGroup.confidence == .high)
+    #expect(mixedOrgGroup.isChecked)
+    let mergedMixedOrg = mixedOrgGroup.mergeOperation.survivorMutableContact
+    #expect(mergedMixedOrg.contactType == .organization)
+    #expect(mergedMixedOrg.organizationName == "Café ソニー")
+    #expect(mergedMixedOrg.phoneticOrganizationName == "Café そにー")
+    #expect(mergedMixedOrg.phoneticGivenName == "タロウ")
+    #expect(mergedMixedOrg.phoneticFamilyName == "ヤマダ")
+
+    let cafeSonyWithoutPhoneticOrgPhoto = makeMixedScriptCard(
+      contactType: .organization,
+      organizationName: "Café ソニー",
+      hasPhoto: true
+    )
+    let backfilledOrgPhoneticGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [cafeSonyWithoutPhoneticOrgPhoto, cafeSonyPlainDonor],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(backfilledOrgPhoneticGroup.confidence == .high)
+    #expect(
+      backfilledOrgPhoneticGroup.mergeOperation.survivorMutableContact.phoneticOrganizationName
+        == "Cafe ソニー"
+    )
+
+    // 3. Voiced Kana dakuten/handakuten distinctions remain strictly preserved even alongside
+    // accented Latin characters ("José ダロウ" vs "Jose タロウ", "ヤマダ" vs "ヤマタ").
+    let joseVoicedPhonetic = makeMixedScriptCard(
+      givenName: "José タロウ",
+      phoneticGivenName: "José ダロウ",
+      phoneticFamilyName: "ヤマダ",
+      hasPhoto: true
+    )
+    let joseVoicelessPhonetic = makeMixedScriptCard(
+      givenName: "Jose タロウ",
+      nickname: "別タロウ",
+      phoneticGivenName: "Jose タロウ",
+      phoneticFamilyName: "ヤマタ"
+    )
+    let dakutenConflictGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [joseVoicedPhonetic, joseVoicelessPhonetic],
+        defaultRegionCode: "JP"
+      ).first
+    )
+    #expect(dakutenConflictGroup.confidence == .needsReview)
+    #expect(dakutenConflictGroup.mergeOperation.survivorMutableContact.nickname.isEmpty)
+    #expect(
+      dakutenConflictGroup.mergeOperation.survivorMutableContact.phoneticFamilyName == "ヤマダ"
+    )
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

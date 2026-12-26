@@ -7587,25 +7587,48 @@ private func foldPhoneticToken(_ raw: String) -> String {
           normalizedScalars.append(scalar)
         }
       } else {
-        for lowerScalar in String(scalar).lowercased().unicodeScalars {
-          normalizedScalars.append(lowerScalar)
-        }
+        normalizedScalars.append(scalar)
       }
     }
 
     let normalized = String(normalizedScalars)
-    let parts = normalized.split { ch in
-      if ch.isLetter || ch.isNumber || isEmojiOrSymbolTokenCharacter(ch) {
-        return false
-      } else {
-        return true
+    var tokens: [String] = []
+    var currentToken = ""
+    for ch in normalized {
+      if isEmojiOrSymbolTokenCharacter(ch) {
+        currentToken += String(ch).lowercased()
+      } else if ch.isLetter || ch.isNumber {
+        if containsKanaUnicodeScalar(String(ch)) {
+          currentToken.append(ch)
+        } else {
+          let folded = String(ch).folding(
+            options: [.diacriticInsensitive, .caseInsensitive],
+            locale: Locale(identifier: "en_US_POSIX")
+          )
+          for sub in folded {
+            if sub.isLetter || sub.isNumber || isEmojiOrSymbolTokenCharacter(sub) {
+              currentToken.append(sub)
+            } else if !currentToken.isEmpty {
+              tokens.append(currentToken)
+              currentToken = ""
+            }
+          }
+        }
+      } else if !currentToken.isEmpty {
+        tokens.append(currentToken)
+        currentToken = ""
       }
     }
-    if !parts.isEmpty {
-      return parts.joined(separator: " ")
+
+    if !currentToken.isEmpty {
+      tokens.append(currentToken)
     }
 
-    let fallbackParts = normalized.split { ch in
+    if !tokens.isEmpty {
+      return tokens.joined(separator: " ")
+    }
+
+    let fallbackParts = normalized.lowercased().split { ch in
       return ch.isWhitespace
     }
     return fallbackParts.joined(separator: " ")

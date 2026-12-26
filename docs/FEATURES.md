@@ -238,8 +238,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   [normalizing `U+FE0E`/`U+FE0F` presentation variation selectors so `"❤"` and `"❤️"` match while
   keeping distinct emoji/symbols/punctuation non-empty across name identity, donor backfill, and
   postal `selectionKey`s], normalizes
-  phonetic/Furigana person and organization fingerprints across Hiragana and fullwidth/halfwidth
-  Katakana while preserving voiced dakuten/handakuten distinctions, buckets and compares
+  phonetic/Furigana person and organization fingerprints across Hiragana, fullwidth/halfwidth
+  Katakana, and non-Kana diacritics on mixed Latin+Kana strings while preserving voiced Kana
+  dakuten/handakuten distinctions, buckets and compares
   organization-primary `.organization` cards by their organization/phonetic-organization identity
   even when contact-person `givenName`/`familyName` fields are populated, and blocks
   `.needsReview` edges from absorbing `.high` clusters) via `DuplicateDetector` (`O(n)` hash
