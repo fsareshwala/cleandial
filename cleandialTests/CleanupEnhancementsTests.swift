@@ -19101,6 +19101,173 @@ struct CleanupEnhancementsTests {
     #expect(smithToMrsAliceGroup.mergeOperation.survivorMutableContact.givenName == "Alice")
     #expect(smithToMrsAliceGroup.mergeOperation.survivorMutableContact.familyName == "Smith")
   }
+
+  @Test
+  func threeCardNamelessSurvivorSeedsPersonIdentityFromHighestRankedAbsorbedDonorBeforeBackfill()
+    throws
+  {
+    let sharedPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0193")
+      )
+    ]
+
+    func makeRankedCard(
+      namePrefix: String = "",
+      givenName: String = "",
+      middleName: String = "",
+      familyName: String = "",
+      previousFamilyName: String = "",
+      nameSuffix: String = "",
+      nickname: String = "",
+      phoneticFamilyName: String = "",
+      emails: [String] = [],
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = .person
+      mutable.namePrefix = namePrefix
+      mutable.givenName = givenName
+      mutable.middleName = middleName
+      mutable.familyName = familyName
+      mutable.previousFamilyName = previousFamilyName
+      mutable.nameSuffix = nameSuffix
+      mutable.nickname = nickname
+      mutable.phoneticFamilyName = phoneticFamilyName
+      mutable.phoneNumbers = sharedPhone
+      mutable.emailAddresses = emails.map { addr in
+        CNLabeledValue(label: CNLabelHome, value: addr as NSString)
+      }
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // Nameless survivor outscores both absorbed donors via photo (+20 + 6 + 3*5 = 41), while
+    // AbsorbedRank1 outscores AbsorbedRank2 via emails so survivorship order is strictly
+    // [namelessSurvivor, absorbedRank1, absorbedRank2].
+    let namelessSurvivor = makeRankedCard(
+      emails: ["home1@example.com", "home2@example.com", "home3@example.com"],
+      hasPhoto: true
+    )
+
+    // 1. [NamelessSurvivor, AbsorbedRank1(nickname: "Mom", phoneticFamilyName: "サトウ"),
+    // AbsorbedRank2(givenName: "Alice", familyName: "Smith", previousFamilyName: "Jones",
+    // namePrefix: "Dr.")]: AbsorbedRank1 ("Mom") wins person identity and phonetics without being
+    // usurped by lower-ranked AbsorbedRank2's earlier givenName/familyName/prefix/prevFamily loops.
+    let momRank1 = makeRankedCard(
+      nickname: "Mom",
+      phoneticFamilyName: "サトウ",
+      emails: ["mom1@example.com", "mom2@example.com", "mom3@example.com", "mom4@example.com"]
+    )
+    let aliceRank2 = makeRankedCard(
+      namePrefix: "Dr.",
+      givenName: "Alice",
+      familyName: "Smith",
+      previousFamilyName: "Jones",
+      phoneticFamilyName: "スミス"
+    )
+    let momThreeCardGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessSurvivor, momRank1, aliceRank2],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(momThreeCardGroup.confidence == .needsReview)
+    #expect(momThreeCardGroup.mergeOperation.survivorIdentifier == namelessSurvivor.identifier)
+    #expect(momThreeCardGroup.sourceContacts[1].identifier == momRank1.identifier)
+    #expect(momThreeCardGroup.sourceContacts[2].identifier == aliceRank2.identifier)
+    let mergedMomFirst = momThreeCardGroup.mergeOperation.survivorMutableContact
+    #expect(mergedMomFirst.nickname == "Mom")
+    #expect(mergedMomFirst.givenName.isEmpty)
+    #expect(mergedMomFirst.familyName.isEmpty)
+    #expect(mergedMomFirst.namePrefix.isEmpty)
+    #expect(mergedMomFirst.previousFamilyName.isEmpty)
+    #expect(mergedMomFirst.phoneticFamilyName == "サトウ")
+    #expect(momThreeCardGroup.mergedPreview.displayName == "Mom")
+
+    // 2. [NamelessSurvivor, AbsorbedRank1(middleName: "Marie"), AbsorbedRank2(givenName: "Bob",
+    // familyName: "Jones")] and [NamelessSurvivor, AbsorbedRank1(nameSuffix: "Jr."),
+    // AbsorbedRank2(givenName: "Robert", familyName: "Smith")]: higher-ranked middleName-only and
+    // suffix-only absorbed cards reject conflicting lower-ranked core-name cards, AND Make Primary
+    // on a plain nameless card honors AbsorbedRank1 identically.
+    let marieRank1 = makeRankedCard(
+      middleName: "Marie",
+      emails: ["marie1@example.com", "marie2@example.com", "marie3@example.com", "marie4@example.com"]
+    )
+    let bobJonesRank2 = makeRankedCard(
+      givenName: "Bob",
+      familyName: "Jones"
+    )
+    let marieThreeCardGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessSurvivor, marieRank1, bobJonesRank2],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let mergedMarieFirst = marieThreeCardGroup.mergeOperation.survivorMutableContact
+    #expect(mergedMarieFirst.middleName == "Marie")
+    #expect(mergedMarieFirst.givenName.isEmpty)
+    #expect(mergedMarieFirst.familyName.isEmpty)
+    #expect(marieThreeCardGroup.mergedPreview.displayName == "Marie")
+
+    let jrRank1 = makeRankedCard(
+      nameSuffix: "Jr.",
+      emails: ["jr1@example.com", "jr2@example.com", "jr3@example.com", "jr4@example.com"]
+    )
+    let robertPlainRank2 = makeRankedCard(
+      givenName: "Robert",
+      familyName: "Smith"
+    )
+    let namelessPlain = makeRankedCard()
+    let jrMakePrimaryBase = try #require(
+      DuplicateDetector.detectGroups(
+        from: [jrRank1, robertPlainRank2, namelessPlain],
+        defaultRegionCode: "US"
+      ).first
+    )
+    var makeNamelessSurvivor = DuplicateMergeCustomization()
+    makeNamelessSurvivor.preferredSurvivorID = namelessPlain.identifier
+    let jrMadePrimaryGroup = ContactMerger.rebuildDuplicateGroup(
+      jrMakePrimaryBase,
+      with: makeNamelessSurvivor,
+      defaultRegionCode: "US"
+    )
+    let mergedJrFirst = jrMadePrimaryGroup.mergeOperation.survivorMutableContact
+    #expect(jrMadePrimaryGroup.mergeOperation.survivorIdentifier == namelessPlain.identifier)
+    #expect(mergedJrFirst.nameSuffix == "Jr.")
+    #expect(mergedJrFirst.givenName.isEmpty)
+    #expect(mergedJrFirst.familyName.isEmpty)
+    #expect(jrMadePrimaryGroup.mergedPreview.displayName == "Jr.")
+
+    // 3. Compatible lower-ranked AbsorbedRank2 still enriches higher-ranked AbsorbedRank1 at .high
+    // confidence (e.g. [NamelessSurvivor, AbsorbedRank1(nickname: "Rob"), AbsorbedRank2(givenName:
+    // "Rob", familyName: "Smith")]).
+    let robNickRank1 = makeRankedCard(
+      nickname: "Rob",
+      emails: ["rob1@example.com", "rob2@example.com", "rob3@example.com", "rob4@example.com"]
+    )
+    let robSmithRank2 = makeRankedCard(
+      givenName: "Rob",
+      familyName: "Smith"
+    )
+    let compatibleThreeCardGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessSurvivor, robNickRank1, robSmithRank2],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(compatibleThreeCardGroup.confidence == .high)
+    #expect(compatibleThreeCardGroup.isChecked)
+    let mergedCompatible = compatibleThreeCardGroup.mergeOperation.survivorMutableContact
+    #expect(mergedCompatible.givenName == "Rob")
+    #expect(mergedCompatible.familyName == "Smith")
+    #expect(mergedCompatible.nickname == "Rob")
+    #expect(compatibleThreeCardGroup.mergedPreview.displayName == "Rob Smith")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

@@ -323,7 +323,10 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   non-slash-only entries only, treats
   component-empty `birthday`/`nonGregorianBirthday` `DateComponents` as `nil` across survivorship,
   badges, and donor backfill, gates
-  person-name attribute backfilling to compatible non-conflicting donors [clearing invisible-only
+  person-name attribute backfilling to compatible non-conflicting donors [seeding initial person
+  identity from the highest-ranked person-identity donor when the primary survivor has no primary
+  person/organization identity so lower-ranked conflicting cards in 3+-card groups never usurp
+  higher-ranked absorbed cards, clearing invisible-only
   survivor name/scalar slots so they never block donor backfill, aligning partial-person
   `previousFamilyName`/`nickname`/affix/employer-`organizationName` donor compatibility,
   phonetic-reading and unverified-orphan-phonetic conflict guards, one-sided generational suffix

@@ -3192,6 +3192,18 @@ enum ContactMerger {
           return false
         }
 
+        if !cardHasPrimaryPersonOrOrgIdentity(survivor),
+          let topPrimaryDonor = absorbed.first(where: { card in
+            return cardHasPrimaryPersonOrOrgIdentity(card)
+          }),
+          cardHasOrganizationIdentity(topPrimaryDonor),
+          !cardHasPrimaryPersonIdentity(topPrimaryDonor),
+          cardHasAnyPhoneticPersonIdentity(topPrimaryDonor),
+          !cardHasOrganizationIdentity(donor)
+        {
+          return false
+        }
+
         return true
       }
 
@@ -3693,6 +3705,131 @@ enum ContactMerger {
       && !merged.familyName.isEmpty
     {
       merged.familyName = ""
+    }
+
+    // When the survivor itself has no primary person or organization identity (such as a nameless
+    // card with a photo or Make Primary), seed merged's initial person identity from the highest-
+    // ranked compatible person-identity donor first so lower-ranked conflicting donors in 3+-card
+    // groups cannot populate earlier per-field loops and usurp higher-ranked absorbed cards.
+    if !cardHasPrimaryPersonOrOrgIdentity(survivor) {
+      if let seedDonor = absorbed.first(where: { card in
+        if !cardHasPrimaryPersonIdentity(card) {
+          return false
+        }
+
+        return isDonorPersonNameCompatible(card)
+      }) {
+        func seedPersonField(
+          key: String,
+          normalizePersonWhitespace: Bool,
+          getter: (CNContact) -> String,
+          mutableGetter: (CNMutableContact) -> String,
+          setter: (CNMutableContact, String) -> Void
+        ) -> Bool {
+          guard
+            survivor.isKeyAvailable(key),
+            merged.isKeyAvailable(key),
+            seedDonor.isKeyAvailable(key)
+          else {
+            return false
+          }
+
+          let current = CountryCodeResolver.trimInvisibleAndWhitespace(mutableGetter(merged))
+          if !current.isEmpty {
+            return false
+          }
+
+          let candidate: String
+          if normalizePersonWhitespace {
+            candidate = normalizeInvisiblePersonToken(getter(seedDonor))
+          } else {
+            candidate = CountryCodeResolver.trimInvisibleAndWhitespace(getter(seedDonor))
+          }
+
+          guard !candidate.isEmpty else {
+            return false
+          }
+
+          setter(merged, candidate)
+          newlyAddedFieldCount += 1
+          return true
+        }
+
+        var didSeedAnyPersonField = false
+        if seedPersonField(
+          key: CNContactNamePrefixKey,
+          normalizePersonWhitespace: false,
+          getter: { $0.namePrefix },
+          mutableGetter: { $0.namePrefix },
+          setter: { $0.namePrefix = $1 }
+        ) {
+          didSeedAnyPersonField = true
+        }
+
+        if seedPersonField(
+          key: CNContactGivenNameKey,
+          normalizePersonWhitespace: true,
+          getter: { $0.givenName },
+          mutableGetter: { $0.givenName },
+          setter: { $0.givenName = $1 }
+        ) {
+          didSeedAnyPersonField = true
+        }
+
+        if seedPersonField(
+          key: CNContactMiddleNameKey,
+          normalizePersonWhitespace: true,
+          getter: { $0.middleName },
+          mutableGetter: { $0.middleName },
+          setter: { $0.middleName = $1 }
+        ) {
+          didSeedAnyPersonField = true
+        }
+
+        if seedPersonField(
+          key: CNContactFamilyNameKey,
+          normalizePersonWhitespace: false,
+          getter: { $0.familyName },
+          mutableGetter: { $0.familyName },
+          setter: { $0.familyName = $1 }
+        ) {
+          didSeedAnyPersonField = true
+        }
+
+        if seedPersonField(
+          key: CNContactPreviousFamilyNameKey,
+          normalizePersonWhitespace: false,
+          getter: { $0.previousFamilyName },
+          mutableGetter: { $0.previousFamilyName },
+          setter: { $0.previousFamilyName = $1 }
+        ) {
+          didSeedAnyPersonField = true
+        }
+
+        if seedPersonField(
+          key: CNContactNameSuffixKey,
+          normalizePersonWhitespace: false,
+          getter: { $0.nameSuffix },
+          mutableGetter: { $0.nameSuffix },
+          setter: { $0.nameSuffix = $1 }
+        ) {
+          didSeedAnyPersonField = true
+        }
+
+        if seedPersonField(
+          key: CNContactNicknameKey,
+          normalizePersonWhitespace: false,
+          getter: { $0.nickname },
+          mutableGetter: { $0.nickname },
+          setter: { $0.nickname = $1 }
+        ) {
+          didSeedAnyPersonField = true
+        }
+
+        if didSeedAnyPersonField {
+          resetPersonCompatibilityAnchor(to: seedDonor)
+        }
+      }
     }
 
     let canReadAllPersonNameKeys =
@@ -4644,7 +4781,9 @@ enum ContactMerger {
     }
 
     if !cardHasPrimaryPersonIdentity(survivor) && hasMergedPrimaryPersonIdentity() {
-      if let topCompatiblePersonDonor = absorbed.first(where: { card in
+      if let anchor = primaryPersonAnchorCard {
+        winningPersonNameCard = anchor
+      } else if let topCompatiblePersonDonor = absorbed.first(where: { card in
         if !cardHasPrimaryPersonIdentity(card) {
           return false
         }
