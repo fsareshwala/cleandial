@@ -19879,6 +19879,136 @@ struct CleanupEnhancementsTests {
     #expect(mergedFromPhoneticOnlyOrg.phoneticGivenName == "タロウ")
     #expect(mergedFromPhoneticOnlyOrg.phoneticFamilyName == "ヤマダ")
   }
+
+  @Test
+  func middleNameOnlyInitialAndPrefixHighConfidenceMergesExpandMiddleAndPreserveAbsorbedFields()
+    throws
+  {
+    let usPhone = [
+      CNLabeledValue(
+        label: CNLabelHome,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0197")
+      )
+    ]
+
+    func makeMiddleOnlyCard(
+      namePrefix: String = "",
+      middleName: String = "",
+      previousFamilyName: String = "",
+      nameSuffix: String = "",
+      phoneticMiddleName: String = "",
+      hasPhoto: Bool = false
+    ) -> CNContact {
+      let mutable = CNMutableContact()
+      mutable.contactType = .person
+      mutable.namePrefix = namePrefix
+      mutable.middleName = middleName
+      mutable.previousFamilyName = previousFamilyName
+      mutable.nameSuffix = nameSuffix
+      mutable.phoneticMiddleName = phoneticMiddleName
+      mutable.phoneNumbers = usPhone
+      if hasPhoto {
+        mutable.imageData = Data([0x89, 0x50, 0x4E, 0x47])
+      }
+
+      return mutable.copy() as! CNContact
+    }
+
+    // 1. Middle-name-only 1-letter initial survivor ("M." + photo) absorbing full middle-name
+    // donor ("Ms." + "Marie" + previousFamilyName "Bouvier" + phoneticMiddleName "マリー") merges
+    // at .high confidence, upgrades "M." -> "Marie", and preserves "Ms.", "Bouvier", and "マリー".
+    let mInitialPhoto = makeMiddleOnlyCard(
+      middleName: "M.",
+      hasPhoto: true
+    )
+    let msMarieBouvier = makeMiddleOnlyCard(
+      namePrefix: "Ms.",
+      middleName: "Marie",
+      previousFamilyName: "Bouvier",
+      phoneticMiddleName: "マリー"
+    )
+    let initialSurvivorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [mInitialPhoto, msMarieBouvier],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(initialSurvivorGroup.confidence == .high)
+    #expect(initialSurvivorGroup.isChecked)
+    #expect(initialSurvivorGroup.mergeOperation.survivorIdentifier == mInitialPhoto.identifier)
+    let mergedFromInitial = initialSurvivorGroup.mergeOperation.survivorMutableContact
+    #expect(mergedFromInitial.namePrefix == "Ms.")
+    #expect(mergedFromInitial.middleName == "Marie")
+    #expect(mergedFromInitial.previousFamilyName == "Bouvier")
+    #expect(mergedFromInitial.phoneticMiddleName == "マリー")
+
+    // 2. Alphabetic prefix middle-name survivor ("Mar" + photo) absorbing "Ms. Marie [マリー]"
+    // also upgrades "Mar" -> "Marie" and preserves "Ms.", "Bouvier", and "マリー".
+    let marPrefixPhoto = makeMiddleOnlyCard(
+      middleName: "Mar",
+      hasPhoto: true
+    )
+    let prefixSurvivorGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [marPrefixPhoto, msMarieBouvier],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(prefixSurvivorGroup.confidence == .high)
+    #expect(prefixSurvivorGroup.isChecked)
+    let mergedFromPrefix = prefixSurvivorGroup.mergeOperation.survivorMutableContact
+    #expect(mergedFromPrefix.namePrefix == "Ms.")
+    #expect(mergedFromPrefix.middleName == "Marie")
+    #expect(mergedFromPrefix.previousFamilyName == "Bouvier")
+    #expect(mergedFromPrefix.phoneticMiddleName == "マリー")
+
+    // 3. When the initial survivor ("M." + photo) itself carries phoneticMiddleName ("マリー") and
+    // the absorbed donor expands "M." -> "Marie" without Furigana, "マリー" is still preserved.
+    let mInitialWithFuriganaPhoto = makeMiddleOnlyCard(
+      middleName: "M.",
+      phoneticMiddleName: "マリー",
+      hasPhoto: true
+    )
+    let marieWithoutFurigana = makeMiddleOnlyCard(
+      namePrefix: "Ms.",
+      middleName: "Marie",
+      previousFamilyName: "Bouvier"
+    )
+    let survivorFuriganaPreservedGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [mInitialWithFuriganaPhoto, marieWithoutFurigana],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(survivorFuriganaPreservedGroup.confidence == .high)
+    let mergedPreservingSurvivorFurigana =
+      survivorFuriganaPreservedGroup.mergeOperation.survivorMutableContact
+    #expect(mergedPreservingSurvivorFurigana.namePrefix == "Ms.")
+    #expect(mergedPreservingSurvivorFurigana.middleName == "Marie")
+    #expect(mergedPreservingSurvivorFurigana.previousFamilyName == "Bouvier")
+    #expect(mergedPreservingSurvivorFurigana.phoneticMiddleName == "マリー")
+
+    // 4. Conflicting middle-name-only cards ("Marie" vs "Elizabeth") remain .needsReview and
+    // never overwrite or absorb conflicting fields.
+    let elizabethDonor = makeMiddleOnlyCard(
+      namePrefix: "Dr.",
+      middleName: "Elizabeth",
+      previousFamilyName: "Taylor",
+      phoneticMiddleName: "エリザベス"
+    )
+    let conflictingMiddleGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [mInitialPhoto, elizabethDonor],
+        defaultRegionCode: "US"
+      ).first
+    )
+    #expect(conflictingMiddleGroup.confidence == .needsReview)
+    let mergedConflicting = conflictingMiddleGroup.mergeOperation.survivorMutableContact
+    #expect(mergedConflicting.namePrefix.isEmpty)
+    #expect(mergedConflicting.middleName == "M.")
+    #expect(mergedConflicting.previousFamilyName.isEmpty)
+    #expect(mergedConflicting.phoneticMiddleName.isEmpty)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

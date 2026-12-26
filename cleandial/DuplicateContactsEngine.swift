@@ -3544,7 +3544,10 @@ enum ContactMerger {
         if !tMiddle.isEmpty && !dMiddle.isEmpty {
           if tNickname.isEmpty
             && dNickname.isEmpty
-            && nameComponentsMatch(rawTMiddle, rawDMiddle)
+            && (nameComponentsMatch(rawTMiddle, rawDMiddle)
+              || (!containsKanaScalar(rawTMiddle)
+                && !containsKanaScalar(rawDMiddle)
+                && !middleTokensConflict(tMiddle, dMiddle)))
           {
             return true
           }
@@ -4420,8 +4423,10 @@ enum ContactMerger {
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
       && merged.isKeyAvailable(CNContactMiddleNameKey)
     {
-      let currentMiddleFolded = foldPersonComparisonToken(merged.middleName)
-      if isSingleLetterInitial(currentMiddleFolded) {
+      let rawCurrentMiddle = merged.middleName
+      let currentMiddleFolded = foldPersonComparisonToken(rawCurrentMiddle)
+      let currentMiddleHasKana = containsKanaScalar(rawCurrentMiddle)
+      if !currentMiddleFolded.isEmpty && !currentMiddleHasKana {
         let currentFamily = mergedRawString(key: CNContactFamilyNameKey) { $0.familyName }
         let existingFamilyTokens = foldPersonComparisonToken(currentFamily)
           .split(separator: " ")
@@ -4429,6 +4434,10 @@ enum ContactMerger {
         for donor in absorbed
         where donor.isKeyAvailable(CNContactMiddleNameKey) && isDonorPersonNameCompatible(donor) {
           let donorMiddle = normalizeInvisiblePersonToken(donor.middleName)
+          if containsKanaScalar(donorMiddle) {
+            continue
+          }
+
           let cleanedDonorMiddle = trimTrailingDuplicatePersonComponents(
             from: donorMiddle,
             existingMiddleFolded: "",
@@ -4436,7 +4445,23 @@ enum ContactMerger {
             allowMiddleUpgrade: false
           ).cleanedText
           let cleanedMiddleFolded = foldPersonComparisonToken(cleanedDonorMiddle)
-          if cleanedMiddleFolded.count > 1 && cleanedMiddleFolded.hasPrefix(currentMiddleFolded) {
+          let canExpandMiddle: Bool
+          if isSingleLetterInitial(currentMiddleFolded) {
+            if cleanedMiddleFolded.count > 1 && cleanedMiddleFolded.hasPrefix(currentMiddleFolded) {
+              canExpandMiddle = true
+            } else {
+              canExpandMiddle = false
+            }
+          } else if cleanedMiddleFolded.count > currentMiddleFolded.count
+            && cleanedMiddleFolded.hasPrefix(currentMiddleFolded)
+            && canMatchAsAlphabeticPrefix(currentMiddleFolded, cleanedMiddleFolded)
+          {
+            canExpandMiddle = true
+          } else {
+            canExpandMiddle = false
+          }
+
+          if canExpandMiddle {
             merged.middleName = cleanedDonorMiddle
             recordAcceptedPersonDonor(donor)
             newlyAddedFieldCount += 1
@@ -4872,6 +4897,33 @@ enum ContactMerger {
               resolvedPhonetic = candidatePhonetic
               break
             }
+          }
+        }
+
+        if resolvedPhonetic.isEmpty
+          && !primarySourceName.isEmpty
+          && !primarySourcePhonetic.isEmpty
+        {
+          let foldedMerged = foldPersonComparisonToken(trimmedMergedName)
+          let foldedPrimary = foldPersonComparisonToken(primarySourceName)
+          let primaryExpandedToMerged: Bool
+          if nameKey == CNContactGivenNameKey {
+            primaryExpandedToMerged = tokensOverlapInitialOrExact(foldedPrimary, foldedMerged)
+          } else if nameKey == CNContactMiddleNameKey
+            && !containsKanaScalar(primarySourceName)
+            && !containsKanaScalar(trimmedMergedName)
+          {
+            if middleTokensConflict(foldedPrimary, foldedMerged) {
+              primaryExpandedToMerged = false
+            } else {
+              primaryExpandedToMerged = true
+            }
+          } else {
+            primaryExpandedToMerged = false
+          }
+
+          if primaryExpandedToMerged {
+            resolvedPhonetic = primarySourcePhonetic
           }
         }
       }

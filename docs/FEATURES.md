@@ -330,7 +330,9 @@ Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except ro
   person/organization identity so lower-ranked conflicting cards in 3+-card groups never usurp
   higher-ranked absorbed cards, clearing invisible-only
   survivor name/scalar slots so they never block donor backfill, aligning partial-person
-  `previousFamilyName`/`nickname`/affix/employer-`organizationName` donor compatibility,
+  `previousFamilyName`/`nickname`/affix/middle-name-only initial-or-prefix/employer-`organizationName`
+  donor compatibility (expanding non-core initial/prefix `middleName` values and preserving
+  `phoneticMiddleName` across expansions),
   phonetic-reading and unverified-orphan-phonetic conflict guards, one-sided generational suffix
   guards, single-component prefix/nickname guards, detachable-word-boundary unstructured
   `givenName`/`familyName` decomposition (never slicing internal apostrophes, hyphens, or non-Kana
