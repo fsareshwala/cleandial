@@ -1815,6 +1815,103 @@ struct SupportingTypesTests {
     #expect(multiSize.width > 0)
     #expect(multiSize.height > 0)
   }
+
+  @MainActor
+  private final class SizeBox {
+    var size: CGSize = .zero
+  }
+
+  private struct SizeProbeView: View {
+    let box: SizeBox
+
+    var body: some View {
+      GeometryReader { proxy in
+        Color.clear
+          .onAppear {
+            box.size = proxy.size
+          }
+          .onChange(of: proxy.size) { _, newSize in
+            box.size = newSize
+          }
+      }
+    }
+  }
+
+  @MainActor
+  @Test func aboutPrivacyBadgeAvoidsFormRowLabelGutter() {
+    let aboutController = UIHostingController(rootView: AboutView())
+    aboutController.loadViewIfNeeded()
+    let aboutSize = aboutController.sizeThatFits(in: CGSize(width: 390, height: 700))
+    #expect(aboutSize.width > 0)
+    #expect(aboutSize.height > 0)
+
+    let badgeController = UIHostingController(rootView: AboutView().privacyBadge.fixedSize())
+    badgeController.loadViewIfNeeded()
+    let badgeSize = badgeController.sizeThatFits(in: CGSize(width: 390, height: 100))
+
+    let textController = UIHostingController(
+      rootView: Text("100% On-Device")
+        .font(.caption.weight(.semibold))
+        .fixedSize()
+    )
+    textController.loadViewIfNeeded()
+    let textSize = textController.sizeThatFits(in: CGSize(width: 390, height: 100))
+
+    #expect(badgeSize.width > textSize.width)
+    #expect(badgeSize.width - textSize.width <= 44)
+
+    let inFormBox = SizeBox()
+    let formLabelBox = SizeBox()
+    let comparisonForm = Form {
+      Section {
+        VStack(spacing: 12) {
+          AboutView().privacyBadge
+            .background(SizeProbeView(box: inFormBox))
+
+          Label("100% On-Device", systemImage: "lock.shield.fill")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(SizeProbeView(box: formLabelBox))
+        }
+        .frame(maxWidth: .infinity)
+      }
+    }
+
+    let formController = UIHostingController(rootView: comparisonForm)
+    let windowScene = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first
+    let window: UIWindow
+    if let windowScene {
+      window = UIWindow(windowScene: windowScene)
+    } else {
+      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+    }
+
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+
+    if window.bounds.isEmpty {
+      window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+    }
+
+    window.rootViewController = formController
+    window.makeKeyAndVisible()
+    window.layoutIfNeeded()
+    formController.view.layoutIfNeeded()
+
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    window.layoutIfNeeded()
+    formController.view.layoutIfNeeded()
+
+    #expect(inFormBox.size.width > 0)
+    #expect(formLabelBox.size.width > 0)
+    #expect(abs(inFormBox.size.width - badgeSize.width) < 1.0)
+    #expect(formLabelBox.size.width > inFormBox.size.width + 8.0)
+  }
 }
 
 // MARK: - Global Country Code Inference Tests

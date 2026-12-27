@@ -148,9 +148,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
 - Top-trailing `ellipsis.rectangle` (**More options**) exposes `.vcf` backup (`§13`),
   `Session Undo (N)`, `Ignored Suggestions (N)`, `Filter by Account` (`>= 1` container),
   `Default Country (XX)`, `Active Countries`, **About Clean Dial** (`Sheet.about` `Form`): hero
-  (`AppIconInApp`, `Clean Dial`, `Util.appVersion()` + `100% On-Device` badges); `About` (**Privacy
-  Policy**—matches `PRIVACY.md` verbatim via `SupportingTypesTests`, covering `§7`, `§9`, `§13`,
-  `AGENTS.md §3`; **Rate on the App Store** opening `AppLinks.appStoreWriteReview` via
+  (`AppIconInApp`, `Clean Dial`, `Util.appVersion()` + compact `HStack` `100% On-Device`
+  badges—avoiding `Form` row-column `Label` gutter); `About` (**Privacy Policy**—matches
+  `PRIVACY.md` verbatim via `SupportingTypesTests`, covering `§7`, `§9`, `§13`, `AGENTS.md §3`;
+  **Rate on the App Store** opening `AppLinks.appStoreWriteReview` via
   `DeveloperAppInfo.writeReviewURL`, marks `RatingPromptStore` dismissed, refreshes banner on
   dismiss; **Share Clean Dial** `ShareLink` via `DeveloperAppsCatalog`; **Bugs or Feature
   Requests**; **Source Code** via `AppLinks`); `Other Apps from the Developer` (`OtherAppsView`:

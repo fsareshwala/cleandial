@@ -71,13 +71,19 @@ struct AboutView: View {
       .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
   }
 
-  private var privacyBadge: some View {
-    Label("100% On-Device", systemImage: "lock.shield.fill")
-      .font(.caption.weight(.semibold))
-      .foregroundStyle(.green)
-      .padding(.horizontal, 10)
-      .padding(.vertical, 4)
-      .background(Color.green.opacity(0.14), in: Capsule())
+  var privacyBadge: some View {
+    // Use an explicit HStack rather than Label so Form's list-row LabelStyle does not reserve a
+    // wide leading icon column and gutter inside this inline capsule badge.
+    HStack(spacing: 4) {
+      Image(systemName: "lock.shield.fill")
+        .accessibilityHidden(true)
+      Text("100% On-Device")
+    }
+    .font(.caption.weight(.semibold))
+    .foregroundStyle(.green)
+    .padding(.horizontal, 10)
+    .padding(.vertical, 4)
+    .background(Color.green.opacity(0.14), in: Capsule())
   }
 
   // MARK: - About Links Section
