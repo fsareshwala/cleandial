@@ -14,8 +14,7 @@ repair, card polish, and ghost/incomplete cleanup (previews, checkboxes, undo, `
   and `cleandialUITests` (`cleandialUITests/`, `com.fsareshwala.contactformatterUITests`,
   XCTest/XCUIAutomation).
 - **Packages & CI:** `PhoneNumberKit` (`PhoneNumberKit-Static`: `PhoneNumberUtility`,
-  `PhoneNumberFormat`, `PhoneNumber`), `firebase-ios-sdk` (`FirebaseAnalyticsWithoutAdIdSupport`,
-  `FirebaseCrashlytics`; `FirebaseCore`, `FirebaseAnalytics`), `ios-shared` `1.2.1+` (`AppRating`:
+  `PhoneNumberFormat`, `PhoneNumber`), `ios-shared` `1.2.1+` (`AppRating`:
   `RatingPromptCardView`, `RatingPromptStore`; `OtherApps`: `OtherAppsView`,
   `DeveloperAppsCatalog`, `DeveloperAppInfo`); `.github/workflows/release.yml` →
   `fsareshwala/ios-shared/.github/actions/ios-release@master` (`ASC_ISSUER_ID`, `ASC_KEY_ID`,
@@ -25,11 +24,9 @@ repair, card polish, and ghost/incomplete cleanup (previews, checkboxes, undo, `
 
 - **On-Device Privacy:** Process/save locally (`Contacts.framework`); zero PII logs/egress;
   in-memory undo; `UserDefaults` stores only `CountryCodePreferences`, `RatingPromptStore`, and
-  `IgnoredSuggestionsStore` (`CryptoKit` SHA-256 digests). Default
-  `FIREBASE_ANALYTICS_COLLECTION_ENABLED`, `FirebaseCrashlyticsCollectionEnabled`, and
-  `GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED` to `false` (`cleandial/Info.plist`);
-  post-`FirebaseApp.configure()`, disable `Analytics`/`Crashlytics` in `#if DEBUG`, enable only in
-  `#else` Release (`cleandial/cleandialApp.swift`).
+  `IgnoredSuggestionsStore` (`CryptoKit` SHA-256 digests). Zero network requests or third-party
+  telemetry/crash SDKs; `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false` and empty
+  `NSPrivacyCollectedDataTypes`.
 - **Contacts Keys & Isolation:** `ContactStoreService.fetchContactRecords()` /
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   and `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, deferring
@@ -52,9 +49,8 @@ repair, card polish, and ghost/incomplete cleanup (previews, checkboxes, undo, `
 - **Service Boundaries:** Isolate `CNContactStore` behind `ContactStoreProviding`
   (`ContactStoreService`, `ContactStoreService.makeUpdatedContact(from:replacing:with:)` /
   `makeUpdatedContacts(from:)`; `ContactsUI` exception: `ContactDetailView` sets
-  `CNContactViewController.contactStore = CNContactStore()`) and analytics behind `AnalyticsEvent`
-  + `AnalyticsLogging` (`FirebaseAnalyticsLogger.shared`; no `Analytics.logEvent` in views), mocked
-  in `cleandialTests/cleandialTests.swift` + `cleandialTests/CleanupEnhancementsTests.swift`.
+  `CNContactViewController.contactStore = CNContactStore()`) mocked in
+  `cleandialTests/cleandialTests.swift` + `cleandialTests/CleanupEnhancementsTests.swift`.
 
 ## 4. Feature Provenance & Living Documentation Rule (MANDATORY)
 

@@ -1,13 +1,13 @@
 # Privacy Policy
 
-**Effective Date:** December 25, 2026
+**Effective Date:** December 27, 2026
 
 Your privacy is our priority. Clean Dial formats phone numbers, infers missing country codes,
 repairs invalid entries, polishes contact cards, cleans up empty or incomplete cards, merges
 duplicate contacts, supports reversible session undo, and exports user-initiated vCard (`.vcf`)
-backups locally on your device. Clean Dial never transmits your personal contact data off your
-device—your address book is never collected by us, stored on external servers, or shared with third
-parties.
+backups locally on your device. Clean Dial collects no personal or usage data and never transmits
+your contact data off your device—your address book is never collected by us, stored on external
+servers, or shared with third parties.
 
 ## 1. On-Device Contact Processing & Local Storage
 
@@ -53,55 +53,24 @@ verify these privacy claims and see how data is handled at
 
 ## 3. Information Collected
 
-To help improve reliability and fix crashes, Clean Dial collects two categories of de-identified
-usage and diagnostic data. This telemetry never includes your name, contact list, phone numbers,
-email addresses, account container names, or Apple’s Advertising Identifier (IDFA), is not linked to
-your personal identity, and is never used for advertising, cross-app tracking, ad-network
-attribution (SKAdNetwork registration is disabled), or data sales:
-
-- **Usage Analytics:** Google Analytics for Firebase collects pseudonymous app-interaction events
-  (screens and sheets viewed; feature actions such as requesting Contacts authorization, opening iOS
-  Settings, refreshing contacts, formatting numbers with the `"International"` standard, overriding
-  a country code, repairing an invalid entry by repair kind, dismissing a suggestion by category
-  name, toggling an account container filter as a `true`/`false` boolean, undoing a cleanup,
-  exporting a `.vcf` backup, tapping to rate Clean Dial or dismissing the rating banner, or tapping
-  another developer app in About; your selected default
-  2-letter ISO country code; and aggregate counts solely for added country codes, merged duplicate
-  groups, polished cards, and removed incomplete cards), along with automatic app-lifecycle events
-  (such as first open, session start, and app updates), app and iOS version, device model, system
-  language/locale, Apple’s Identifier for Vendor (IDFV), a random per-install Firebase app-instance
-  and installation identifier, and coarse region derived by Google from IP address during
-  transmission.
-
-- **Crash Reporting:** If the app crashes, Firebase Crashlytics records a technical diagnostic log
-  locally and uploads it on a subsequent app launch containing stack traces, exception details, app
-  and iOS version, device model and runtime state (such as orientation and available memory or disk
-  space), and a random per-install Crashlytics installation identifier. Crash reports and error logs
-  never include contact data.
+Clean Dial does not collect, transmit, store, or sell any personal information, contact data, device
+identifiers, usage telemetry, or crash diagnostics. The app makes no background network requests and
+requires no user account or sign-in.
 
 ## 4. Data Security, Retention & Your Controls
 
-Because your address book is processed locally within iOS’s app sandbox, your contacts remain under
-your control. De-identified analytics and crash telemetry transmitted to Firebase are encrypted in
-transit over HTTPS/TLS. You can grant, limit, or revoke Contacts access at any time in **iOS
-Settings → Privacy & Security → Contacts**, clear dismissed suggestion digests in-app via **Ignored
-Suggestions → Restore All Ignored Suggestions**, and remove all local app preferences and reset
-per-install Firebase/Crashlytics identifiers by uninstalling Clean Dial. De-identified telemetry
-sent to Firebase is retained in accordance with Google Firebase’s standard data-retention policies.
+Because your address book is processed locally within iOS’s app sandbox and no data is transmitted
+off your device, your contacts remain entirely under your control. You can grant, limit, or revoke
+Contacts access at any time in **iOS Settings → Privacy & Security → Contacts**, clear dismissed
+suggestion digests in-app via **Ignored Suggestions → Restore All Ignored Suggestions**, and remove
+all local app preferences by uninstalling Clean Dial.
 
 ## 5. Third-Party Services & External Links
 
-Clean Dial uses the following third-party services provided by Google LLC:
-
-- Google Analytics for Firebase (without Advertising ID / IDFA support)
-- Firebase Crashlytics
-
-Learn how Google handles data in the [Google Privacy Policy](https://policies.google.com/privacy)
-and [Firebase Privacy and Security documentation](https://firebase.google.com/support/privacy).
-Listings under **Other Apps from the Developer** use locally bundled icons and metadata with no
-background network requests. Tapping external links in the app (such as GitHub, the Apple App Store,
-or Google/Firebase documentation) or sharing Clean Dial via the iOS share sheet opens those services
-directly under their respective privacy policies.
+Clean Dial integrates no third-party analytics, crash-reporting, or advertising SDKs. Listings under
+**Other Apps from the Developer** use locally bundled icons and metadata with no background network
+requests. Tapping external links in the app (such as GitHub or the Apple App Store) or sharing Clean
+Dial via the iOS share sheet opens those services directly under their respective privacy policies.
 
 ## 6. Changes to This Policy
 

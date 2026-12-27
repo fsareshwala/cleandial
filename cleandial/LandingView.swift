@@ -88,7 +88,6 @@ struct LandingView: View {
     }
 
     isRequestingAccess = true
-    FirebaseAnalyticsLogger.shared.log(.requestAuthorization)
     Task {
       _ = try? await ContactStoreService.shared.requestAccess()
       authorizationStatus = ContactStoreService.shared.authorizationStatus()

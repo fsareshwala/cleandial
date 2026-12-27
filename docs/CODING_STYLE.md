@@ -248,8 +248,8 @@ Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
   `MainActor` isolation).
 - **Modern Modifiers:** Prefer `.foregroundStyle(...)` over `.foregroundColor(...)` and
   `.clipShape(.rect(cornerRadius: ...))` over `.cornerRadius(...)`.
-- **Separation of Concerns:** Keep Contacts access behind `ContactStoreProviding`, analytics events
-  strongly typed in `AnalyticsEvent` / `AnalyticsLogging`, external URLs in `AppLinks`, cross-app
+- **Separation of Concerns:** Keep Contacts access behind `ContactStoreProviding`, external URLs in
+  `AppLinks`, cross-app
   discovery via `ios-shared` (`OtherApps`), and shared UI primitives (`IconHeaderView`,
   `SelectionIndicatorView`, `MessageView`, `ActionView`, `Sheet`) reusable.
 

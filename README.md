@@ -130,13 +130,8 @@ only while the app is open, `.vcf` backups save only to the destination you choo
 sheet, and local preferences (`UserDefaults`) store only your 2-letter country selections and
 one-way SHA-256 digests of dismissed suggestions.
 
-In release builds, Clean Dial uses Google Analytics for Firebase (with Advertising ID / IDFA
-support, cross-app tracking, and SKAdNetwork registration disabled) and Firebase Crashlytics. These
-collect pseudonymous usage events (such as your default 2-letter country code, formatting standard,
-repair and category types, and aggregate counts solely for added country codes, merged duplicate
-groups, polished cards, and removed incomplete cards), device and app metadata (including Apple's
-Identifier for Vendor / IDFV, per-install Firebase and Crashlytics identifiers, and coarse
-IP-derived region), and crash stack traces. Contact data is never included.
+Clean Dial collects no personal or usage data, makes no background network requests, and integrates
+no third-party analytics, crash-reporting, or advertising SDKs.
 
 Every line of code is open for inspection in this repository. See [PRIVACY.md](PRIVACY.md) for the
 full privacy policy.

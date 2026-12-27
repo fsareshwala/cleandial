@@ -268,17 +268,6 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   }
 }
 
-private final class EnhancementMockAnalytics: AnalyticsLogging, @unchecked Sendable {
-  private let lock = NSLock()
-  private(set) var events: [AnalyticsEvent] = []
-
-  func log(_ event: AnalyticsEvent) {
-    lock.withLock {
-      events.append(event)
-    }
-  }
-}
-
 // MARK: - Feature Enhancement Suites
 
 @Suite("Cleanup Enhancements Tests")
@@ -870,7 +859,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let icloudCard = makeTestCNContact(
       givenName: "JOHN",
@@ -908,7 +896,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -930,15 +917,10 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
     viewModel.searchText = ""
 
-    // 1-tap Keep Short Code on "611" ignores it and logs .repairInvalidContact("keep_short_code").
+    // 1-tap Keep Short Code on "611" ignores it.
     let shortCodeItem = try! #require(viewModel.invalidNumberItems.first)
     await viewModel.applyInvalidRepair(for: shortCodeItem.id)
     #expect(viewModel.count(for: .invalidContacts) == 0)
-    #expect(
-      analytics.events.contains(
-        .repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind)
-      )
-    )
 
     // Format, Polish, and Remove Ghost Card -> records 3 session undo steps!
     await viewModel.saveContacts()
@@ -951,17 +933,16 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.undoStack.count == 3)
     #expect(viewModel.canUndo)
 
-    // Undo most recent action -> executes .recreateDeletedContacts and logs .undoCleanup.
+    // Undo most recent action -> executes .recreateDeletedContacts.
     await viewModel.undoLastAction()
     #expect(store.undoOperations.count == 1)
     #expect(viewModel.undoStack.count == 2)
-    #expect(analytics.events.contains(.undoCleanup))
 
-    // Export vCard backup -> builds non-empty VCardBackupDocument and logs .exportVCardBackup.
+    // Export vCard backup -> builds non-empty VCardBackupDocument.
     let backupDoc = await viewModel.prepareVCardBackupDocument()
     #expect(backupDoc != nil)
     #expect(backupDoc?.data.isEmpty == false)
-    #expect(analytics.events.contains(.exportVCardBackup))
+    #expect(UIImage(systemName: "ellipsis.rectangle") != nil)
 
     // Filter to "work" container -> only the clean work colleague card is visible -> 100% Health!
     viewModel.setSelectedContainerID("work")
@@ -969,7 +950,6 @@ struct CleanupEnhancementsTests {
     await viewModel.getContacts()
     #expect(viewModel.addressBookHealth.isAllClean)
     #expect(viewModel.addressBookHealth.percentage == 100)
-    #expect(analytics.events.contains(.filterContainer(isFiltered: true)))
 
     // Restore all ignored suggestions clears the SHA-256 ignore store.
     viewModel.restoreAllIgnoredSuggestions()
@@ -1053,26 +1033,6 @@ struct CleanupEnhancementsTests {
     }
   }
 
-  @Test func newAnalyticsEventsMatchExpectedSchema() {
-    #expect(AnalyticsEvent.undoCleanup.name == "undo_cleanup")
-    #expect(AnalyticsEvent.undoCleanup.parameters == nil)
-    #expect(AnalyticsEvent.exportVCardBackup.name == "export_vcard_backup")
-    #expect(AnalyticsEvent.exportVCardBackup.parameters == nil)
-    #expect(AnalyticsEvent.polishCards(count: 4).name == "polish_cards")
-    #expect(AnalyticsEvent.polishCards(count: 4).parameters?["count"] as? Int == 4)
-    #expect(AnalyticsEvent.removeIncompleteCards(count: 2).name == "remove_incomplete_cards")
-    #expect(AnalyticsEvent.removeIncompleteCards(count: 2).parameters?["count"] as? Int == 2)
-    #expect(AnalyticsEvent.ignoreSuggestion(category: "invalidContacts").name == "ignore_suggestion")
-    #expect(
-      AnalyticsEvent.repairInvalidContact(kind: "split_numbers").parameters?["repair_kind"]
-        as? String == "split_numbers"
-    )
-    #expect(
-      AnalyticsEvent.filterContainer(isFiltered: true).parameters?["filtered"] as? Bool == true
-    )
-    #expect(UIImage(systemName: "ellipsis.rectangle") != nil)
-  }
-
   @MainActor
   @Test func zeroCountTilesAreHiddenAndSelectedCategoryAutoAdvancesToActionableTiles() async {
     let defaults = makeIsolatedDefaults()
@@ -1101,7 +1061,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -1157,7 +1116,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -1203,13 +1161,12 @@ struct CleanupEnhancementsTests {
   }
 
   @MainActor
-  @Test func containerSwitchesRegionReevaluationAndDetailAnalyticsPreserveUIState() async {
+  @Test func containerSwitchesRegionReevaluationAndDetailHydrationPreserveUIState() async {
     let defaults = makeIsolatedDefaults()
     let prefs = CountryCodePreferences(userDefaults: defaults)
     prefs.saveDefaultRegionCode("US")
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let icloudCard = makeTestCNContact(
       givenName: "Cloud",
@@ -1254,7 +1211,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -1302,16 +1258,9 @@ struct CleanupEnhancementsTests {
     #expect(!afterRegionChange.isChecked)
     #expect(viewModel.selectedFormatCount == 1)
 
-    // 4. Opening detail view on an Incomplete card does not log .viewInvalidContactDetail.
-    let eventsBeforeIncompleteDetail = analytics.events.filter { event in
-      return event == .viewInvalidContactDetail
-    }.count
+    // 4. Opening detail view on an Incomplete card hydrates the CNContact cleanly.
     let hydratedIncomplete = viewModel.prepareCNContactForDetailView(incompleteOnlyCard)
     #expect(hydratedIncomplete?.identifier == incompleteOnlyCard.identifier)
-    let eventsAfterIncompleteDetail = analytics.events.filter { event in
-      return event == .viewInvalidContactDetail
-    }.count
-    #expect(eventsAfterIncompleteDetail == eventsBeforeIncompleteDetail)
 
     // 5. Reaching All Clean clears any active search query so later items are not hidden by stale search text.
     store.allRecords = [.phonelessContact(makeTestCNContact())]
@@ -1396,7 +1345,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     // Step 1: Format a nameless phone card ("+14155550100" -> "+1 415-555-0100").
     let namelessOriginal = makeTestCNContact(
@@ -1406,7 +1354,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -1962,7 +1909,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let richerPrimary = makeTestCNContact(
       givenName: "Jordan",
@@ -1983,7 +1929,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -2530,7 +2475,6 @@ struct CleanupEnhancementsTests {
     store.allRecords = makePhoneContacts(from: card).map(StreamedContactRecord.phoneEntry)
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -2742,7 +2686,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -2949,7 +2892,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -3679,7 +3621,6 @@ struct CleanupEnhancementsTests {
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -3815,7 +3756,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     // 1. Incomplete cards: snapshot 2 ghost cards, then simulate a foreground refresh where
     // ghost1 was filled in externally (no longer incomplete), ghost2 remained untouched, and
@@ -3830,7 +3770,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -4047,7 +3986,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -4348,7 +4286,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     // 1. Start with a duplicate group (alice1 + alice2). Snapshot the single-group merge target
     // when the confirmation dialog opens, then simulate an external edit + foreground refresh that
@@ -4370,7 +4307,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -4985,7 +4921,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -5405,7 +5340,6 @@ struct CleanupEnhancementsTests {
     store.allRecords = makePhoneContacts(from: vmCard).map(StreamedContactRecord.phoneEntry)
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -7906,7 +7840,6 @@ struct CleanupEnhancementsTests {
     ]
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -9127,7 +9060,6 @@ struct CleanupEnhancementsTests {
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let viewModel = ContactListViewModel(
       contactStore: mockStore,
-      analytics: EnhancementMockAnalytics(),
       preferences: preferences,
       ignoredStore: ignoredStore
     )
@@ -9643,7 +9575,6 @@ struct CleanupEnhancementsTests {
     let defaults = makeIsolatedDefaults()
     let prefs = CountryCodePreferences(userDefaults: defaults)
     prefs.saveDefaultRegionCode("US")
-    let analytics = EnhancementMockAnalytics()
     let store = EnhancementMockStore()
     store.customUndoHandler = { operation in
       return ContactStoreService.executeUndoOperation(operation, in: backend)
@@ -9659,7 +9590,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -9696,19 +9626,17 @@ struct CleanupEnhancementsTests {
     backend.storedContactsByID[ghostB.identifier] = ghostB
 
     // Undo #1 pops the already-satisfied .recreateDeletedContacts entry without duplicating
-    // records, showing an error, or logging a spurious write event.
+    // records or showing an error.
     await viewModel.undoLastAction()
     #expect(backend.addedContactCount == 0)
     #expect(viewModel.operationErrorMessage == nil)
     #expect(viewModel.latestUndoBannerTitle == nil)
     #expect(viewModel.undoStack.count == 1)
-    #expect(!analytics.events.contains(.undoCleanup))
 
     // Undo #2 immediately executes the unblocked older .restoreModifiedContacts entry!
     await viewModel.undoLastAction()
     #expect(viewModel.undoStack.isEmpty)
     #expect(viewModel.operationErrorMessage == nil)
-    #expect(analytics.events.contains(.undoCleanup))
     #expect(
       backend.storedContactsByID[unformattedCard.identifier]?.phoneNumbers.first?.value.stringValue
         == "+14155550140"
@@ -9808,7 +9736,6 @@ struct CleanupEnhancementsTests {
     let store = EnhancementMockStore()
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -11166,7 +11093,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
     store.allRecords =
       makePhoneContacts(from: card1).map(StreamedContactRecord.phoneEntry)
       + makePhoneContacts(from: card2).map(StreamedContactRecord.phoneEntry)
@@ -11174,7 +11100,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -11495,7 +11420,7 @@ struct CleanupEnhancementsTests {
 
   @MainActor
   @Test
-  func allSixIgnoreActionsAreStrictlyIdempotentWithoutDuplicateIgnoredItemsOrAnalytics()
+  func allSixIgnoreActionsAreStrictlyIdempotentWithoutDuplicateIgnoredItems()
     async throws
   {
     let defaults = makeIsolatedDefaults()
@@ -11503,7 +11428,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let formatCard = makeTestCNContact(
       givenName: "Format",
@@ -11554,7 +11478,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore,
       loadOnInit: false
@@ -11599,44 +11522,6 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.activeIgnoredItems.count == 7)
     #expect(Set(viewModel.activeIgnoredItems.map(\.id)).count == 7)
     #expect(viewModel.totalStoredIgnoredCount == 7)
-
-    // Each category logged its analytics event exactly once across all repeated invocations.
-    #expect(
-      analytics.events.filter { event in
-        return event == .ignoreSuggestion(category: CleanupCategory.formatNumbers.rawValue)
-      }.count == 1
-    )
-    #expect(
-      analytics.events.filter { event in
-        return event == .ignoreSuggestion(category: CleanupCategory.countryCodes.rawValue)
-      }.count == 1
-    )
-    #expect(
-      analytics.events.filter { event in
-        return event == .ignoreSuggestion(category: CleanupCategory.duplicates.rawValue)
-      }.count == 1
-    )
-    #expect(
-      analytics.events.filter { event in
-        return event
-          == .repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind)
-      }.count == 1
-    )
-    #expect(
-      analytics.events.filter { event in
-        return event == .ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue)
-      }.count == 1
-    )
-    #expect(
-      analytics.events.filter { event in
-        return event == .ignoreSuggestion(category: CleanupCategory.cardPolish.rawValue)
-      }.count == 1
-    )
-    #expect(
-      analytics.events.filter { event in
-        return event == .ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue)
-      }.count == 1
-    )
   }
 
   @Test
@@ -12323,7 +12208,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     // 1. Seed cards spanning Country Codes, Invalid Repair, Card Polish, Duplicates, Format
     // Numbers, and Incomplete Cards whose resolutions change when Default Country or pinned
@@ -12366,7 +12250,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -12542,7 +12425,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("GB")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     // Two cards share an email (so confidence stays .high and isChecked stays true under BOTH GB
     // and US) and carry bare UK landline forms ("020 7946 0958" and "20 7946 0958"):
@@ -12569,7 +12451,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -12994,7 +12875,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: EnhancementMockAnalytics(),
       preferences: prefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
       loadOnInit: false
@@ -13039,7 +12919,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let usBareCard = makeTestCNContact(
       givenName: "Nora",
@@ -13072,7 +12951,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -13247,7 +13125,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     // Seed cards covering all 6 cleanup categories plus an initial undo entry so every mutation,
     // undo, and .vcf backup path has actionable selected items ready to commit if not aborted.
@@ -13295,7 +13172,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -13322,8 +13198,6 @@ struct CleanupEnhancementsTests {
     #expect(singleMergeSnapshot.id == duplicateGroupID)
     let batchIncompleteSnapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
     #expect(batchIncompleteSnapshot.count == 1)
-
-    let baselineAnalyticsCount = analytics.events.count
 
     func assertZeroAdditionalStoreMutationsOrExports() {
       #expect(store.savedFormattedBatches.count == 1)
@@ -13371,8 +13245,6 @@ struct CleanupEnhancementsTests {
       assertZeroAdditionalStoreMutationsOrExports()
     }
 
-    #expect(analytics.events.count == baselineAnalyticsCount)
-
     // 2. Cancelled while an active contact scan (isLoading == true) is in flight — including when
     // both the scan and all queued mutation/undo/export tasks are cancelled after a mid-scan
     // country change kicks off fallback country re-evaluation!
@@ -13385,7 +13257,6 @@ struct CleanupEnhancementsTests {
     }
 
     viewModel.setDefaultCountryRegionCode("GB")
-    let midScanAnalyticsCount = analytics.events.count
 
     var inFlightScanTasks: [Task<Void, Never>] = []
     for operation in idleOperations {
@@ -13410,7 +13281,6 @@ struct CleanupEnhancementsTests {
     store.streamDelayNanoseconds = 0
     #expect(!viewModel.isBusy)
     assertZeroAdditionalStoreMutationsOrExports()
-    #expect(analytics.events.count == midScanAnalyticsCount)
 
     // 3. Cancelled while a country re-evaluation (isReevaluating == true) is in flight and gets
     // superseded by another country change ("GB" -> "DE" -> "US").
@@ -13430,7 +13300,6 @@ struct CleanupEnhancementsTests {
     }
 
     viewModel.setDefaultCountryRegionCode("US")
-    let postSwitchAnalyticsCount = analytics.events.count
 
     for task in inFlightReevalTasks {
       await task.value
@@ -13439,7 +13308,6 @@ struct CleanupEnhancementsTests {
     await viewModel.reevaluationTask?.value
     #expect(!viewModel.isBusy)
     assertZeroAdditionalStoreMutationsOrExports()
-    #expect(analytics.events.count == postSwitchAnalyticsCount)
 
     // 4. Normal uncancelled backup export and mutation still succeed cleanly once evaluations settle.
     let validBackup = await viewModel.prepareVCardBackupDocument()
@@ -13816,7 +13684,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let namelessCardA = makeTestCNContact(
       phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0181")]
@@ -13835,7 +13702,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -14212,7 +14078,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let siblingDup1 = makeTestCNContact(
       givenName: "Damon",
@@ -14238,7 +14103,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -14734,7 +14598,6 @@ struct CleanupEnhancementsTests {
     let prefs = CountryCodePreferences(userDefaults: defaults)
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
-    let analytics = EnhancementMockAnalytics()
     let store = EnhancementMockStore()
 
     let alice1 = makeTestCNContact(
@@ -14787,7 +14650,6 @@ struct CleanupEnhancementsTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false
@@ -15788,7 +15650,6 @@ struct CleanupEnhancementsTests {
     prefs.saveDefaultRegionCode("US")
     let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
     let store = EnhancementMockStore()
-    let analytics = EnhancementMockAnalytics()
 
     let containerA = ContactAccountContainer(
       id: "container-a",
@@ -15864,7 +15725,6 @@ struct CleanupEnhancementsTests {
     store.streamDelayNanoseconds = 30_000_000
     let initLoadedVM = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: true
@@ -15883,7 +15743,6 @@ struct CleanupEnhancementsTests {
     // Container B's scan.
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoreStore,
       loadOnInit: false

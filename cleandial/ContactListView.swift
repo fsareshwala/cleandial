@@ -76,7 +76,6 @@ struct ContactListView: View {
         await viewModel.loadInitialContactsIfNeeded()
       }
       .refreshable {
-        FirebaseAnalyticsLogger.shared.log(.refreshContacts)
         await viewModel.getContacts()
       }
       .onChange(of: scenePhase) {
@@ -358,7 +357,6 @@ struct ContactListView: View {
 
       Button {
         activeSheet = .about
-        FirebaseAnalyticsLogger.shared.log(.viewAbout)
       } label: {
         Label("About Clean Dial", systemImage: "info.circle")
       }
@@ -838,7 +836,6 @@ struct ContactListView: View {
                   viewModel.toggleDuplicateGroupSelection(for: group.id)
                 },
                 onTapPreview: {
-                  FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
                   duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
                 }
               )
@@ -885,7 +882,6 @@ struct ContactListView: View {
                   viewModel.toggleDuplicateGroupSelection(for: group.id)
                 },
                 onTapPreview: {
-                  FirebaseAnalyticsLogger.shared.log(.viewDuplicatePreview)
                   duplicatePreviewTarget = DuplicatePreviewTarget(id: group.id)
                 }
               )
@@ -1557,7 +1553,6 @@ struct ContactListView: View {
     overlayActivity = .primaryCategoryAction
     switch viewModel.selectedCategory {
     case .formatNumbers:
-      FirebaseAnalyticsLogger.shared.log(.formatContacts)
       isOperationInProgress = true
       Task {
         await viewModel.saveContacts()

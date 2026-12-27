@@ -149,7 +149,6 @@ final class ContactListViewModel {
   private(set) var pendingBatchIncompleteTargets: [ConfirmedBatchTarget] = []
 
   private let contactStore: any ContactStoreProviding
-  private let analytics: any AnalyticsLogging
   private let preferences: CountryCodePreferences
   private let ignoredStore: IgnoredSuggestionsStore
   private let ratingPromptStore: RatingPromptStore
@@ -212,7 +211,6 @@ final class ContactListViewModel {
 
   init(
     contactStore: any ContactStoreProviding = ContactStoreService.shared,
-    analytics: any AnalyticsLogging = FirebaseAnalyticsLogger.shared,
     preferences: CountryCodePreferences = CountryCodePreferences(),
     ignoredStore: IgnoredSuggestionsStore = IgnoredSuggestionsStore(),
     ratingPromptStore: RatingPromptStore? = nil,
@@ -220,7 +218,6 @@ final class ContactListViewModel {
     loadOnInit: Bool = false
   ) {
     self.contactStore = contactStore
-    self.analytics = analytics
     self.preferences = preferences
     self.ignoredStore = ignoredStore
     let resolvedRatingStore =
@@ -289,13 +286,11 @@ final class ContactListViewModel {
   func recordRatingBannerRateTap() {
     ratingPromptStore.markDismissed()
     isRatingBannerDismissed = ratingPromptStore.isDismissed
-    analytics.log(.tapRateApp(source: "banner"))
   }
 
   func dismissRatingBanner() {
     ratingPromptStore.markDismissed()
     isRatingBannerDismissed = ratingPromptStore.isDismissed
-    analytics.log(.dismissRatingBanner)
   }
 
   func refreshRatingBannerState() {
@@ -325,14 +320,6 @@ final class ContactListViewModel {
     pendingBatchMergeTargets = []
     pendingSingleMergeTarget = nil
     pendingBatchIncompleteTargets = []
-    let isFiltered: Bool
-    if containerID != nil {
-      isFiltered = true
-    } else {
-      isFiltered = false
-    }
-
-    analytics.log(.filterContainer(isFiltered: isFiltered))
     invalidateCachedContactsForContainerSwitch()
     startBackgroundFetch(
       queueReloadIfRunning: true,
@@ -835,12 +822,7 @@ final class ContactListViewModel {
   }
 
   func prepareContactForDetailView(_ contact: Contact) -> CNContact? {
-    if let hydrated = prepareCNContactForDetailView(contact.deviceContact) {
-      analytics.log(.viewInvalidContactDetail)
-      return hydrated
-    }
-
-    return nil
+    return prepareCNContactForDetailView(contact.deviceContact)
   }
 
   func prepareCNContactForDetailView(_ deviceContact: CNContact) -> CNContact? {
@@ -864,8 +846,7 @@ final class ContactListViewModel {
     digest: String,
     category: CleanupCategory,
     title: String,
-    subtitle: String,
-    analyticsEvent: AnalyticsEvent
+    subtitle: String
   ) {
     let wasAlreadyIgnored =
       ignoredDigests.contains(digest)
@@ -885,7 +866,6 @@ final class ContactListViewModel {
         subtitle: subtitle
       )
     )
-    analytics.log(analyticsEvent)
   }
 
   func ignoreFormatContact(_ contact: Contact) {
@@ -899,8 +879,7 @@ final class ContactListViewModel {
       digest: digest,
       category: .formatNumbers,
       title: contact.name,
-      subtitle: contact.phoneNumber,
-      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.formatNumbers.rawValue)
+      subtitle: contact.phoneNumber
     )
     normalizeSelectedCategoryIfNeeded()
   }
@@ -918,8 +897,7 @@ final class ContactListViewModel {
       digest: digest,
       category: .countryCodes,
       title: item.contact.name,
-      subtitle: item.contact.phoneNumber,
-      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.countryCodes.rawValue)
+      subtitle: item.contact.phoneNumber
     )
     normalizeSelectedCategoryIfNeeded()
   }
@@ -937,8 +915,7 @@ final class ContactListViewModel {
       digest: digest,
       category: .duplicates,
       title: group.mergedPreview.displayName,
-      subtitle: "\(group.cardCount) cards • \(group.reason)",
-      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.duplicates.rawValue)
+      subtitle: "\(group.cardCount) cards • \(group.reason)"
     )
     reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
@@ -952,19 +929,11 @@ final class ContactListViewModel {
     )
     invalidContacts.removeAll { $0.id == item.id }
     precomputedInvalidItemsByID.removeValue(forKey: item.id)
-    let event: AnalyticsEvent
-    if item.repairAction == .keepShortCode {
-      event = .repairInvalidContact(kind: InvalidRepairAction.keepShortCode.analyticsKind)
-    } else {
-      event = .ignoreSuggestion(category: CleanupCategory.invalidContacts.rawValue)
-    }
-
     recordIgnoredSuggestionIfNeeded(
       digest: digest,
       category: .invalidContacts,
       title: item.contact.name,
-      subtitle: item.contact.phoneNumber,
-      analyticsEvent: event
+      subtitle: item.contact.phoneNumber
     )
     normalizeSelectedCategoryIfNeeded()
   }
@@ -981,8 +950,7 @@ final class ContactListViewModel {
       digest: digest,
       category: .cardPolish,
       title: item.proposedDisplayName,
-      subtitle: item.badgesSummary,
-      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.cardPolish.rawValue)
+      subtitle: item.badgesSummary
     )
     normalizeSelectedCategoryIfNeeded()
   }
@@ -999,8 +967,7 @@ final class ContactListViewModel {
       digest: digest,
       category: .incompleteCards,
       title: item.displayTitle,
-      subtitle: item.kind.badgeTitle,
-      analyticsEvent: .ignoreSuggestion(category: CleanupCategory.incompleteCards.rawValue)
+      subtitle: item.kind.badgeTitle
     )
     reconcilePendingBatchConfirmations()
     normalizeSelectedCategoryIfNeeded()
@@ -1097,24 +1064,15 @@ final class ContactListViewModel {
       if shouldPopEntry {
         undoStack.removeFirst()
         latestUndoBannerTitle = nil
-        if result.succeededCount > 0 {
-          analytics.log(.undoCleanup)
-        }
       }
-    } else {
-      if !result.succeededIdentifiers.isEmpty {
-        if let remainingEntry = undoStack[0].pruningCompletedIdentifiers(
-          result.succeededIdentifiers
-        ) {
-          undoStack[0] = remainingEntry
-        } else {
-          undoStack.removeFirst()
-          latestUndoBannerTitle = nil
-        }
-      }
-
-      if result.succeededCount > 0 {
-        analytics.log(.undoCleanup)
+    } else if !result.succeededIdentifiers.isEmpty {
+      if let remainingEntry = undoStack[0].pruningCompletedIdentifiers(
+        result.succeededIdentifiers
+      ) {
+        undoStack[0] = remainingEntry
+      } else {
+        undoStack.removeFirst()
+        latestUndoBannerTitle = nil
       }
     }
 
@@ -1160,7 +1118,6 @@ final class ContactListViewModel {
         return nil
       }
 
-      analytics.log(.exportVCardBackup)
       return VCardBackupDocument(data: data)
     } catch is CancellationError {
       return nil
@@ -1332,7 +1289,6 @@ final class ContactListViewModel {
       rawPhoneNumber: rawPhone,
       isChecked: true
     )
-    analytics.log(.countryCodeOverridden)
   }
 
   func setDefaultCountryRegionCode(_ regionCode: String) {
@@ -1348,7 +1304,6 @@ final class ContactListViewModel {
       preferences.savePinnedRegionCodes(pinnedCountryRegionCodes)
     }
 
-    analytics.log(.defaultCountrySelected(regionCode: normalized))
     scheduleCachedReevaluation()
   }
 
@@ -1693,7 +1648,6 @@ final class ContactListViewModel {
       }
 
       markCleanupCompletedForRating()
-      analytics.log(.mergeDuplicates(groupCount: result.succeededCount))
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "duplicate group")
@@ -1731,7 +1685,6 @@ final class ContactListViewModel {
         operation: .makeRestoreModified([originalContact])
       )
       markCleanupCompletedForRating()
-      analytics.log(.repairInvalidContact(kind: action.analyticsKind))
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "invalid number")
@@ -1825,7 +1778,6 @@ final class ContactListViewModel {
       }
 
       markCleanupCompletedForRating()
-      analytics.log(.polishCards(count: result.succeededCount))
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "contact")
@@ -2000,7 +1952,6 @@ final class ContactListViewModel {
       }
 
       markCleanupCompletedForRating()
-      analytics.log(.removeIncompleteCards(count: result.succeededCount))
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "contact")
@@ -2060,7 +2011,6 @@ final class ContactListViewModel {
       }
 
       markCleanupCompletedForRating()
-      analytics.log(.formatTypeSaved)
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "phone number")
@@ -2123,7 +2073,6 @@ final class ContactListViewModel {
       }
 
       markCleanupCompletedForRating()
-      analytics.log(.addCountryCodes(count: result.succeededCount))
     }
 
     recordSaveErrorIfNeeded(result: result, itemLabel: "phone number")

@@ -94,7 +94,6 @@ struct AboutView: View {
       if let writeReviewURL = AppLinks.appStoreWriteReview {
         Button {
           RatingPromptStore.cleanDial().markDismissed()
-          FirebaseAnalyticsLogger.shared.log(.tapRateApp(source: "about"))
           openURL(writeReviewURL)
         } label: {
           AboutActionLabel(
@@ -154,9 +153,7 @@ struct AboutView: View {
 
   private var otherAppsSection: some View {
     Section("Other Apps from the Developer") {
-      OtherAppsView { app in
-        FirebaseAnalyticsLogger.shared.log(.tapOtherApp(name: app.appName))
-      }
+      OtherAppsView()
     }
   }
 }

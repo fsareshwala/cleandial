@@ -56,8 +56,8 @@ struct ContactAccountContainer: Equatable, Identifiable, Sendable {
   }
 }
 
-/// Outcome summary for batch Contacts persistence operations so callers only record analytics for
-/// succeeded writes and can alert the user if any read-only or policy-restricted records failed.
+/// Outcome summary for batch Contacts persistence operations so callers record undo history only
+/// for succeeded writes and alert the user if any read-only or policy-restricted records failed.
 struct SaveOperationResult: Equatable, Sendable {
   let succeededCount: Int
   let failedCount: Int

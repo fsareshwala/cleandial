@@ -18,7 +18,6 @@ struct DeniedView: View {
   }
 
   private func openSettings() {
-    FirebaseAnalyticsLogger.shared.log(.openSettings)
     if let url = URL(string: UIApplication.openSettingsURLString) {
       openURL(url)
     }

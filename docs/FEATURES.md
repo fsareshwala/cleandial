@@ -1,7 +1,7 @@
 # Clean Dial — Feature Ledger & Provenance
 
-Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except root
-`GoogleService-Info.plist`, `PRIVACY.md`; targets/tests in `AGENTS.md §2`). Hub sections
+Sync per `AGENTS.md §4`. Unprefixed **Files** are under `cleandial/` (except root `PRIVACY.md`;
+targets/tests in `AGENTS.md §2`). Hub sections
 (`§2`–`§6`, `§9`–`§13`) share `ContactListView.swift`, `ContactListViewModel.swift`,
 `ContactStoreService.swift`, `Contact.swift`, `ContactView.swift`, `SelectionIndicatorView.swift`,
 and `CountryCatalog.swift`; section **Files** list additions.
@@ -14,13 +14,13 @@ and `CountryCatalog.swift`; section **Files** list additions.
   (`CNContactStore.authorizationStatus(for: .contacts)`) into `authorizationStatus` at init and
   `.active` `scenePhase` (`NSContactsUsageDescription`: 6 tools + backups, `AGENTS.md §1, §3`):
   `.authorized`/`.limited` → `ContactListView`; `.notDetermined` → `LandingView` (3 `FeatureView`s;
-  **Continue** guards re-entrancy via `isRequestingAccess`, logs `.requestAuthorization`, requests
-  access, refreshes status); `.denied`/`@unknown default` → `DeniedView` (**Open Settings** →
-  `.openSettings`, `UIApplication.openSettingsURLString`); `.restricted` → `RestrictedView`.
+  **Continue** guards re-entrancy via `isRequestingAccess`, requests access, refreshes status);
+  `.denied`/`@unknown default` → `DeniedView` (**Open Settings** →
+  `UIApplication.openSettingsURLString`); `.restricted` → `RestrictedView`.
 - **Rationale:** Clarifies on-device scope pre-prompt; tracks Settings changes.
 - **Files:** `MainView.swift`, `LandingView.swift`, `ActionView.swift`, `MessageView.swift`,
   `LogoHeaderView.swift`, `IconHeaderView.swift`, `ContactStoreService.swift`,
-  `AnalyticsService.swift`, `cleandial.xcodeproj/project.xcproj`.
+  `cleandial.xcodeproj/project.xcproj`.
 
 ### 2. Contacts Health Hub, Dynamic Actionable Smart Tiles, Search & International Standard
 
@@ -33,8 +33,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `RatingPromptStore.isEligible(where:)` (`minimumEventCount: 1` +
   `addressBookHealth.percentage >= 95`, keys `"cleandial.rating.hasCompletedCleanup"` /
   `"cleandial.rating.hasDismissedBanner"`): **Rate on App Store** opens
-  `AppLinks.appStoreWriteReview`, logs `.tapRateApp(source: "banner")`, calls `markDismissed()`;
-  **Not Now** / `xmark` logs `.dismissRatingBanner` + persists dismissal; 2-column `SmartTileGrid`
+  `AppLinks.appStoreWriteReview`, calls `markDismissed()`;
+  **Not Now** / `xmark` persists dismissal; 2-column `SmartTileGrid`
   over `actionableCategories` (`CleanupCategory` `count > 0`: `Format Numbers` [**Default**],
   `Country Codes`, `Duplicates`, `Invalid`, `Card Polish`, `Incomplete`; 1-tile span, 0-count
   hidden; `.selection` haptics on `selectedCategory` change).
@@ -105,11 +105,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `ContactAvatarView`, name + sanitized label pill (omitting blank/invisible custom labels across
   rows and `"Merge Preview"`), `ViewThatFits` proposed + strikethrough raw number, **default:
   checked**, or `checkmark.circle.fill` `EmptyStateRowView` ("All Numbers Formatted").
-  `"Format N Numbers"` logs `.formatContacts`, batches per `CNContact.identifier` via
+  `"Format N Numbers"` batches per `CNContact.identifier` via
   `ContactStoreService.makeUpdatedContacts(from:)` (`CNLabeledValue.settingValue(_:)` on
-  `CNLabeledValue`), collapses same-card `+` E.164+ext duplicates (richer labels kept), logs
-  `.formatTypeSaved` when `SaveOperationResult.succeededCount > 0`, alerts `"Notice"` on read-only
-  errors, records undo (`§13`).
+  `CNLabeledValue`), collapses same-card `+` E.164+ext duplicates (richer labels kept), alerts
+  `"Notice"` on read-only errors, records undo (`§13`).
 - **Rationale:** Per-card batching prevents sibling overwrites/twin E.164s.
 - **Files:** `CountryCodeInference.swift`.
 
@@ -118,8 +117,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
 - `Invalid` maps unparseable numbers via `InvalidNumberAnalyzer` → `InvalidNumberItem`
   (`SmartInvalidContactRowView`: amber monogram, diff, diagnosis, 1-tap repair + **Edit** + **Keep
   As-Is**) in 6-stage precedence (phone repairs require balanced `()`/`[]` +
-  high-confidence/`ignoreType: false` `+CC` parses, collapse matching same-card `+` duplicates `§4`,
-  log `.repairInvalidContact(kind:)`):
+  high-confidence/`ignoreType: false` `+CC` parses, collapse matching same-card `+` duplicates `§4`):
   1. **Misplaced email** (`"Email address in phone field"`, `"move_to_email"`): lowercases, strips
      invisibles/`mailto:`, rejects `sip:`, spaces, edge/domain errors, 18 delimiters; dedupes
      cleaned `emailAddresses`, keeps `CNLabelHome`/`CNLabelWork`/`CNLabelOther` (default
@@ -134,14 +132,13 @@ and `CountryCatalog.swift`; section **Files** list additions.
   4. **Vanity** (`"Vanity phone number"`, `"convert_vanity"`): `>= 2` digits + ASCII `A–Z` E.161
      letters post-extension strip (`>= 1` digit, 0 letters in `()`/`[]`); rejects words, labels,
      unbalanced brackets, time ranges → **Use `<International>`**.
-  5. **Short / service codes** (`"Carrier or service short code"`,
-     `.repairInvalidContact(kind: "keep_short_code")`): non-`+` `*`/`#` (1–8 digits) or 3–6 digits
-     (`0–9`, `*`, `#`, space, `-`; hides inline `"Keep As-Is"`) → **Keep Code** (`§13`).
+  5. **Short / service codes** (`"Carrier or service short code"`): non-`+` `*`/`#` (1–8 digits) or
+     3–6 digits (`0–9`, `*`, `#`, space, `-`; hides inline `"Keep As-Is"`) → **Keep Code** (`§13`).
   6. **Other typos** (in order): `Empty phone number`, `Invalid +0 country prefix`,
      `Phone number range` (`~` with digits both sides, no letters/`:`), `Contains non-phone text`,
      `Too short (<N> digit[s])` (`< 7`), `Too long (<N> digits)` (`> 15`),
-     `Unrecognized number format` + row/**Edit** (`.viewInvalidContactDetail`, `ContactDetailView`
-     with KVO `.done`; `"Notice"` alert + refresh if deleted; `AGENTS.md §3`).
+     `Unrecognized number format` + row/**Edit** (`ContactDetailView` with KVO `.done`; `"Notice"`
+     alert + refresh if deleted; `AGENTS.md §3`).
 - **Rationale:** Reversible 1-tap fixes avoid `CNContactViewController` churn.
 - **Files:** `InvalidNumberRepairEngine.swift`, `CountryCodeInference.swift`,
   `CardHygieneSectionViews.swift`, `ContactDetailView.swift`.
@@ -150,33 +147,29 @@ and `CountryCatalog.swift`; section **Files** list additions.
 
 - Top-trailing `ellipsis.rectangle` (**More options**) exposes `.vcf` backup (`§13`),
   `Session Undo (N)`, `Ignored Suggestions (N)`, `Filter by Account` (`>= 1` container),
-  `Default Country (XX)`, `Active Countries`, **About Clean Dial** (`.viewAbout` → `Sheet.about`
-  `Form`): hero (`AppIconInApp`, `Clean Dial`, `Util.appVersion()` + `100% On-Device` badges);
-  `About` (**Privacy Policy**—`.viewPrivacyPolicy`, matches `PRIVACY.md` verbatim via
-  `SupportingTypesTests`, covering `§7`, `§9`, `§13`, `AGENTS.md §3`; **Rate on the App Store**
-  opening `AppLinks.appStoreWriteReview` via `DeveloperAppInfo.writeReviewURL`, marks
-  `RatingPromptStore` dismissed, logs `.tapRateApp(source: "about")`, refreshes banner on dismiss;
-  **Share Clean Dial** `ShareLink` via `DeveloperAppsCatalog`; **Bugs or Feature Requests**;
-  **Source Code** via `AppLinks`); `Other Apps from the Developer` (`OtherAppsView`: `Forecash`,
-  `Montage` since `ios-shared` `1.1.1`, `.tapOtherApp(name: app.appName)`).
+  `Default Country (XX)`, `Active Countries`, **About Clean Dial** (`Sheet.about` `Form`): hero
+  (`AppIconInApp`, `Clean Dial`, `Util.appVersion()` + `100% On-Device` badges); `About` (**Privacy
+  Policy**—matches `PRIVACY.md` verbatim via `SupportingTypesTests`, covering `§7`, `§9`, `§13`,
+  `AGENTS.md §3`; **Rate on the App Store** opening `AppLinks.appStoreWriteReview` via
+  `DeveloperAppInfo.writeReviewURL`, marks `RatingPromptStore` dismissed, refreshes banner on
+  dismiss; **Share Clean Dial** `ShareLink` via `DeveloperAppsCatalog`; **Bugs or Feature
+  Requests**; **Source Code** via `AppLinks`); `Other Apps from the Developer` (`OtherAppsView`:
+  `Forecash`, `Montage` since `ios-shared` `1.1.1`).
 - **Rationale:** Scales with Dynamic Type; aligns privacy disclosures with storage.
 - **Files:** `AboutView.swift`, `PrivacyPolicyView.swift`, `PRIVACY.md`, `Util.swift`,
   `Sheet.swift`.
 
-### 7. De-Identified Usage Analytics, Crash Reporting & Privacy Manifest
+### 7. Zero-Telemetry On-Device Privacy & Privacy Manifest
 
-- `AppDelegate` telemetry gating follows `AGENTS.md §2`–`§3`; `FirebaseAnalyticsLogger` dispatches
-  all 23 `AnalyticsEvent` cases (`AnalyticsEventSelectItem`, `.viewAbout`, `.viewPrivacyPolicy`,
-  `.viewInvalidContactDetail`, `.tapRateApp`, `.dismissRatingBanner`, etc.).
+- Collects zero personal, usage, or diagnostic data; makes no background network requests; integrates
+  no third-party analytics, crash-reporting, or advertising SDKs (`cleandialApp.swift` runs pure
+  SwiftUI with no `AppDelegate` or SDK initialization).
 - `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking = false`, `NSPrivacyTrackingDomains = []`,
-  `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for `CountryCodePreferences`,
-  `IgnoredSuggestionsStore`, `RatingPromptStore`), and unlinked non-tracking `ProductInteraction`
-  (`Analytics`), `CoarseLocation` (`Analytics`), `CrashData`, `OtherDiagnosticData`, `DeviceID`
-  (`AppFunctionality`, `Analytics`).
-- **Rationale:** Measures adoption and crashes without PII or IDFA.
-- **Files:** `cleandialApp.swift`, `AnalyticsService.swift`, `Info.plist`, `PrivacyInfo.xcprivacy`,
-  `GoogleService-Info.plist`, `cleandial.xcodeproj/project.xcproj` (Crashlytics script,
-  `dwarf-with-dsym`, `-ObjC`).
+  `NSPrivacyCollectedDataTypes = []`, and `NSPrivacyAccessedAPICategoryUserDefaults` (`CA92.1` for
+  `CountryCodePreferences`, `IgnoredSuggestionsStore`, `RatingPromptStore`).
+- **Rationale:** Strict on-device privacy with zero external data egress or third-party SDK surface.
+- **Files:** `cleandialApp.swift`, `PrivacyInfo.xcprivacy`, `PrivacyPolicyView.swift`,
+  `PRIVACY.md`, `cleandial.xcodeproj/project.xcproj`.
 
 ### 8. Automated Release Versioning & App Store Connect Submission
 
@@ -219,8 +212,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `CountryPickerSheet`, Italy `+39` `0`-retention, promoting to `Ready to Add`, validating
   `+`/`(+CC)`/`+(CC)`/`[+CC]`/`+[CC]` and aligned `00`–`00XXX`/`00CC`/`011` IDD without mid-group
   slicing; `"Notice"` alert if invalid). `"Add Country Code to N Numbers"` saves `.international`
-  via `ContactStoreService.savePhoneNumberUpdates(_:)` (`.addCountryCodes`), collapsing same-card
-  `+` duplicates (`§4`).
+  via `ContactStoreService.savePhoneNumberUpdates(_:)`, collapsing same-card `+` duplicates (`§4`).
 - **Rationale:** Personal pools avoid ~240-territory collisions while keeping overlaps opt-in.
 - **Files:** `CountryCodeInference.swift`, `CountryCodesSectionView.swift`,
   `CountryPickerSheet.swift`.
@@ -319,7 +311,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
 
 - `Card Polish` runs `CardPolishEngine` (`CardPolishRowView`, `Ready to Polish` vs. `Needs Review`
   `"Verify multi-word name split"`, `<= 3` pills), saving via `"Polish N Contacts"` →
-  `ContactStoreService.saveModifiedContacts(_:)` (`.polishCards`):
+  `ContactStoreService.saveModifiedContacts(_:)`:
   - **Duplicates & blank slots:** Collapses unambiguous E.164+ext phones (explicit-`+` or `.high`;
     keeps bare strings if both bare, upgrades to `.international` + richer label with `+`; skips
     blank slots via `Contact.resolvedCardDisplayTitle(for:)` `§3`) and case-insensitive duplicate,
@@ -352,13 +344,13 @@ and `CountryCatalog.swift`; section **Files** list additions.
 - `Incomplete` runs `IncompleteCardsEngine` (`IncompleteCardRowView`), snapshotting targets on
   `"Remove N Contacts"` via `.confirmationDialog` (discloses iOS note limits; auto-dismisses on
   selection/search/container/refresh changes) → `ContactStoreService.deleteContacts(_:)`
-  (`DeletedContactUndoSnapshot` undo `§13`, `.removeIncompleteCards`):
+  (`DeletedContactUndoSnapshot` undo `§13`):
   - **Empty Ghost Cards (`Ready`, checked, `stateSignature` `"ghost"`):** Zero 14-field identity
     (incl. `previousFamilyName`, phonetics, affixes, nickname, `departmentName`/`jobTitle`), contact
     points (phones, emails, postal, non-slash URLs, `CNSocialProfile` handle/URL/ID,
     `CNInstantMessageAddress` handle), or metadata (birthday, date, non-blank relation, photo).
-  - **Needs Review (unchecked, inline Edit Contact → `ContactDetailView` `§5` without
-    `.viewInvalidContactDetail`):** **Missing Name** (`"nameless|..."` `stateSignature` over phones,
+  - **Needs Review (unchecked, inline Edit Contact → `ContactDetailView` `§5`):** **Missing
+    Name** (`"nameless|..."` `stateSignature` over phones,
     emails, 8-subfield postal, URLs, social/IM, Gregorian/non-Gregorian birthdays, dates, relations,
     labels, `contactType`, photo availability/SHA-256; flagged even with metadata) and **No Phone or
     Email** (`"unreachable|..."` `stateSignature` over 14 cleaned identity fields + `contactType`;
@@ -371,7 +363,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
 
 - **Swipe-to-Ignore:** All 6 categories (`"Keep As-Is"`, `"Keep Separate"` in `Duplicates`,
   `"Keep Card"` in `Incomplete`) idempotently store 64-hex-char `CryptoKit.SHA256` digests
-  (`"cleandial.ignore.v1|category|id|sig"`, deduping `activeIgnoredItems` + telemetry) under
+  (`"cleandial.ignore.v1|category|id|sig"`, deduping `activeIgnoredItems`) under
   `"cleandial.cleanup.ignoredSuggestionDigests"` in `IgnoredSuggestionsStore`, excluded from
   `AddressBookHealth` (`100%` reachable) and restorable via `IgnoredItemsSheet` (toolbar shows
   total count; footer shows active-view `"N ignored in <Category>"` /
@@ -390,7 +382,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `totalContactCards > 0`) runs `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` over
   active/container scope (`CNContactThumbnailImageDataKey` fallback, `AGENTS.md §3`) into
   `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`, `VCardBackupExporter.defaultFilename()`
-  `"CleanDial-Contacts-Backup-yyyy-MM-dd.vcf"`, logging `.exportVCardBackup`).
+  `"CleanDial-Contacts-Backup-yyyy-MM-dd.vcf"`).
 - **Account (`CNContainer`) Filter:** `ContactStoreService.fetchContainers()` lists containers
   (`iCloud`, `CardDAV`, `Exchange`, `On My Device`) by descending non-unified `contactCount` then
   name (`AGENTS.md §3`) for `AccountFilterBar` (`> 1` container or active filter) and toolbar menu

@@ -11,8 +11,6 @@ enum Util {
 enum AppLinks {
   static let githubURLString = "https://github.com/fsareshwala/cleandial"
   static let githubIssuesURLString = "\(githubURLString)/issues"
-  static let googlePrivacyPolicyURLString = "https://policies.google.com/privacy"
-  static let firebasePrivacyURLString = "https://firebase.google.com/support/privacy"
 
   private static var currentApp: DeveloperAppInfo {
     DeveloperAppsCatalog.app() ?? .cleanDial

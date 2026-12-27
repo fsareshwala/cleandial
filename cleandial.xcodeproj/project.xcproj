@@ -19,12 +19,6 @@
       },
     }, {
       "kind": "remote",
-      "repository": "https://github.com/firebase/firebase-ios-sdk.git",
-      "version": {
-        "up-to-next-major-version": "11.14.0",
-      },
-    }, {
-      "kind": "remote",
       "repository": "https://github.com/fsareshwala/ios-shared.git",
       "version": {
         "up-to-next-major-version": "1.2.1",
@@ -38,14 +32,6 @@
       "target-membership": [
         "cleandial",
       ],
-      "membership-exceptions": [
-        {
-          "target": "cleandial",
-          "exclusions": [
-            "Info.plist",
-          ],
-        },
-      ],
     },
     { "kind": "folder", "path": "cleandialTests", "target-membership": [ "cleandialTests" ] },
     { "kind": "folder", "path": "cleandialUITests", "target-membership": [ "cleandialUITests" ] },
@@ -56,13 +42,6 @@
         { "path": "<PRODUCTS>/cleandial.app", "id": "BBE983422DB7FA43004685CF", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/cleandialTests.xctest", "id": "BBE983522DB7FA44004685CF", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/cleandialUITests.xctest", "id": "BBE9835C2DB7FA44004685CF", "type": "wrapper.cfbundle", "index": false },
-      ],
-    }, {
-      "path": "GoogleService-Info.plist",
-      "target-membership": [
-        "cleandial/resources",
-        "cleandialTests/resources",
-        "cleandialUITests/resources",
       ],
     },
     { "path": "PRIVACY.md", "target-membership": [ "cleandialTests/resources" ] },
@@ -78,35 +57,11 @@
         "compile-sources",
         "frameworks",
         "resources",
-        {
-          "kind": "script",
-          "name": "Run Script",
-          "log-environment-variables": true,
-          "input-paths": [
-            "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}",
-            "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
-            "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist",
-            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GoogleService-Info.plist",
-            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
-            "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}.debug.dylib",
-          ],
-          "run-on-every-build": true,
-          "shell": "/bin/sh",
-          "script": "\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\n",
-        },
       ],
       "package-product-members": [
         {
           "package": "PhoneNumberKit",
           "product-name": "PhoneNumberKit-Static",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "package": "firebase-ios-sdk",
-          "product-name": "FirebaseAnalyticsWithoutAdIdSupport",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "package": "firebase-ios-sdk",
-          "product-name": "FirebaseCrashlytics",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "ios-shared",
@@ -123,11 +78,9 @@
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
-        "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf-with-dsym",
         "DEVELOPMENT_TEAM": "F6W6TR89TJ",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
-        "INFOPLIST_FILE": "cleandial/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Clean Dial",
         "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
@@ -142,7 +95,6 @@
           "@executable_path/Frameworks",
         ],
         "MARKETING_VERSION": "1.2.2",
-        "OTHER_LDFLAGS": "-ObjC",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.fsareshwala.contactformatter",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",

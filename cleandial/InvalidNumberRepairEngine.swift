@@ -11,21 +11,6 @@ enum InvalidRepairAction: Equatable, Sendable {
   case moveToEmail(email: String)
   case keepShortCode
 
-  var analyticsKind: String {
-    switch self {
-    case .splitNumbers:
-      "split_numbers"
-    case .convertVanity:
-      "convert_vanity"
-    case .stripLabelAnnotation:
-      "strip_label_annotation"
-    case .moveToEmail:
-      "move_to_email"
-    case .keepShortCode:
-      "keep_short_code"
-    }
-  }
-
   var actionButtonTitle: String {
     switch self {
     case .splitNumbers(let numbers):

@@ -1,6 +1,5 @@
 import AppRating
 import Contacts
-import FirebaseAnalytics
 import Foundation
 import OtherApps
 import PhoneNumberKit
@@ -302,17 +301,6 @@ private func makeIsolatedPreferences(defaultRegion: String? = "US") -> CountryCo
   }
 
   return prefs
-}
-
-private final class MockAnalyticsLogger: AnalyticsLogging, @unchecked Sendable {
-  private let lock = NSLock()
-  private(set) var loggedEvents: [AnalyticsEvent] = []
-
-  func log(_ event: AnalyticsEvent) {
-    lock.withLock {
-      loggedEvents.append(event)
-    }
-  }
 }
 
 private final class MockBundle: Bundle, @unchecked Sendable {
@@ -691,7 +679,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -713,7 +700,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -732,7 +718,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -752,7 +737,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -773,7 +757,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -793,7 +776,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -823,7 +805,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       batchSize: 5,
       loadOnInit: false
@@ -849,7 +830,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -864,7 +844,6 @@ struct ContactListViewModelTests {
   @Test func anyContactNeedsFormattingDetectsUnformattedNumbers() {
     let viewModel = ContactListViewModel(
       contactStore: MockContactStore(),
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -875,9 +854,8 @@ struct ContactListViewModelTests {
     #expect(viewModel.anyContactNeedsFormatting())
   }
 
-  @Test func saveContactsSavesOnlyCheckedContactsNeedingFormattingLogsAndRefreshes() async {
+  @Test func saveContactsSavesOnlyCheckedContactsNeedingFormattingAndRefreshes() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
 
     let checkedNeedsFormatting = makeContact(
       givenName: "Alice",
@@ -897,7 +875,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -911,17 +888,14 @@ struct ContactListViewModelTests {
 
     #expect(store.savedBatches.count == 1)
     #expect(store.savedBatches[0].map(\.name) == ["Alice"])
-    #expect(analytics.loggedEvents == [.formatTypeSaved])
     #expect(store.fetchCallCount == 1)
   }
 
   @Test func saveContactsSkipsWhenNoContactsNeedFormatting() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -930,17 +904,14 @@ struct ContactListViewModelTests {
     await viewModel.saveContacts()
 
     #expect(store.savedBatches.isEmpty)
-    #expect(analytics.loggedEvents.isEmpty)
     #expect(store.fetchCallCount == 0)
   }
 
   @Test func saveContactsSkipsWhenNeedingFormattingContactsAreUnchecked() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -951,14 +922,12 @@ struct ContactListViewModelTests {
     await viewModel.saveContacts()
 
     #expect(store.savedBatches.isEmpty)
-    #expect(analytics.loggedEvents.isEmpty)
     #expect(store.fetchCallCount == 0)
   }
 
   @Test func inlineCategoryCountsAndBulkSelectionRespondToToggles() {
     let viewModel = ContactListViewModel(
       contactStore: MockContactStore(),
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
@@ -994,7 +963,6 @@ struct ContactListViewModelTests {
 
   @Test func countryCodesFlowPartitionsExclusivelyResolvesAmbiguityAndSaves() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
     let prefs = makeIsolatedPreferences(defaultRegion: "US")
 
     // Address book has explicit US (+1), India (+91), and Singapore (+65) contacts so pool = {US, IN, SG}.
@@ -1010,7 +978,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       loadOnInit: false
     )
@@ -1039,7 +1006,7 @@ struct ContactListViewModelTests {
     viewModel.toggleCountryCodeSelection(for: ambiguousItem.id)
     #expect(!viewModel.countryCodeItems.first(where: { $0.id == ambiguousItem.id })!.isChecked)
 
-    // 1-tap selection of IN resolves Needs Review, checks the row, and logs override;
+    // 1-tap selection of IN resolves Needs Review and checks the row;
     // selecting an incompatible country surfaces an error without corrupting valid items.
     let unambiguousINItem = try! #require(
       viewModel.readyCountryCodeItems.first(where: { $0.contact.name == "UnambiguousIN" })
@@ -1051,7 +1018,6 @@ struct ContactListViewModelTests {
     viewModel.selectCountryCode("IN", for: ambiguousItem.id)
     #expect(viewModel.needsReviewCountryCodeItems.isEmpty)
     #expect(viewModel.selectedCountryCodeCount == 3)
-    #expect(analytics.loggedEvents.contains(.countryCodeOverridden))
 
     await viewModel.saveCountryCodes()
 
@@ -1064,7 +1030,6 @@ struct ContactListViewModelTests {
     #expect(savedNumbers["AmbiguousOverlap"] == "+91 97270 72587")
     #expect(savedNumbers["UnambiguousIN"] == "+91 98101 23456")
     #expect(savedNumbers["UnambiguousSG"] == "+65 9123 4567")
-    #expect(analytics.loggedEvents.contains(.addCountryCodes(count: 3)))
 
     // Postal addresses on 0-phone contacts also contribute to the detected country pool.
     let phonelessOnlyStore = MockContactStore()
@@ -1080,7 +1045,6 @@ struct ContactListViewModelTests {
     ]
     let phonelessPoolVM = ContactListViewModel(
       contactStore: phonelessOnlyStore,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(defaultRegion: "US"),
       loadOnInit: false
     )
@@ -1092,7 +1056,6 @@ struct ContactListViewModelTests {
 
   @Test func duplicatesFlowIngestsZeroPhoneCardsAndMergesSelectedOrSingleGroups() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
     let prefs = makeIsolatedPreferences(defaultRegion: "US")
 
     store.contactsToStream = [
@@ -1110,7 +1073,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       loadOnInit: false
     )
@@ -1138,7 +1100,6 @@ struct ContactListViewModelTests {
     await viewModel.mergeSelectedDuplicates()
     #expect(store.mergedOperationBatches.count == 1)
     #expect(store.mergedOperationBatches[0].count == 1)
-    #expect(analytics.loggedEvents.contains(.mergeDuplicates(groupCount: 1)))
 
     await viewModel.mergeSingleDuplicateGroup(id: reviewID)
     #expect(store.mergedOperationBatches.count == 2)
@@ -1147,7 +1108,6 @@ struct ContactListViewModelTests {
 
   @Test func reloadPreservesUserSelectionsOverridesClearsOnRevocationAndReportsSaveErrors() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
     let prefs = makeIsolatedPreferences(defaultRegion: "US")
 
     let alice = makeContact(givenName: "alice", phoneNumber: "+14155550101")
@@ -1159,7 +1119,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       loadOnInit: false
     )
@@ -1177,11 +1136,11 @@ struct ContactListViewModelTests {
     let reloadedAlice = try! #require(viewModel.validContacts.first(where: { $0.id == alice.id }))
     #expect(!reloadedAlice.isChecked)
 
-    // Simulate 100% read-only account failure -> sets operationErrorMessage and logs zero false analytics.
+    // Simulate 100% read-only account failure -> sets operationErrorMessage and pushes no undo entry.
     store.simulatedSaveResult = SaveOperationResult(succeededCount: 0, failedCount: 2)
     await viewModel.saveContacts()
     #expect(viewModel.operationErrorMessage != nil)
-    #expect(!analytics.loggedEvents.contains(.formatTypeSaved))
+    #expect(!viewModel.canUndo)
 
     // Revoking authorization clears cached contacts from memory.
     store.status = .denied
@@ -1192,32 +1151,27 @@ struct ContactListViewModelTests {
 
   @Test func prepareContactForDetailViewHandlesHydratedAndDeletedContactsSafely() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
     let invalid = makeContact(givenName: "Broken", phoneNumber: "#4829*")
     store.contactsToStream = [invalid]
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: makeIsolatedPreferences(),
       loadOnInit: false
     )
 
     let hydrated = viewModel.prepareContactForDetailView(invalid)
     #expect(hydrated?.identifier == invalid.deviceContact.identifier)
-    #expect(analytics.loggedEvents == [.viewInvalidContactDetail])
     #expect(viewModel.operationErrorMessage == nil)
 
     store.simulateMissingDetailContact = true
     let missing = viewModel.prepareContactForDetailView(invalid)
     #expect(missing == nil)
     #expect(viewModel.operationErrorMessage != nil)
-    #expect(analytics.loggedEvents.count == 1)
   }
 
   @Test func externalPhoneEditInvalidatesStaleOverrideAndPartialSaveKeepsFailedOverride() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
     let prefs = makeIsolatedPreferences(defaultRegion: "US")
 
     let refIN = makeContact(givenName: "RefIN", phoneNumber: "+919820011223")
@@ -1234,7 +1188,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       loadOnInit: false
     )
@@ -1295,7 +1248,6 @@ struct ContactListViewModelTests {
 
     let viewModel = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(defaultRegion: "US"),
       loadOnInit: false
     )
@@ -1351,7 +1303,6 @@ struct ContactListViewModelTests {
     ]
     let lazyVM = ContactListViewModel(
       contactStore: lazyStore,
-      analytics: MockAnalyticsLogger(),
       preferences: makeIsolatedPreferences(defaultRegion: "US")
     )
     try? await Task.sleep(nanoseconds: 15_000_000)
@@ -1371,7 +1322,6 @@ struct ContactListViewModelTests {
     overrideRacePrefs.savePinnedRegionCodes(["SG"])
     let overrideRaceVM = ContactListViewModel(
       contactStore: overrideRaceStore,
-      analytics: MockAnalyticsLogger(),
       preferences: overrideRacePrefs
     )
     await overrideRaceVM.getContacts()
@@ -1388,7 +1338,6 @@ struct ContactListViewModelTests {
 
   @Test func ratingBannerRequiresCompletedCleanupAndHighHealthAndPersistsDismissal() async {
     let store = MockContactStore()
-    let analytics = MockAnalyticsLogger()
     let prefs = makeIsolatedPreferences(defaultRegion: "US")
     let ignoredStore = IgnoredSuggestionsStore(userDefaults: prefs.userDefaults)
 
@@ -1400,7 +1349,6 @@ struct ContactListViewModelTests {
 
     let initialVM = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore
     )
@@ -1459,15 +1407,13 @@ struct ContactListViewModelTests {
     #expect(initialVM.addressBookHealth.percentage == 95)
     #expect(initialVM.shouldShowRatingBanner)
 
-    // 5. Dismissing hides the banner immediately, logs analytics, and persists across sessions.
+    // 5. Dismissing hides the banner immediately and persists across sessions.
     initialVM.dismissRatingBanner()
     #expect(!initialVM.shouldShowRatingBanner)
     #expect(initialVM.isRatingBannerDismissed)
-    #expect(analytics.loggedEvents.contains(.dismissRatingBanner))
 
     let reloadedVM = ContactListViewModel(
       contactStore: store,
-      analytics: analytics,
       preferences: prefs,
       ignoredStore: ignoredStore
     )
@@ -1476,13 +1422,11 @@ struct ContactListViewModelTests {
     #expect(reloadedVM.isRatingBannerDismissed)
     #expect(!reloadedVM.shouldShowRatingBanner)
 
-    // 6. Tapping Rate on the banner (or Rate on the App Store in About) also logs and dismisses permanently.
+    // 6. Tapping Rate on the banner (or Rate on the App Store in About) also dismisses permanently.
     let ratePrefs = makeIsolatedPreferences(defaultRegion: "US")
-    let rateAnalytics = MockAnalyticsLogger()
     RatingPromptStore.cleanDial(userDefaults: ratePrefs.userDefaults).recordCompletedEvent()
     let rateVM = ContactListViewModel(
       contactStore: store,
-      analytics: rateAnalytics,
       preferences: ratePrefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: ratePrefs.userDefaults)
     )
@@ -1491,14 +1435,12 @@ struct ContactListViewModelTests {
 
     rateVM.recordRatingBannerRateTap()
     #expect(!rateVM.shouldShowRatingBanner)
-    #expect(rateAnalytics.loggedEvents.contains(.tapRateApp(source: "banner")))
 
     let aboutPrefs = makeIsolatedPreferences(defaultRegion: "US")
     let aboutRatingStore = RatingPromptStore.cleanDial(userDefaults: aboutPrefs.userDefaults)
     aboutRatingStore.recordCompletedEvent()
     let aboutVM = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: aboutPrefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: aboutPrefs.userDefaults)
     )
@@ -1515,7 +1457,6 @@ struct ContactListViewModelTests {
     legacyPrefs.userDefaults.set(false, forKey: "cleandial.rating.hasDismissedBanner")
     let legacyEligibleVM = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: legacyPrefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: legacyPrefs.userDefaults)
     )
@@ -1526,83 +1467,12 @@ struct ContactListViewModelTests {
     legacyPrefs.userDefaults.set(true, forKey: "cleandial.rating.hasDismissedBanner")
     let legacyDismissedVM = ContactListViewModel(
       contactStore: store,
-      analytics: MockAnalyticsLogger(),
       preferences: legacyPrefs,
       ignoredStore: IgnoredSuggestionsStore(userDefaults: legacyPrefs.userDefaults)
     )
     await legacyDismissedVM.getContacts()
     #expect(legacyDismissedVM.isRatingBannerDismissed)
     #expect(!legacyDismissedVM.shouldShowRatingBanner)
-  }
-}
-
-// MARK: - AnalyticsEvent Tests
-
-@Suite("AnalyticsEvent Tests")
-struct AnalyticsEventTests {
-  @Test func formatContactsEventMatchesSchema() {
-    let event = AnalyticsEvent.formatContacts
-    #expect(event.name == "format_contacts")
-    #expect(event.parameters?["format"] as? String == PhoneNumberFormat.international.rawValue)
-  }
-
-  @Test func formatTypeSavedEventMatchesSchema() {
-    let event = AnalyticsEvent.formatTypeSaved
-    #expect(event.name == AnalyticsEventSelectItem)
-    #expect(event.parameters?[AnalyticsParameterItemID] as? String == "format-type")
-    #expect(event.parameters?[AnalyticsParameterItemName] as? String == "Format Type")
-    #expect(event.parameters?[AnalyticsParameterContentType] as? String == "International")
-  }
-
-  @Test func tapOtherAppEventMatchesSchema() {
-    let event = AnalyticsEvent.tapOtherApp(name: "Forecash")
-    #expect(event.name == "tap_other_app")
-    #expect(event.parameters?["app_name"] as? String == "Forecash")
-  }
-
-  @Test func ratingEventsMatchSchema() {
-    let bannerRate = AnalyticsEvent.tapRateApp(source: "banner")
-    #expect(bannerRate.name == "tap_rate_app")
-    #expect(bannerRate.parameters?["source"] as? String == "banner")
-
-    let aboutRate = AnalyticsEvent.tapRateApp(source: "about")
-    #expect(aboutRate.name == "tap_rate_app")
-    #expect(aboutRate.parameters?["source"] as? String == "about")
-  }
-
-  @Test func countryCodeEventsMatchSchema() {
-    let addEvent = AnalyticsEvent.addCountryCodes(count: 7)
-    #expect(addEvent.name == "add_country_codes")
-    #expect(addEvent.parameters?["count"] as? Int == 7)
-
-    let defaultEvent = AnalyticsEvent.defaultCountrySelected(regionCode: "IN")
-    #expect(defaultEvent.name == "default_country_selected")
-    #expect(defaultEvent.parameters?["region"] as? String == "IN")
-
-    let overrideEvent = AnalyticsEvent.countryCodeOverridden
-    #expect(overrideEvent.name == "country_code_overridden")
-    #expect(overrideEvent.parameters == nil)
-  }
-
-  @Test func duplicateEventsMatchSchema() {
-    let mergeEvent = AnalyticsEvent.mergeDuplicates(groupCount: 3)
-    #expect(mergeEvent.name == "merge_duplicates")
-    #expect(mergeEvent.parameters?["groups"] as? Int == 3)
-  }
-
-  @Test(arguments: [
-    (AnalyticsEvent.viewDuplicatePreview, "view_duplicate_preview"),
-    (AnalyticsEvent.viewInvalidContactDetail, "view_invalid_contact_detail"),
-    (AnalyticsEvent.refreshContacts, "refresh_contacts"),
-    (AnalyticsEvent.viewAbout, "view_about"),
-    (AnalyticsEvent.requestAuthorization, "request_authorization"),
-    (AnalyticsEvent.openSettings, "open_settings"),
-    (AnalyticsEvent.dismissRatingBanner, "dismiss_rating_banner"),
-    (AnalyticsEvent.viewPrivacyPolicy, "view_privacy_policy"),
-  ])
-  func parameterlessEventsMatchSchema(event: AnalyticsEvent, expectedName: String) {
-    #expect(event.name == expectedName)
-    #expect(event.parameters == nil)
   }
 }
 
@@ -1639,8 +1509,6 @@ struct SupportingTypesTests {
       AppLinks.appStoreWriteReview?.absoluteString
         == "https://apps.apple.com/us/app/clean-dial/id6745625133?action=write-review"
     )
-    #expect(URL(string: AppLinks.googlePrivacyPolicyURLString) != nil)
-    #expect(URL(string: AppLinks.firebasePrivacyURLString) != nil)
   }
 
   @Test func otherAppsExcludesCleanDialAndIncludesForecashAndMontage() {
@@ -1665,8 +1533,6 @@ struct SupportingTypesTests {
     let policy = PrivacyPolicyView.policyText
     #expect(policy.contains(AppLinks.githubURLString))
     #expect(policy.contains(AppLinks.githubIssuesURLString))
-    #expect(policy.contains(AppLinks.googlePrivacyPolicyURLString))
-    #expect(policy.contains(AppLinks.firebasePrivacyURLString))
     #expect(policy.contains("country-code inference"))
     #expect(policy.contains("invalid-number repair"))
     #expect(policy.contains("card polishing"))
@@ -1677,11 +1543,8 @@ struct SupportingTypesTests {
     #expect(policy.contains("UserDefaults"))
     #expect(policy.contains("SHA-256"))
     #expect(policy.contains(".vcf"))
-    #expect(policy.contains("Google Analytics for Firebase"))
-    #expect(policy.contains("Firebase Crashlytics"))
-    #expect(policy.contains("IDFV"))
-    #expect(policy.contains("SKAdNetwork"))
-    #expect(policy.contains("counts of formatted numbers") == false)
+    #expect(policy.contains("does not collect, transmit, store, or sell"))
+    #expect(policy.contains("no background network requests"))
     #expect(policy.contains("DEBUG") == false)
   }
 
@@ -1738,11 +1601,8 @@ struct SupportingTypesTests {
     #expect(renderedSections.joined(separator: "\n\n") == PrivacyPolicyView.policyText)
   }
 
-  @Test func bundleInfoPlistDisablesDefaultTelemetryAndAdNetworkRegistration() {
+  @Test func bundleInfoPlistIncludesContactsUsageDescription() {
     let info = Bundle.main.infoDictionary
-    #expect(info?["FIREBASE_ANALYTICS_COLLECTION_ENABLED"] as? Bool == false)
-    #expect(info?["FirebaseCrashlyticsCollectionEnabled"] as? Bool == false)
-    #expect(info?["GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED"] as? Bool == false)
 
     let usageDescription = info?["NSContactsUsageDescription"] as? String ?? ""
     #expect(usageDescription.contains("format phone numbers"))
@@ -1753,7 +1613,7 @@ struct SupportingTypesTests {
     #expect(usageDescription.contains("export backups"))
   }
 
-  @Test func appPrivacyManifestDeclaresUserDefaultsAndUnlinkedTelemetry() throws {
+  @Test func appPrivacyManifestDeclaresUserDefaultsAndZeroCollectedData() throws {
     let manifestURL = try #require(
       Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy")
     )
@@ -1776,28 +1636,8 @@ struct SupportingTypesTests {
 
     #expect(declaredUserDefaultsReasons == ["CA92.1"])
 
-    let collectedTypes = try #require(plist["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
-    var dataTypeNames: Set<String> = []
-    for entry in collectedTypes {
-      if let typeName = entry["NSPrivacyCollectedDataType"] as? String {
-        dataTypeNames.insert(typeName)
-      }
-
-      #expect(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool == false)
-      #expect(entry["NSPrivacyCollectedDataTypeTracking"] as? Bool == false)
-      let purposes = entry["NSPrivacyCollectedDataTypePurposes"] as? [String] ?? []
-      #expect(!purposes.isEmpty)
-    }
-
-    #expect(
-      dataTypeNames == [
-        "NSPrivacyCollectedDataTypeProductInteraction",
-        "NSPrivacyCollectedDataTypeCrashData",
-        "NSPrivacyCollectedDataTypeOtherDiagnosticData",
-        "NSPrivacyCollectedDataTypeDeviceID",
-        "NSPrivacyCollectedDataTypeCoarseLocation",
-      ]
-    )
+    let collectedTypes = try #require(plist["NSPrivacyCollectedDataTypes"] as? [Any])
+    #expect(collectedTypes.isEmpty)
   }
 
   @Test func addressBookHealthComputesPercentagesAndSummaryText() {
