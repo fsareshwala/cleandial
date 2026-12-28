@@ -19156,12 +19156,19 @@ struct CleanupEnhancementsTests {
 
     // 1. [NamelessSurvivor, AbsorbedRank1(nickname: "Mom", phoneticFamilyName: "サトウ"),
     // AbsorbedRank2(givenName: "Alice", familyName: "Smith", previousFamilyName: "Jones",
-    // namePrefix: "Dr.")]: AbsorbedRank1 ("Mom") wins person identity and phonetics without being
-    // usurped by lower-ranked AbsorbedRank2's earlier givenName/familyName/prefix/prevFamily loops.
+    // namePrefix: "Dr.")]: AbsorbedRank1 ("Mom", 5 emails -> richness 32 > 27) wins person
+    // identity and phonetics without being usurped by lower-ranked AbsorbedRank2's earlier
+    // givenName/familyName/prefix/prevFamily loops in either input order.
     let momRank1 = makeRankedCard(
       nickname: "Mom",
       phoneticFamilyName: "サトウ",
-      emails: ["mom1@example.com", "mom2@example.com", "mom3@example.com", "mom4@example.com"]
+      emails: [
+        "mom1@example.com",
+        "mom2@example.com",
+        "mom3@example.com",
+        "mom4@example.com",
+        "mom5@example.com",
+      ]
     )
     let aliceRank2 = makeRankedCard(
       namePrefix: "Dr.",
@@ -19170,24 +19177,29 @@ struct CleanupEnhancementsTests {
       previousFamilyName: "Jones",
       phoneticFamilyName: "スミス"
     )
-    let momThreeCardGroup = try #require(
-      DuplicateDetector.detectGroups(
-        from: [namelessSurvivor, momRank1, aliceRank2],
-        defaultRegionCode: "US"
-      ).first
-    )
-    #expect(momThreeCardGroup.confidence == .needsReview)
-    #expect(momThreeCardGroup.mergeOperation.survivorIdentifier == namelessSurvivor.identifier)
-    #expect(momThreeCardGroup.sourceContacts[1].identifier == momRank1.identifier)
-    #expect(momThreeCardGroup.sourceContacts[2].identifier == aliceRank2.identifier)
-    let mergedMomFirst = momThreeCardGroup.mergeOperation.survivorMutableContact
-    #expect(mergedMomFirst.nickname == "Mom")
-    #expect(mergedMomFirst.givenName.isEmpty)
-    #expect(mergedMomFirst.familyName.isEmpty)
-    #expect(mergedMomFirst.namePrefix.isEmpty)
-    #expect(mergedMomFirst.previousFamilyName.isEmpty)
-    #expect(mergedMomFirst.phoneticFamilyName == "サトウ")
-    #expect(momThreeCardGroup.mergedPreview.displayName == "Mom")
+    for inputOrder in [
+      [namelessSurvivor, momRank1, aliceRank2],
+      [aliceRank2, momRank1, namelessSurvivor],
+    ] {
+      let momThreeCardGroup = try #require(
+        DuplicateDetector.detectGroups(
+          from: inputOrder,
+          defaultRegionCode: "US"
+        ).first
+      )
+      #expect(momThreeCardGroup.confidence == .needsReview)
+      #expect(momThreeCardGroup.mergeOperation.survivorIdentifier == namelessSurvivor.identifier)
+      #expect(momThreeCardGroup.sourceContacts[1].identifier == momRank1.identifier)
+      #expect(momThreeCardGroup.sourceContacts[2].identifier == aliceRank2.identifier)
+      let mergedMomFirst = momThreeCardGroup.mergeOperation.survivorMutableContact
+      #expect(mergedMomFirst.nickname == "Mom")
+      #expect(mergedMomFirst.givenName.isEmpty)
+      #expect(mergedMomFirst.familyName.isEmpty)
+      #expect(mergedMomFirst.namePrefix.isEmpty)
+      #expect(mergedMomFirst.previousFamilyName.isEmpty)
+      #expect(mergedMomFirst.phoneticFamilyName == "サトウ")
+      #expect(momThreeCardGroup.mergedPreview.displayName == "Mom")
+    }
 
     // 2. [NamelessSurvivor, AbsorbedRank1(middleName: "Marie"), AbsorbedRank2(givenName: "Bob",
     // familyName: "Jones")] and [NamelessSurvivor, AbsorbedRank1(nameSuffix: "Jr."),
