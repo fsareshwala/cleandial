@@ -1222,7 +1222,11 @@ enum DuplicateDetector {
 
     let asciiDigits = extractDigitsOnly(from: splitExt.body)
     let hasNonZeroDigit = asciiDigits.contains { digit in
-      return digit != "0"
+      if digit == "0" {
+        return false
+      } else {
+        return true
+      }
     }
     if asciiDigits.count >= 7
       && hasNonZeroDigit
