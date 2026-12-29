@@ -82,9 +82,13 @@ and `CountryCatalog.swift`; section **Files** list additions.
   formats, lengthening `nationalPrefixTransformRule`
   (`adjustedNationalNumber().count > postPrefixDigits.count`), multi-leading-zero truncations
   (stripping unparenthesized/unbracketed `00`/`00X`–`00XXX`/`011`/`010`/`810`/`119`/
-  `99[01469]`/`995XX`/default-region IDDs/CC/trunk first while enforcing the 15-digit E.164
-  international cap on `countryCode` + `adjustedNationalNumber`; rejecting swallowed explicit IDDs
-  and IDD-stripped non-`+` on parenthesized/bracketed leading groups), and DTMF/vanity/text.
+  `99[01469]`/`995XX`/default-region IDDs/CC first, and stripping domestic trunk prefixes strictly
+  via `stripNationalPrefixForParsing` with `PhoneNumberKit`'s `generalDesc.nationalNumberPattern`
+  guard—never falling back naively to `territory.nationalPrefix`, so `00...`-prefixed national/ITFS
+  numbers in `ID`/`TH`/`BG`/`JP`/`KR`/`IN`/`UY` never drop leading zeros while `RW`/`GB`/`HU`/`BY`/
+  `LT` trunk prefixes still strip cleanly; enforcing the 15-digit E.164 international cap on
+  `countryCode` + `adjustedNationalNumber`; rejecting swallowed explicit IDDs and IDD-stripped
+  non-`+` on parenthesized/bracketed leading groups), and DTMF/vanity/text.
 - `ContactListViewModel.getContacts()` uses `.task` (`loadInitialContactsIfNeeded()`) for
   progressive 50-item initial streaming and atomic swaps via `FetchLoopSession` on reloads
   (`fetchContainers()`, `AddressBookCountryProfile`, `countryCodeItems` `§9`, `invalidContacts`

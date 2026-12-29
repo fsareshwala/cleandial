@@ -1366,13 +1366,11 @@ enum CountryCodeResolver {
       return nil
     }
 
-    var inspectedAnyTerritory = false
     for region in targetRegions {
       guard let territory = phoneNumberUtility.metadata(for: region) else {
         continue
       }
 
-      inspectedAnyTerritory = true
       if let stripped = stripNationalPrefixForParsing(
         from: postPrefixDigits,
         territory: territory
@@ -1381,23 +1379,9 @@ enum CountryCodeResolver {
           return stripped
         }
       }
-
-      if let nationalPrefix = territory.nationalPrefix,
-        !nationalPrefix.isEmpty,
-        postPrefixDigits.hasPrefix(nationalPrefix)
-      {
-        let withoutPrefix = String(postPrefixDigits.dropFirst(nationalPrefix.count))
-        if matchesParsedNationalDigits(withoutPrefix, for: parsed) {
-          return withoutPrefix
-        }
-      }
-
-      if matchesParsedNationalDigits(postPrefixDigits, for: parsed) {
-        return postPrefixDigits
-      }
     }
 
-    if !inspectedAnyTerritory && matchesParsedNationalDigits(postPrefixDigits, for: parsed) {
+    if matchesParsedNationalDigits(postPrefixDigits, for: parsed) {
       return postPrefixDigits
     }
 
@@ -3394,13 +3378,6 @@ enum CountryCodeResolver {
     for candidateRegion in candidateRegions {
       guard let territory = phoneNumberUtility.metadata(for: candidateRegion) else {
         continue
-      }
-
-      if let nationalPrefix = territory.nationalPrefix,
-        !nationalPrefix.isEmpty,
-        postCallingCodeDigits == nationalPrefix + nationalDigits
-      {
-        return true
       }
 
       if let stripped = stripNationalPrefixForParsing(

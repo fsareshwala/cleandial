@@ -26335,6 +26335,312 @@ struct CleanupEnhancementsTests {
     )
     #expect(CardPolishEngine.detectItems(from: [cleanFourWordCard], defaultRegionCode: "US").isEmpty)
   }
+
+  @Test func doubleZeroNationalNumbersNeverTruncateViaNaiveNationalPrefixFallback() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    func makeContact(phone: String, defaultRegionCode: String) -> Contact {
+      let mutable = CNMutableContact()
+      mutable.givenName = "ITFS"
+      mutable.familyName = "Check"
+      let labeled = CNLabeledValue(
+        label: CNLabelWork,
+        value: CNPhoneNumber(stringValue: phone)
+      )
+      mutable.phoneNumbers = [labeled]
+      let cnContact = mutable.copy() as! CNContact
+      return Contact(
+        deviceContact: cnContact,
+        devicePhoneNumber: labeled,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: utility
+      )
+    }
+
+    // 1. Explicit-`+`, IDD-prefixed, and embedded-CC `00...` / `000...` national/ITFS numbers in
+    // territories that also define a `nationalPrefix` ("0") are never stripped by a naive
+    // `territory.nationalPrefix` fallback (`"001..."` -> `"01..."`) and never lose leading zeros.
+    let explicitPlusDoubleZeroCases:
+      [(raw: String, region: String, truncatedE164: String, truncatedIntl: String)] = [
+        ("+62 001 803 123 4567", "ID", "+62018031234567", "+62 018031234567"),
+        ("+62 007 803 123 4567", "ID", "+62078031234567", "+62 078031234567"),
+        ("+66 001800 123 4567", "TH", "+66018001234567", "+66 018001234567"),
+        ("+359 00800 123 4567", "BG", "+35908001234567", "+359 08001234567"),
+        ("+81 00777 01 234", "JP", "+81077701234", "+81 0777-01-234"),
+        ("+81 0037 801 2345", "JP", "+810378012345", "+81 0378-01-2345"),
+        ("+82 00308 123 4567", "KR", "+8203081234567", "+82 03081234567"),
+        ("+82 00798 1234 5678", "KR", "+82079812345678", "+82 079812345678"),
+        ("+91 000800 123 4567", "IN", "+9108001234567", "+91 08001234567"),
+        ("+598 0004 123456", "UY", "+59804123456", "+598 041 23456"),
+      ]
+
+    for testCase in explicitPlusDoubleZeroCases {
+      let rawParsed = try #require(
+        try? utility.parse(testCase.raw, withRegion: testCase.region, ignoreType: true)
+      )
+      #expect(utility.format(rawParsed, toType: .e164) == testCase.truncatedE164)
+      #expect(
+        !CountryCodeResolver.isValidExplicitPlusParse(
+          rawParsed,
+          forSanitized: testCase.raw,
+          phoneNumberUtility: utility
+        )
+      )
+
+      for defaultRegion in ["US", testCase.region] {
+        let contact = makeContact(phone: testCase.raw, defaultRegionCode: defaultRegion)
+        #expect(!contact.hasValidPhoneNumber)
+        #expect(contact.formatPhoneNumber() == testCase.raw)
+        #expect(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: contact,
+            regionCode: testCase.region,
+            defaultRegionCode: defaultRegion,
+            phoneNumberUtility: utility
+          ) == nil
+        )
+        #expect(
+          !CountryCodeResolver.compatibleOverrideRegionCodes(
+            for: contact,
+            defaultRegionCode: defaultRegion,
+            phoneNumberUtility: utility
+          ).contains(testCase.region)
+        )
+      }
+
+      // CardPolishEngine must never collapse the `00...` number into the truncated counterpart.
+      let polishCard = makeTestCNContact(
+        givenName: "ITFS",
+        familyName: "Polish",
+        phones: [
+          (label: CNLabelWork, value: testCase.raw),
+          (label: CNLabelHome, value: testCase.truncatedIntl),
+        ]
+      )
+      for item in CardPolishEngine.detectItems(
+        from: [polishCard],
+        defaultRegionCode: testCase.region,
+        phoneNumberUtility: utility
+      ) {
+        #expect(item.updatedMutableContact.phoneNumbers.count == 2)
+      }
+
+      // DuplicateDetector must never merge the `00...` number with its zero-truncated form,
+      // and ContactStoreService same-card duplicate collapse must keep both entries distinct.
+      let dupDoubleZero = makeTestCNContact(
+        givenName: "Alice",
+        familyName: "ITFS",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let dupTruncated = makeTestCNContact(
+        givenName: "Bob",
+        familyName: "ITFS",
+        phones: [(label: CNLabelHome, value: testCase.truncatedIntl)]
+      )
+      let groups = DuplicateDetector.detectGroups(
+        from: [dupDoubleZero, dupTruncated],
+        defaultRegionCode: testCase.region,
+        phoneNumberUtility: utility
+      )
+      #expect(groups.isEmpty)
+
+      let collapsed = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
+        in: polishCard.phoneNumbers,
+        touchedIndices: [0, 1],
+        phoneNumberUtility: utility
+      )
+      #expect(collapsed.count == 2)
+
+      // InvalidNumberAnalyzer must never propose the zero-truncated output even on labeled inputs.
+      let annotatedCard = makeTestCNContact(
+        givenName: "ITFS",
+        familyName: "Annotated",
+        phones: [(label: CNLabelWork, value: "\(testCase.raw) Work")]
+      )
+      let annotatedContact = Contact(
+        deviceContact: annotatedCard,
+        devicePhoneNumber: annotatedCard.phoneNumbers[0],
+        defaultRegionCode: testCase.region,
+        phoneNumberUtility: utility
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: annotatedContact,
+        defaultRegionCode: testCase.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      )
+      #expect(analyzed.proposedPreview == nil)
+      #expect(analyzed.repairAction == nil)
+    }
+
+    // 2. Non-`+` domestic, bracketed, embedded-CC, and IDD forms in ID/TH/BG/JP/KR/IN/UY never
+    // corrupt into `+CC 01...` / `+CC 08...` via naive `nationalPrefix` stripping.
+    let nonPlusDoubleZeroCases: [(raw: String, region: String, iddDefaultRegion: String)] = [
+      ("001 803 123 4567", "ID", "US"),
+      ("001 803 123 45678", "ID", "ID"),
+      ("(001) 803 123 4567", "ID", "ID"),
+      ("007 803 123 4567", "ID", "ID"),
+      ("62 001 803 123 4567", "ID", "ID"),
+      ("00 62 001 803 123 4567", "ID", "GB"),
+      ("011 62 001 803 123 4567", "ID", "US"),
+      ("001800 123 4567", "TH", "TH"),
+      ("66 001800 123 4567", "TH", "TH"),
+      ("00 66 001800 123 4567", "TH", "GB"),
+      ("00800 123 4567", "BG", "BG"),
+      ("359 00800 123 4567", "BG", "BG"),
+      ("00 359 00800 123 4567", "BG", "GB"),
+      ("00777 01 234", "JP", "JP"),
+      ("00 81 00777 01 234", "JP", "GB"),
+      ("00308 123 4567", "KR", "KR"),
+      ("00 82 00308 123 4567", "KR", "GB"),
+      ("000800 123 4567", "IN", "IN"),
+      ("0004 123456", "UY", "UY"),
+    ]
+
+    for testCase in nonPlusDoubleZeroCases {
+      let domesticContact = makeContact(
+        phone: testCase.raw,
+        defaultRegionCode: testCase.region
+      )
+      #expect(!domesticContact.hasValidPhoneNumber)
+      #expect(
+        !CountryCodeResolver.isDirectValidNationalNumberInTerritory(
+          testCase.raw,
+          regionCode: testCase.region,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: domesticContact,
+          regionCode: testCase.region,
+          defaultRegionCode: testCase.iddDefaultRegion,
+          phoneNumberUtility: utility
+        ) == nil
+      )
+
+      let resolved = CountryCodeResolver.resolve(
+        for: domesticContact,
+        defaultRegionCode: testCase.iddDefaultRegion,
+        pinnedRegionCodes: [testCase.region],
+        phoneNumberUtility: utility
+      )
+      #expect(resolved?.selectedCandidate.regionCode != testCase.region)
+      #expect(
+        CountryCodeResolver.resolve(
+          for: domesticContact,
+          defaultRegionCode: testCase.region,
+          pinnedRegionCodes: [testCase.region],
+          phoneNumberUtility: utility
+        )?.selectedCandidate.regionCode != testCase.region
+      )
+
+      if let rawParsed = try? utility.parse(
+        testCase.raw,
+        withRegion: testCase.iddDefaultRegion,
+        ignoreType: false
+      ) {
+        if let subscriber = CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
+          from: CountryCodeResolver.extractASCIIPhoneDigits(from: testCase.raw),
+          for: rawParsed,
+          parseRegionCode: testCase.iddDefaultRegion,
+          rawBody: testCase.raw,
+          phoneNumberUtility: utility
+        ) {
+          #expect(
+            !CountryCodeResolver.isInternationallyFormattable(
+              rawParsed,
+              rawSubscriberDigits: subscriber,
+              phoneNumberUtility: utility
+            )
+          )
+        }
+      }
+    }
+
+    // 3. Legitimate trunk-prefixed numbers (RW, GB, HU, BY, LT, plus single-zero trunk in
+    // ID/TH/BG/JP/KR, and leading-zero IT/CI) continue stripping true trunk prefixes cleanly.
+    let legitimateCases: [(raw: String, region: String, expectedFormatted: String)] = [
+      ("+250 (0) 06 123 456", "RW", "+250 06 12 34 56"),
+      ("+250 0 06 123 456", "RW", "+250 06 12 34 56"),
+      ("00 250 0 06 123 456", "RW", "+250 06 12 34 56"),
+      ("+44 (0) 20 7946 0958", "GB", "+44 20 7946 0958"),
+      ("44 (0) 20 7946 0958", "GB", "+44 20 7946 0958"),
+      ("+36 (06) 20 123 4567", "HU", "+36 20 123 4567"),
+      ("36 (06) 20 123 4567", "HU", "+36 20 123 4567"),
+      ("+375 (80) 29 123 4567", "BY", "+375 29 123-45-67"),
+      ("+375 801 123 4567", "BY", "+375 801 123 4567"),
+      ("+370 (8) 612 34567", "LT", "+370 612 34567"),
+      ("+39 02 1234 5678", "IT", "+39 02 1234 5678"),
+      ("+225 01 23 45 67 89", "CI", "+225 01 23 45 6789"),
+      ("+62 0 812-3456-7890", "ID", "+62 812-3456-7890"),
+      ("+66 0 81 234 5678", "TH", "+66 81 234 5678"),
+      ("+359 0 88 123 4567", "BG", "+359 88 123 4567"),
+      ("+81 0 90-1234-5678", "JP", "+81 90-1234-5678"),
+      ("+82 0 10-1234-5678", "KR", "+82 10-1234-5678"),
+    ]
+
+    for validCase in legitimateCases {
+      let contact = makeContact(phone: validCase.raw, defaultRegionCode: "US")
+      if validCase.raw.hasPrefix("+") {
+        #expect(contact.hasValidPhoneNumber)
+        #expect(contact.formatPhoneNumber() == validCase.expectedFormatted)
+      } else {
+        let resolved = try #require(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: "US",
+            pinnedRegionCodes: [validCase.region],
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(resolved.selectedCandidate.regionCode == validCase.region)
+        #expect(resolved.selectedCandidate.internationalPreview == validCase.expectedFormatted)
+      }
+    }
+
+    // 4. Metadata sweep across all PhoneNumberKit territories with a nationalPrefix: whenever
+    // PhoneNumberKit strips a territory's trunk prefix back to a valid example number, our
+    // explicit-`+` and Contact validation accepts it without false rejection.
+    for region in utility.allCountries() {
+      guard
+        let territory = utility.metadata(for: region),
+        let nationalPrefix = territory.nationalPrefix,
+        !nationalPrefix.isEmpty
+      else {
+        continue
+      }
+
+      let example =
+        utility.getExampleNumber(forCountry: region, ofType: .mobile)
+        ?? utility.getExampleNumber(forCountry: region, ofType: .fixedLine)
+      guard let example else {
+        continue
+      }
+
+      let expectedE164 = utility.format(example, toType: .e164)
+      let trunkPlus =
+        "+\(territory.countryCode) \(nationalPrefix) \(example.adjustedNationalNumber())"
+      if let reparsed = try? utility.parse(trunkPlus, withRegion: region, ignoreType: false),
+        utility.format(reparsed, toType: .e164) == expectedE164
+      {
+        #expect(
+          CountryCodeResolver.isValidExplicitPlusParse(
+            reparsed,
+            forSanitized: trunkPlus,
+            phoneNumberUtility: utility
+          ),
+          "Expected trunk-prefixed example \(trunkPlus) in \(region) to pass"
+        )
+        let contact = makeContact(phone: trunkPlus, defaultRegionCode: region)
+        #expect(
+          contact.hasValidPhoneNumber,
+          "Expected Contact.init for \(trunkPlus) in \(region) to be valid"
+        )
+      }
+    }
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
