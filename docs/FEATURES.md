@@ -197,9 +197,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
   raw digits by stripping unparenthesized/unbracketed aligned `00`/`00X`–`00XXX`/`011` and non-`00`
   IDDs (`internationalPrefix` patterns on `defaultRegionCode` such as `RU`/`BY`/`KZ`/`TJ`/`TM`
   `810`, `FI`/`AX` `99[01469]`/`995XX`, `JP` `010`, `CU` `119`, `TW` `019`, `IL` `012`–`019`, `AU`
-  `0011`/`14XX0011`, plus recognized fallback `010`/`810`/`119`/`99[01469]`/`995XX` without
-  auto-checking swallowed domestic strings or colliding with domestic `010`/`119`/`994`; foreign
-  `00...` carrier-IDD vs. ITU `00`, `"US"`/`"CA"` `011` out-of-pool `.mobile` overlap; never
+  `0011`/`14XX0011`, plus recognized fallback `010`/`810`/`119`/`99[01469]`/`995XX` gated to
+  `>= 3`-group aligned-CC inputs in non-owning regions without auto-checking swallowed domestic
+  strings or colliding with unformatted/2-group domestic `010`/`011`/`119`/`810`/`990` numbers;
+  foreign `00...` carrier-IDD vs. ITU `00`, `"US"`/`"CA"` `011` out-of-pool `.mobile` overlap; never
   parenthesized/bracketed `0...` or 1-digit `0`) up to 15 post-IDD E.164 digits (`17`–`23` total
   digits rejected before domestic/out-of-pool matching when no valid `<= 15`-digit IDD strip
   applies), while gating unstripped non-IDD numbers at `5`–`16` digits vs. pool (default, pinned,

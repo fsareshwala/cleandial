@@ -1805,6 +1805,7 @@ enum CountryCodeResolver {
         return isGenuineDomesticCandidateCompetingWithIDD(
           candidate,
           iddMatch: iddMatch,
+          defaultRegionCode: normalizedDefault,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
           phoneNumberUtility: phoneNumberUtility
@@ -2981,9 +2982,9 @@ enum CountryCodeResolver {
     }
 
     let maxFallbackLen = min(5, rawDigits.count - 7)
-    if maxFallbackLen >= 3 {
+    if maxFallbackLen >= 3 && rawGroups.count >= 3 {
       for iddLen in stride(from: maxFallbackLen, through: 3, by: -1) {
-        guard rawGroups.count == 1 || rawGroups.first == iddLen else {
+        guard rawGroups.first == iddLen else {
           continue
         }
 
@@ -3005,7 +3006,11 @@ enum CountryCodeResolver {
           defaultRegionCode: defaultRegionCode,
           phoneNumberUtility: phoneNumberUtility
         ),
-          isCallingCodeAlignedAfterLeadingIDDGroup(candidate, rawGroups: rawGroups)
+          isCallingCodeAlignedAfterLeadingIDDGroup(
+            candidate,
+            rawGroups: rawGroups,
+            requiresExplicitCallingCodeGroup: true
+          )
         {
           return NonZeroZeroIDDMatch(
             prefix: prefix,
@@ -3022,6 +3027,7 @@ enum CountryCodeResolver {
   private static func isGenuineDomesticCandidateCompetingWithIDD(
     _ candidate: CountryCodeCandidate,
     iddMatch: NonZeroZeroIDDMatch,
+    defaultRegionCode: String,
     rawDigits: String,
     rawGroups: [Int],
     phoneNumberUtility: PhoneNumberUtility
@@ -3039,15 +3045,26 @@ enum CountryCodeResolver {
     if candidate.callingCode == iddMatch.candidate.callingCode
       && !matchesNationalFormat
       && rawDigits.hasPrefix(iddMatch.prefix + iddCCDigits)
+      && (rawGroups.count < 3 || rawGroups[1] == iddCCDigits.count)
     {
       return false
     }
 
-    if rawGroups.count >= 2
+    if rawGroups.count >= 3
       && rawGroups.first == iddMatch.prefix.count
+      && rawGroups[1] == iddCCDigits.count
       && !matchesNationalFormat
       && candidate.parsedPhoneNumber.type != .mobile
     {
+      if candidate.regionCode == defaultRegionCode {
+        let secondGroupDigits = String(
+          rawDigits.dropFirst(iddMatch.prefix.count).prefix(rawGroups[1])
+        )
+        if secondGroupDigits != iddCCDigits {
+          return true
+        }
+      }
+
       return false
     }
 
@@ -3072,8 +3089,16 @@ enum CountryCodeResolver {
     }
 
     let leadingPrefix = String(rawDigits.prefix(firstGroupLen))
-    guard isRecognizedFallbackIDDPrefix(leadingPrefix), leadingPrefix != "011" else {
+    let isKnownCarrierZeroZero = knownZeroZeroCarrierIDDPrefixes.contains(leadingPrefix)
+    let isFallbackNonZeroZero = recognizedNonZeroZeroFallbackIDDPrefixes.contains(leadingPrefix)
+    guard (isKnownCarrierZeroZero || isFallbackNonZeroZero), leadingPrefix != "011" else {
       return false
+    }
+
+    if !isKnownCarrierZeroZero {
+      guard rawGroups.count >= 3 && rawGroups[1] >= 1 && rawGroups[1] <= 3 else {
+        return false
+      }
     }
 
     let hasGenuineMatch = poolCandidates.contains { candidate in
@@ -3118,7 +3143,13 @@ enum CountryCodeResolver {
     }
 
     let prefix = String(rawDigits.prefix(firstGroupLen))
-    guard isRecognizedFallbackIDDPrefix(prefix) else {
+    let isKnownCarrierZeroZero = knownZeroZeroCarrierIDDPrefixes.contains(prefix)
+    let isFallbackNonZeroZero = recognizedNonZeroZeroFallbackIDDPrefixes.contains(prefix)
+    guard isKnownCarrierZeroZero || isFallbackNonZeroZero else {
+      return false
+    }
+
+    if !isKnownCarrierZeroZero && rawGroups.count < 3 {
       return false
     }
 
@@ -3156,8 +3187,14 @@ enum CountryCodeResolver {
     }
 
     let intlCCLen = String(intlParsed.countryCode).count
-    guard rawGroups.count <= 2 || rawGroups[1] == intlCCLen else {
-      return false
+    if isKnownCarrierZeroZero {
+      guard rawGroups.count <= 2 || rawGroups[1] == intlCCLen else {
+        return false
+      }
+    } else {
+      guard rawGroups.count >= 3 && rawGroups[1] == intlCCLen else {
+        return false
+      }
     }
 
     let nationalFormatted = phoneNumberUtility.format(parsed, toType: .national)
@@ -3571,10 +3608,15 @@ enum CountryCodeResolver {
 
   private static func isCallingCodeAlignedAfterLeadingIDDGroup(
     _ candidate: CountryCodeCandidate,
-    rawGroups: [Int]
+    rawGroups: [Int],
+    requiresExplicitCallingCodeGroup: Bool = false
   ) -> Bool {
     if rawGroups.count <= 2 {
-      return true
+      if requiresExplicitCallingCodeGroup {
+        return false
+      } else {
+        return true
+      }
     }
 
     let ccLength = String(candidate.callingCode).count

@@ -25720,6 +25720,173 @@ struct CleanupEnhancementsTests {
     #expect(regularItem.updatedMutableContact.familyName == "Alvarez")
     #expect(regularItem.changes.first?.badge == "Split first & last name")
   }
+
+  @Test func fallbackNonZeroZeroIDDsDoNotHijackUnformattedOrTwoGroupDomesticNumbers() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    // 1. Unformatted and 2-group domestic numbers in non-owning countries stay .high confidence
+    // in defaultRegionCode and remain valid in Contact, DuplicateDetector, and CardPolishEngine.
+    let domesticCases:
+      [(raw: String, region: String, expectedE164: String, expectedFormatted: String)] = [
+        ("01049301234", "KR", "+821049301234", "+82 10-4930-1234"),
+        ("11949301234", "BR", "+5511949301234", "+55 11 94930-1234"),
+        ("8104930123", "US", "+18104930123", "+1 810-493-0123"),
+        ("01149301234", "EG", "+201149301234", "+20 11 49301234"),
+        ("9904930123", "IN", "+919904930123", "+91 99049 30123"),
+        ("810 4930123", "US", "+18104930123", "+1 810-493-0123"),
+        ("010 49301234", "IT", "+3901049301234", "+39 010 4930 1234"),
+        ("810 493-0123", "US", "+18104930123", "+1 810-493-0123"),
+        ("010 493 0123", "IT", "+390104930123", "+39 010 493 0123"),
+      ]
+
+    for domesticCase in domesticCases {
+      let card = makeTestCNContact(
+        givenName: "Domestic",
+        familyName: "Contact",
+        phones: [(label: CNLabelPhoneNumberMobile, value: domesticCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: domesticCase.region,
+        phoneNumberUtility: utility
+      )
+      #expect(contact.hasValidPhoneNumber)
+      #expect(contact.formatPhoneNumber() == domesticCase.expectedFormatted)
+
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: domesticCase.region,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.confidence == .high)
+      #expect(resolution.selectedCandidate.regionCode == domesticCase.region)
+      #expect(resolution.selectedCandidate.e164 == domesticCase.expectedE164)
+
+      let plusCard = makeTestCNContact(
+        givenName: "Domestic",
+        familyName: "Contact",
+        phones: [(label: CNLabelPhoneNumberMobile, value: domesticCase.expectedFormatted)]
+      )
+      let dupGroups = DuplicateDetector.detectGroups(
+        from: [card, plusCard],
+        defaultRegionCode: domesticCase.region,
+        phoneNumberUtility: utility
+      )
+      let dupGroup = try #require(dupGroups.first)
+      #expect(dupGroup.confidence == .high)
+
+      let sameCard = makeTestCNContact(
+        givenName: "Domestic",
+        familyName: "Contact",
+        phones: [
+          (label: CNLabelOther, value: domesticCase.raw),
+          (label: CNLabelPhoneNumberMobile, value: domesticCase.expectedFormatted),
+        ]
+      )
+      let polishItem = try #require(
+        CardPolishEngine.detectItems(
+          from: [sameCard],
+          defaultRegionCode: domesticCase.region,
+          phoneNumberUtility: utility
+        ).first
+      )
+      #expect(polishItem.updatedMutableContact.phoneNumbers.count == 1)
+      #expect(
+        polishItem.updatedMutableContact.phoneNumbers[0].value.stringValue
+          == domesticCase.expectedFormatted
+      )
+    }
+
+    // 2. US "011 493 0123" (3-group with 3-digit second group) never misparses +49 30 123.
+    let us011ThreeGroupCard = makeTestCNContact(
+      givenName: "Michigan",
+      familyName: "InvalidPrefix",
+      phones: [(label: CNLabelWork, value: "011 493 0123")]
+    )
+    let us011ThreeGroup = Contact(
+      deviceContact: us011ThreeGroupCard,
+      devicePhoneNumber: us011ThreeGroupCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let us011Resolution = CountryCodeResolver.resolve(
+      for: us011ThreeGroup,
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    #expect(us011Resolution?.selectedCandidate.e164 != "+4930123")
+
+    // 3. Owning defaultRegionCode IDDs still resolve cleanly both ungrouped and grouped at .high.
+    let owningCases:
+      [(raw: String, defaultRegion: String, expectedRegion: String, expectedE164: String)] = [
+        ("8104930123456", "RU", "DE", "+4930123456"),
+        ("810 49 30 123456", "RU", "DE", "+4930123456"),
+        ("011442079460958", "US", "GB", "+442079460958"),
+        ("01014155550100", "JP", "US", "+14155550100"),
+        ("11914155550100", "CU", "US", "+14155550100"),
+        ("9904930123456", "FI", "DE", "+4930123456"),
+      ]
+    for owningCase in owningCases {
+      let card = makeTestCNContact(
+        givenName: "Owning",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: owningCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: owningCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: owningCase.defaultRegion,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.confidence == .high)
+      #expect(resolution.selectedCandidate.regionCode == owningCase.expectedRegion)
+      #expect(resolution.selectedCandidate.e164 == owningCase.expectedE164)
+    }
+
+    // 4. Explicitly grouped (>= 3 groups, aligned CC) fallback non-00 IDDs in non-owning regions
+    // resolve via the IDD interpretation under Needs Review.
+    let groupedFallbackCases:
+      [(raw: String, nonOwningDefault: String, expectedRegion: String, expectedE164: String)] = [
+        ("010 49 30 1234", "KR", "DE", "+49301234"),
+        ("010 49 30 1234", "IT", "DE", "+49301234"),
+        ("810 49 30 123456", "US", "DE", "+4930123456"),
+      ]
+    for fallbackCase in groupedFallbackCases {
+      let card = makeTestCNContact(
+        givenName: "Grouped",
+        familyName: "FallbackIDD",
+        phones: [(label: CNLabelWork, value: fallbackCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: fallbackCase.nonOwningDefault,
+        phoneNumberUtility: utility
+      )
+      #expect(contact.hasValidPhoneNumber == false)
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: fallbackCase.nonOwningDefault,
+          pinnedRegionCodes: [fallbackCase.expectedRegion],
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.confidence == .needsReview)
+      #expect(resolution.selectedCandidate.regionCode == fallbackCase.expectedRegion)
+      #expect(resolution.selectedCandidate.e164 == fallbackCase.expectedE164)
+    }
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
