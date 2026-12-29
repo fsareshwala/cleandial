@@ -348,10 +348,13 @@ and `CountryCatalog.swift`; section **Files** list additions.
     non-`givenName`/non-standalone `lowercaseNobiliaryParticles`, `Mc` >= 4 letters, hyphen/
     hyphen/apostrophe/comma subtokens, `'s`, dotted credentials like `Ph.D.`/`M.D.`). Splits 1-field
     `givenName` when `middleName`/`familyName` empty (standard 2-word `Ready to Polish` checked;
-    2-word leading `lowercaseNobiliaryParticles` or `compoundSurnamePrefixes` moves together into
-    `familyName` under `Needs Review` unchecked with badge `"Move to last name"`, keeping particle
-    casing; 3-word `Needs Review` unchecked grouping `lowercaseNobiliaryParticles` +
-    `compoundSurnamePrefixes` [`Mac`, `Mc`, `Saint`, `San`, `Santa`, `St.`/`St`] into `familyName`;
+    2-word leading `lowercaseNobiliaryParticles` or `compoundSurnamePrefixes` and 3-word
+    double-particle surnames (`isCompoundSurnameOrParticlePrefix(words[0]) &&`
+    `isLowercaseNobiliaryParticle(words[1])`, e.g. `"van der Berg"`, `"de los Santos"`) move
+    together into `familyName` under `Needs Review` unchecked with badge `"Move to last name"`,
+    keeping particle casing; 3-word `Needs Review` unchecked otherwise grouping
+    `lowercaseNobiliaryParticles` (`las`/`los` added) + `compoundSurnamePrefixes`
+    [`Mac`, `Mc`, `Saint`, `San`, `Santa`, `St.`/`St`] into `familyName`;
     skips `,`/`/`/`@`, digits, CJK/Kana/Bopomofo/Hangul, org terms/`L.L.C.`/`P.L.L.C.`/`L.L.P.`/
     `P.C.`, matching `organizationName`, honorifics, `M.D.`/`Ph.D.`/`D.D.S.`, hyphenated
     surnames).

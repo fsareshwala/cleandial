@@ -26208,6 +26208,133 @@ struct CleanupEnhancementsTests {
       )
     }
   }
+
+  @Test func threeWordDoubleParticleSurnamesInGivenNameRouteToReview() throws {
+    // 1. Three-word double-particle surnames in givenName move intact into familyName under
+    // Needs Review with lowercase particle casing preserved, rather than splitting off "Van"/"De".
+    let doubleParticleGivenCases: [(rawGiven: String, expectedFamily: String)] = [
+      ("van der Berg", "van der Berg"),
+      ("van den Berg", "van den Berg"),
+      ("van de Haar", "van de Haar"),
+      ("de la Cruz", "de la Cruz"),
+      ("de los Santos", "de los Santos"),
+      ("de las Casas", "de las Casas"),
+      ("von der Leyen", "von der Leyen"),
+      ("VAN DER BERG", "van der Berg"),
+      ("van der berg", "van der Berg"),
+      ("VAN DEN BERG", "van den Berg"),
+      ("DE LA CRUZ", "de la Cruz"),
+      ("de la cruz", "de la Cruz"),
+      ("DE LOS SANTOS", "de los Santos"),
+      ("de los santos", "de los Santos"),
+      ("DE LAS CASAS", "de las Casas"),
+      ("de las casas", "de las Casas"),
+      ("VON DER LEYEN", "von der Leyen"),
+    ]
+    for testCase in doubleParticleGivenCases {
+      let card = makeTestCNContact(
+        givenName: testCase.rawGiven,
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0194")]
+      )
+      let items = CardPolishEngine.detectItems(from: [card], defaultRegionCode: "US")
+      #expect(items.count == 1)
+      let item = try #require(items.first)
+      #expect(item.needsReview)
+      #expect(!item.isChecked)
+      #expect(item.updatedMutableContact.givenName.isEmpty)
+      #expect(item.updatedMutableContact.middleName.isEmpty)
+      #expect(item.updatedMutableContact.familyName == testCase.expectedFamily)
+      #expect(item.changes.map(\.id) == ["split-name"])
+      #expect(item.changes.first?.badge == "Move to last name")
+      #expect(item.changes.first?.beforeSummary == "First: \(testCase.rawGiven)")
+      #expect(item.changes.first?.afterSummary == "Last: \(testCase.expectedFamily)")
+    }
+
+    // 2. Properly cased double-particle surnames already in familyName remain untouched;
+    // ALL-CAPS/lowercase variants normalize in place at .high confidence.
+    let cleanFamilySurnames = [
+      "van der Berg",
+      "van den Berg",
+      "van de Haar",
+      "de la Cruz",
+      "de los Santos",
+      "de las Casas",
+      "von der Leyen",
+    ]
+    let cleanFamilyCards = cleanFamilySurnames.map { surname in
+      return makeTestCNContact(
+        familyName: surname,
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0195")]
+      )
+    }
+    #expect(CardPolishEngine.detectItems(from: cleanFamilyCards, defaultRegionCode: "US").isEmpty)
+
+    let normalizedFamilyCases: [(rawFamily: String, expectedFamily: String)] = [
+      ("VAN DER BERG", "van der Berg"),
+      ("van der berg", "van der Berg"),
+      ("DE LA CRUZ", "de la Cruz"),
+      ("DE LOS SANTOS", "de los Santos"),
+      ("de las casas", "de las Casas"),
+      ("VON DER LEYEN", "von der Leyen"),
+    ]
+    for testCase in normalizedFamilyCases {
+      let card = makeTestCNContact(
+        familyName: testCase.rawFamily,
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0196")]
+      )
+      let items = CardPolishEngine.detectItems(from: [card], defaultRegionCode: "US")
+      #expect(items.count == 1)
+      let item = try #require(items.first)
+      #expect(item.isReadyToApply)
+      #expect(item.isChecked)
+      #expect(item.updatedMutableContact.givenName.isEmpty)
+      #expect(item.updatedMutableContact.familyName == testCase.expectedFamily)
+    }
+
+    // 3. Genuine 3-word First + Particle/CompoundPrefix + Last names in givenName continue
+    // splitting into givenName + familyName, and 4-word names remain untouched.
+    let regularSplitCases: [(rawGiven: String, expectedGiven: String, expectedFamily: String)] = [
+      ("Ludwig van Beethoven", "Ludwig", "van Beethoven"),
+      ("Leonardo da Vinci", "Leonardo", "da Vinci"),
+      ("Martin van Buren", "Martin", "van Buren"),
+      ("Oscar de Cruz", "Oscar", "de Cruz"),
+      ("Al Mc Donald", "Al", "Mc Donald"),
+      ("Camille St. Clair", "Camille", "St. Clair"),
+    ]
+    for testCase in regularSplitCases {
+      let card = makeTestCNContact(
+        givenName: testCase.rawGiven,
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0197")]
+      )
+      let items = CardPolishEngine.detectItems(from: [card], defaultRegionCode: "US")
+      #expect(items.count == 1)
+      let item = try #require(items.first)
+      #expect(item.needsReview)
+      #expect(!item.isChecked)
+      #expect(item.updatedMutableContact.givenName == testCase.expectedGiven)
+      #expect(item.updatedMutableContact.middleName.isEmpty)
+      #expect(item.updatedMutableContact.familyName == testCase.expectedFamily)
+    }
+
+    let unsplitFourWordCard = makeTestCNContact(
+      givenName: "Oscar de la Renta",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0198")]
+    )
+    let fourWordItems = CardPolishEngine.detectItems(
+      from: [unsplitFourWordCard],
+      defaultRegionCode: "US"
+    )
+    #expect(fourWordItems.count == 1)
+    let fourWordItem = try #require(fourWordItems.first)
+    #expect(fourWordItem.updatedMutableContact.familyName.isEmpty)
+    #expect(fourWordItem.changes.map(\.id) == ["name-case"])
+
+    let cleanFourWordCard = makeTestCNContact(
+      givenName: "Oscar De La Renta",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0199")]
+    )
+    #expect(CardPolishEngine.detectItems(from: [cleanFourWordCard], defaultRegionCode: "US").isEmpty)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

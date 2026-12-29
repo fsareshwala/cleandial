@@ -109,7 +109,7 @@ enum CardPolishEngine {
 
   private static let lowercaseNobiliaryParticles: Set<String> = [
     "al", "bin", "binti", "da", "das", "de", "del", "della", "den", "der", "di",
-    "dos", "du", "el", "ibn", "la", "le", "ter", "van", "von", "zu",
+    "dos", "du", "el", "ibn", "la", "las", "le", "los", "ter", "van", "von", "zu",
   ]
 
   private static let compoundSurnamePrefixes: Set<String> = [
@@ -1234,6 +1234,17 @@ enum CardPolishEngine {
       return (given: words[0], middle: "", family: words[1], requiresReview: false)
     }
 
+    // Three-word double-particle surnames entered in `givenName` alone (e.g. "van der Berg",
+    // "de la Cruz", "de los Santos", "von der Leyen") belong intact in `familyName`.
+    if isCompoundSurnameOrParticlePrefix(words[0]) && isLowercaseNobiliaryParticle(words[1]) {
+      return (
+        given: "",
+        middle: "",
+        family: "\(words[0]) \(words[1]) \(words[2])",
+        requiresReview: true
+      )
+    }
+
     // Three-word single-field names (e.g. "John Paul Smith", "Maria de Cruz", or "Camille St. Clair")
     if isCompoundSurnameOrParticlePrefix(words[1]) {
       return (
@@ -1247,12 +1258,20 @@ enum CardPolishEngine {
     return (given: words[0], middle: words[1], family: words[2], requiresReview: true)
   }
 
-  private static func isCompoundSurnameOrParticlePrefix(_ word: String) -> Bool {
-    let stripped = CountryCodeResolver.trimInvisibleAndWhitespace(
+  private static func normalizedSurnamePrefixToken(_ word: String) -> String {
+    return CountryCodeResolver.trimInvisibleAndWhitespace(
       CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(word)
     )
       .trimmingCharacters(in: .punctuationCharacters)
       .lowercased()
+  }
+
+  private static func isLowercaseNobiliaryParticle(_ word: String) -> Bool {
+    return lowercaseNobiliaryParticles.contains(normalizedSurnamePrefixToken(word))
+  }
+
+  private static func isCompoundSurnameOrParticlePrefix(_ word: String) -> Bool {
+    let stripped = normalizedSurnamePrefixToken(word)
     if lowercaseNobiliaryParticles.contains(stripped)
       || compoundSurnamePrefixes.contains(stripped)
     {
