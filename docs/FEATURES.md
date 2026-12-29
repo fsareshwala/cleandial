@@ -81,8 +81,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `[+areaCode]`, mismatched prefixes, 7 tilde scalars (`~`, `⁓`, `∼`, `～`, `˜`, `〜`, `〰`), `"NA"`
   formats, lengthening `nationalPrefixTransformRule`
   (`adjustedNationalNumber().count > postPrefixDigits.count`), multi-leading-zero truncations
-  (stripping unparenthesized/unbracketed `00`/`00X`–`00XXX`/`011`/`010`/`810`/`119`/CC/trunk first;
-  rejecting IDD-stripped non-`+` on parenthesized/bracketed leading groups), and DTMF/vanity/text.
+  (stripping unparenthesized/unbracketed `00`/`00X`–`00XXX`/`011`/`010`/`810`/`119`/
+  `99[01469]`/`995XX`/default-region IDDs/CC/trunk first; rejecting swallowed explicit IDDs and
+  IDD-stripped non-`+` on parenthesized/bracketed leading groups), and DTMF/vanity/text.
 - `ContactListViewModel.getContacts()` uses `.task` (`loadInitialContactsIfNeeded()`) for
   progressive 50-item initial streaming and atomic swaps via `FetchLoopSession` on reloads
   (`fetchContainers()`, `AddressBookCountryProfile`, `countryCodeItems` `§9`, `invalidContacts`
@@ -193,9 +194,12 @@ and `CountryCatalog.swift`; section **Files** list additions.
   name, ISO, `+callingCode`/bare `+`, or unprefixed `callingCode`).
 - `CountryCodeResolver` (`ignoreType: false`, `§3`, `CountryCodeInference.swift`) gates `5`–`16`
   digits vs. pool (default, pinned, hints, `+CC`/postal): unparenthesized/unbracketed aligned
-  `00`/`00X`/`00XX`/`00XXX`/`011` IDD (`internationalPrefix` patterns, foreign `00...` carrier-IDD
-  vs. ITU `00`, `"US"`/`"CA"` `011` out-of-pool `.mobile` overlap; never parenthesized/bracketed
-  `0...`) and embedded `CC + trunkPrefix + national` (`"0"`, `"1"`, `"06"`, `"8"`, `"80"`, carrier
+  `00`/`00X`/`00XX`/`00XXX`/`011` and non-`00` IDDs (`internationalPrefix` patterns on
+  `defaultRegionCode` such as `RU`/`BY`/`KZ`/`TJ`/`TM` `810`, `FI`/`AX` `99[01469]`/`995XX`, `JP`
+  `010`, `CU` `119`, `TW` `019`, `IL` `012`–`019`, plus recognized fallback `010`/`810`/`119`/
+  `99[01469]`/`995XX` without auto-checking swallowed domestic strings or colliding with domestic
+  `010`/`119`/`994`; foreign `00...` carrier-IDD vs. ITU `00`, `"US"`/`"CA"` `011` out-of-pool
+  `.mobile` overlap; never parenthesized/bracketed `0...` or 1-digit `0`) and embedded `CC + trunkPrefix + national` (`"0"`, `"1"`, `"06"`, `"8"`, `"80"`, carrier
   trunks). Rejects mid-group splits and `<= 7`-digit unhinted area-code-less locals unless valid
   (`ignoreType: false`, unfabricated, international-formattable) across `defaultRegionCode`
   (`tollFree`, `sharedCost`, `uan`, `pager`, etc.); keeps `isLocalOnlyLengthMissingAreaCode` on
@@ -211,9 +215,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `<flag> +<CC>` / `Other…`) vs. **Ready to Add** (checked, unique/`>= 25` margin,
   `ReadyCountryCodeRowView`: single `reason`, `<flag> +<CC> ▾` override via filtered
   `CountryPickerSheet`, Italy `+39` `0`-retention, promoting to `Ready to Add`, validating
-  `+`/`(+CC)`/`+(CC)`/`[+CC]`/`+[CC]` and aligned `00`–`00XXX`/`00CC`/`011` IDD without mid-group
-  slicing; `"Notice"` alert if invalid). `"Add Country Code to N Numbers"` saves `.international`
-  via `ContactStoreService.savePhoneNumberUpdates(_:)`, collapsing same-card `+` duplicates (`§4`).
+  `+`/`(+CC)`/`+(CC)`/`[+CC]`/`+[CC]` and aligned `00`–`00XXX`/`00CC`/`011`/non-`00` IDDs without
+  mid-group slicing; `"Notice"` alert if invalid). `"Add Country Code to N Numbers"` saves
+  `.international` via `ContactStoreService.savePhoneNumberUpdates(_:)`, collapsing same-card `+`
+  duplicates (`§4`).
 - **Rationale:** Personal pools avoid ~240-territory collisions while keeping overlaps opt-in.
 - **Files:** `CountryCodeInference.swift`, `CountryCodesSectionView.swift`,
   `CountryPickerSheet.swift`.

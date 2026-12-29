@@ -25041,6 +25041,374 @@ struct CleanupEnhancementsTests {
 
     #expect(recorder.violations.isEmpty)
   }
+
+  @Test
+  func nonZeroZeroIDDPrefixesResolveInOwningRegionsBlockDomesticSwallowsAndPreserveNationalNumbers()
+    throws
+  {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    // 1. Default regions owning non-"00"/"011" IDD prefixes (810, 990, 99511, 010, 119, 019,
+    // 14110011, 000) resolve cleanly to the dialed destination country at .high confidence even
+    // when the destination country (whose permissive fixedLine/sharedCost regex could otherwise
+    // swallow the raw digits) is also pinned in the active pool.
+    let owningCases:
+      [(
+        raw: String,
+        defaults: [String],
+        pinned: [String],
+        expectedRegion: String,
+        expectedE164: String,
+        expectedFormatted: String
+      )] = [
+        (
+          "810 49 30 123456",
+          ["RU", "BY", "KZ", "TJ", "TM"],
+          ["DE", "AT"],
+          "DE",
+          "+4930123456",
+          "+49 30 123456"
+        ),
+        (
+          "810 49 171 1234567",
+          ["RU", "BY"],
+          ["DE"],
+          "DE",
+          "+491711234567",
+          "+49 171 1234567"
+        ),
+        (
+          "810 43 1 2345678",
+          ["RU", "KZ"],
+          ["AT", "DE"],
+          "AT",
+          "+4312345678",
+          "+43 1 2345678"
+        ),
+        (
+          "810 62 812 3456 7890",
+          ["RU"],
+          ["ID"],
+          "ID",
+          "+6281234567890",
+          "+62 812-3456-7890"
+        ),
+        (
+          "990 49 30 123456",
+          ["FI", "AX"],
+          ["DE"],
+          "DE",
+          "+4930123456",
+          "+49 30 123456"
+        ),
+        (
+          "99511 49 30 123456",
+          ["FI"],
+          ["DE"],
+          "DE",
+          "+4930123456",
+          "+49 30 123456"
+        ),
+        (
+          "010 1 415 555 0100",
+          ["JP"],
+          ["US"],
+          "US",
+          "+14155550100",
+          "+1 415-555-0100"
+        ),
+        (
+          "119 1 415 555 0100",
+          ["CU"],
+          ["US"],
+          "US",
+          "+14155550100",
+          "+1 415-555-0100"
+        ),
+        (
+          "019 49 30 123456",
+          ["TW"],
+          ["DE"],
+          "DE",
+          "+4930123456",
+          "+49 30 123456"
+        ),
+        (
+          "14110011 49 30 1234",
+          ["AU"],
+          ["DE"],
+          "DE",
+          "+49301234",
+          "+49 30 1234"
+        ),
+        (
+          "000 44 20 7946 0958",
+          ["KE"],
+          ["GB"],
+          "GB",
+          "+442079460958",
+          "+44 20 7946 0958"
+        ),
+      ]
+
+    for testCase in owningCases {
+      let card = makeTestCNContact(
+        givenName: "International",
+        familyName: "Caller",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      for defaultRegion in testCase.defaults {
+        let contact = Contact(
+          deviceContact: card,
+          devicePhoneNumber: card.phoneNumbers[0],
+          defaultRegionCode: defaultRegion,
+          phoneNumberUtility: utility
+        )
+        let resolution = try #require(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: defaultRegion,
+            pinnedRegionCodes: testCase.pinned,
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(resolution.confidence == .high)
+        #expect(resolution.selectedCandidate.regionCode == testCase.expectedRegion)
+        #expect(resolution.selectedCandidate.e164 == testCase.expectedE164)
+        #expect(resolution.selectedCandidate.internationalPreview == testCase.expectedFormatted)
+      }
+    }
+
+    // 2. Under non-owning default regions (DE, AT, ID, US, GB), explicitly grouped recognized
+    // non-"00"/"011" IDD strings never auto-check giant swallowed domestic numbers (+49 8104930123456,
+    // +49 9904930123456, +43 8104312345678, or +62 810312345678) and resolve via the IDD
+    // interpretation in Needs Review (while makeOverrideCandidate restricts overrides strictly to
+    // the dialed destination calling code).
+    let foreignCases:
+      [(
+        raw: String,
+        nonOwningDefaults: [String],
+        expectedRegion: String,
+        expectedE164: String,
+        rejectedOverrideRegions: [String]
+      )] = [
+        ("810 49 30 123456", ["DE", "AT", "US", "GB"], "DE", "+4930123456", ["AT", "RU", "US"]),
+        ("810 49 171 1234567", ["DE", "US"], "DE", "+491711234567", ["AT", "RU", "US"]),
+        ("810 43 1 2345678", ["AT", "DE", "US"], "AT", "+4312345678", ["DE", "RU", "US"]),
+        ("990 49 30 123456", ["DE", "AT", "US"], "DE", "+4930123456", ["AT", "FI", "US"]),
+        ("010 1 415 555 0100", ["US", "DE"], "US", "+14155550100", ["CA", "JP", "DE"]),
+        ("119 1 415 555 0100", ["US", "DE", "BR"], "US", "+14155550100", ["CA", "CU", "BR"]),
+      ]
+
+    for foreignCase in foreignCases {
+      let card = makeTestCNContact(
+        givenName: "Foreign",
+        familyName: "Dialer",
+        phones: [(label: CNLabelWork, value: foreignCase.raw)]
+      )
+      for nonOwningDefault in foreignCase.nonOwningDefaults {
+        let contact = Contact(
+          deviceContact: card,
+          devicePhoneNumber: card.phoneNumbers[0],
+          defaultRegionCode: nonOwningDefault,
+          phoneNumberUtility: utility
+        )
+        #expect(!contact.hasValidPhoneNumber)
+
+        let resolution = try #require(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: nonOwningDefault,
+            pinnedRegionCodes: [foreignCase.expectedRegion],
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(resolution.confidence == .needsReview)
+        #expect(resolution.selectedCandidate.regionCode == foreignCase.expectedRegion)
+        #expect(resolution.selectedCandidate.e164 == foreignCase.expectedE164)
+      }
+
+      let contactForOverride = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      let validOverride = try #require(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contactForOverride,
+          regionCode: foreignCase.expectedRegion,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(validOverride.e164 == foreignCase.expectedE164)
+
+      for rejectedRegion in foreignCase.rejectedOverrideRegions {
+        #expect(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: contactForOverride,
+            regionCode: rejectedRegion,
+            phoneNumberUtility: utility
+          ) == nil
+        )
+      }
+    }
+
+    // "810 3 1234 5678" never auto-checks +62 810312345678 or +49 810312345678 under ID, DE, AT,
+    // RU, or US.
+    let malformed810Card = makeTestCNContact(
+      givenName: "Ambiguous",
+      familyName: "EightTen",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "810 3 1234 5678")]
+    )
+    for region in ["ID", "DE", "AT", "RU", "US"] {
+      let contact = Contact(
+        deviceContact: malformed810Card,
+        devicePhoneNumber: malformed810Card.phoneNumbers[0],
+        defaultRegionCode: region,
+        phoneNumberUtility: utility
+      )
+      if let resolution = CountryCodeResolver.resolve(
+        for: contact,
+        defaultRegionCode: region,
+        pinnedRegionCodes: ["ID", "DE"],
+        phoneNumberUtility: utility
+      ) {
+        #expect(resolution.confidence == .needsReview)
+      }
+    }
+
+    // Shared NANP toll-free with 010 / 119 / 810 / 990 allows US and CA while blocking JP/CU/RU.
+    for tollFreeIDD in [
+      "010 1 800 555 0199",
+      "119 1 800 555 0199",
+      "810 1 800 555 0199",
+      "990 1 800 555 0199",
+    ] {
+      let card = makeTestCNContact(
+        givenName: "TollFree",
+        familyName: "Shared",
+        phones: [(label: CNLabelWork, value: tollFreeIDD)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        phoneNumberUtility: utility
+      )
+      #expect(compatible.isSuperset(of: ["US", "CA"]))
+      #expect(!compatible.contains("JP"))
+      #expect(!compatible.contains("CU"))
+      #expect(!compatible.contains("RU"))
+      #expect(!compatible.contains("FI"))
+    }
+
+    // 3. Genuine domestic numbers in IT ("010 123456" Genoa), KR ("010 1234 5678"), BR
+    // ("11 98765 4321" / "11987654321"), AZ ("994 50 123 45 67"), and US ("1 800 555 0199") are
+    // completely unaffected and resolve at .high confidence.
+    let domesticSafetyCases:
+      [(raw: String, region: String, expectedE164: String)] = [
+        ("010 123456", "IT", "+39010123456"),
+        ("010 1234 5678", "KR", "+821012345678"),
+        ("11 98765 4321", "BR", "+5511987654321"),
+        ("11987654321", "BR", "+5511987654321"),
+        ("994 50 123 45 67", "AZ", "+994501234567"),
+        ("1 800 555 0199", "US", "+18005550199"),
+      ]
+
+    for domestic in domesticSafetyCases {
+      let card = makeTestCNContact(
+        givenName: "Domestic",
+        familyName: "Safe",
+        phones: [(label: CNLabelPhoneNumberMobile, value: domestic.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: domestic.region,
+        phoneNumberUtility: utility
+      )
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: domestic.region,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.confidence == .high)
+      #expect(resolution.selectedCandidate.regionCode == domestic.region)
+      #expect(resolution.selectedCandidate.e164 == domestic.expectedE164)
+    }
+
+    // 4. Downstream engine parity: DuplicateDetector, CardPolishEngine, and InvalidNumberAnalyzer.
+    let ruDupA = makeTestCNContact(
+      givenName: "Hans",
+      familyName: "Mueller",
+      phones: [(label: CNLabelWork, value: "810 49 30 123456")]
+    )
+    let ruDupB = makeTestCNContact(
+      givenName: "Hans",
+      familyName: "Mueller",
+      phones: [(label: CNLabelWork, value: "+49 30 123456")]
+    )
+    let dupGroups = DuplicateDetector.detectGroups(
+      from: [ruDupA, ruDupB],
+      defaultRegionCode: "RU",
+      phoneNumberUtility: utility
+    )
+    let dupGroup = try #require(dupGroups.first)
+    #expect(dupGroup.confidence == .high)
+
+    let sameCardDup = makeTestCNContact(
+      givenName: "Hans",
+      familyName: "Mueller",
+      phones: [
+        (label: CNLabelOther, value: "810 49 30 123456"),
+        (label: CNLabelWork, value: "+49 30 123456"),
+      ]
+    )
+    let polishItem = try #require(
+      CardPolishEngine.detectItems(
+        from: [sameCardDup],
+        defaultRegionCode: "RU",
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(polishItem.updatedMutableContact.phoneNumbers.count == 1)
+    #expect(polishItem.updatedMutableContact.phoneNumbers[0].value.stringValue == "+49 30 123456")
+
+    let annotatedCases: [(raw: String, region: String, expected: String)] = [
+      ("Work: 810 49 30 123456", "RU", "+49 30 123456"),
+      ("Fax: 990 49 30 123456", "FI", "+49 30 123456"),
+      ("Tel: 010 1 415 555 0100", "JP", "+1 415-555-0100"),
+      ("Home: 119 1 415 555 0100", "CU", "+1 415-555-0100"),
+    ]
+    for annotated in annotatedCases {
+      let card = makeTestCNContact(
+        givenName: "Annotated",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: annotated.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: annotated.region,
+        phoneNumberUtility: utility
+      )
+      let repaired = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: annotated.region,
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      )
+      #expect(repaired.repairAction == .stripLabelAnnotation(formatted: annotated.expected))
+    }
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
