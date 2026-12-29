@@ -1215,7 +1215,12 @@ enum InvalidNumberAnalyzer {
       return "Too short (\(digits.count) \(word))"
     }
 
-    if digits.count > 15 {
+    let effectiveDigitCount = CountryCodeResolver.effectivePostIDDDigitCountForDiagnosis(
+      sanitized: sanitized,
+      rawBody: split.body,
+      rawDigits: digits
+    )
+    if effectiveDigitCount > 15 {
       return "Too long (\(digits.count) digits)"
     }
 

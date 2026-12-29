@@ -1519,9 +1519,11 @@ enum CountryCodeResolver {
     }
 
     let postCCDigits = String(bodyDigits.dropFirst(ccDigits.count))
+    let nationalDigits = parsed.adjustedNationalNumber()
     guard
       !postCCDigits.isEmpty
-        && parsed.adjustedNationalNumber().count <= postCCDigits.count
+        && nationalDigits.count <= postCCDigits.count
+        && (ccDigits.count + nationalDigits.count) <= 15
     else {
       return false
     }
@@ -1603,7 +1605,8 @@ enum CountryCodeResolver {
 
     let parseReadyInput = splitInput.body + extensionSuffix
     let rawDigits = extractASCIIPhoneDigits(from: splitInput.body)
-    guard rawDigits.count >= 5 && rawDigits.count <= 16 else {
+    // E.164 permits up to 15 digits after an IDD exit prefix (up to 8 digits for AU 14XX0011).
+    guard rawDigits.count >= 5 && rawDigits.count <= 23 else {
       return nil
     }
 
@@ -1666,6 +1669,24 @@ enum CountryCodeResolver {
       hasLeadingBracketedGroup: hasLeadingBracketedGroup,
       phoneNumberUtility: phoneNumberUtility
     )
+
+    // Beyond 16 raw digits, only IDD-stripped interpretations (capped at 15 E.164 digits) can be
+    // valid; reject unstripped 17+ digit strings before domestic or out-of-pool evaluation.
+    if rawDigits.count > 16 {
+      guard let iddMatch = nonZeroZeroIDDMatch else {
+        return nil
+      }
+
+      if iddMatch.isOwnedByDefaultRegion {
+        return CountryCodeResolution(
+          selectedCandidate: iddMatch.candidate,
+          candidates: [iddMatch.candidate],
+          confidence: .high
+        )
+      }
+
+      return buildResolution(from: [iddMatch.candidate], forceNeedsReview: true)
+    }
 
     // Guard against <= 7-digit local numbers missing an area code (e.g., US "522-8243") BEFORE
     // testing active-pool foreign countries that allow 7-digit national landlines (e.g., DE +49),
@@ -1980,7 +2001,7 @@ enum CountryCodeResolver {
       && rawDigits.count > 4
     {
       for prefixLen in [3, 4, 5] {
-        guard rawDigits.count - prefixLen >= 7 else {
+        guard rawDigits.count - prefixLen >= 7 && rawDigits.count - prefixLen <= 15 else {
           continue
         }
 
@@ -2024,7 +2045,7 @@ enum CountryCodeResolver {
       }
 
       let without00 = String(rawDigits.dropFirst(2))
-      if !without00.hasPrefix("0"),
+      if without00.count >= 7 && without00.count <= 15 && !without00.hasPrefix("0"),
         let existingIntl = try? phoneNumberUtility.parse(
           "+" + without00,
           withRegion: upper,
@@ -2061,7 +2082,7 @@ enum CountryCodeResolver {
           }
 
           let withoutIDD = String(rawDigits.dropFirst(prefixLen))
-          guard !withoutIDD.hasPrefix("0") else {
+          guard withoutIDD.count >= 7 && withoutIDD.count <= 15 && !withoutIDD.hasPrefix("0") else {
             continue
           }
 
@@ -2598,6 +2619,65 @@ enum CountryCodeResolver {
     return result
   }
 
+  static func effectivePostIDDDigitCountForDiagnosis(
+    sanitized: String,
+    rawBody: String,
+    rawDigits: String
+  ) -> Int {
+    guard
+      !rawDigits.isEmpty,
+      !hasExplicitPlusPrefix(sanitized),
+      !hasLeadingParenthesizedOrBracketedGroup(rawBody)
+    else {
+      return rawDigits.count
+    }
+
+    let rawGroups = extractDigitGroupLengths(from: rawBody)
+    if rawDigits.hasPrefix("00") && !rawDigits.hasPrefix("000") {
+      for prefixLen in [5, 4, 3] {
+        guard rawDigits.count > prefixLen else {
+          continue
+        }
+
+        if rawGroups.count <= 1 || rawGroups.first == prefixLen {
+          let prefix = String(rawDigits.prefix(prefixLen))
+          if knownZeroZeroCarrierIDDPrefixes.contains(prefix) {
+            let postIDD = String(rawDigits.dropFirst(prefixLen))
+            if !postIDD.hasPrefix("0") {
+              return postIDD.count
+            }
+          }
+        }
+      }
+
+      if rawDigits.count > 2, rawGroups.count <= 1 || rawGroups.first == 2 {
+        let postIDD = String(rawDigits.dropFirst(2))
+        if !postIDD.hasPrefix("0") {
+          return postIDD.count
+        }
+      }
+    }
+
+    let maxFallbackLen = min(5, rawDigits.count - 1)
+    if maxFallbackLen >= 3 {
+      for prefixLen in stride(from: maxFallbackLen, through: 3, by: -1) {
+        guard rawGroups.count <= 1 || rawGroups.first == prefixLen else {
+          continue
+        }
+
+        let prefix = String(rawDigits.prefix(prefixLen))
+        if recognizedNonZeroZeroFallbackIDDPrefixes.contains(prefix) {
+          let postIDD = String(rawDigits.dropFirst(prefixLen))
+          if !postIDD.hasPrefix("0") {
+            return postIDD.count
+          }
+        }
+      }
+    }
+
+    return rawDigits.count
+  }
+
   private static func resolveZeroZeroIDDPrefix(
     rawDigits: String,
     rawGroups: [Int],
@@ -2613,19 +2693,20 @@ enum CountryCodeResolver {
       defaultAllowsPlain00 = false
     }
 
-    let plain00Plus = "+" + String(rawDigits.dropFirst(2)) + extensionSuffix
-    let plainCandidate = makeDirectPlusCandidate(
-      plusString: plain00Plus,
-      reason: "International 00 prefix",
-      defaultRegionCode: defaultRegionCode,
-      phoneNumberUtility: phoneNumberUtility
-    )
-
+    let afterPlain00 = String(rawDigits.dropFirst(2))
     var alignedPlainCandidate: CountryCodeCandidate?
-    if let plainCandidate {
-      let plainCCLen = String(plainCandidate.callingCode).count
-      if isPlainZeroZeroOverrideGroupAligned(ccLength: plainCCLen, rawGroups: rawGroups) {
-        alignedPlainCandidate = plainCandidate
+    if afterPlain00.count >= 7 && afterPlain00.count <= 15 && !afterPlain00.hasPrefix("0") {
+      let plain00Plus = "+" + afterPlain00 + extensionSuffix
+      if let plainCandidate = makeDirectPlusCandidate(
+        plusString: plain00Plus,
+        reason: "International 00 prefix",
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        let plainCCLen = String(plainCandidate.callingCode).count
+        if isPlainZeroZeroOverrideGroupAligned(ccLength: plainCCLen, rawGroups: rawGroups) {
+          alignedPlainCandidate = plainCandidate
+        }
       }
     }
 
@@ -2637,6 +2718,7 @@ enum CountryCodeResolver {
       if let match = regex.firstMatch(in: rawDigits, options: [], range: range),
         match.range.length >= 3,
         rawDigits.count - match.range.length >= 7,
+        rawDigits.count - match.range.length <= 15,
         rawGroups.count <= 1 || rawGroups.first == match.range.length
       {
         defaultLongIDDLength = match.range.length
@@ -2695,7 +2777,11 @@ enum CountryCodeResolver {
       firstGroupLen != defaultLongIDDLength
     {
       var leadingGroupIDDCandidate: CountryCodeCandidate?
-      if firstGroupLen >= 3 && firstGroupLen <= 5 && rawDigits.count - firstGroupLen >= 7 {
+      if firstGroupLen >= 3
+        && firstGroupLen <= 5
+        && rawDigits.count - firstGroupLen >= 7
+        && rawDigits.count - firstGroupLen <= 15
+      {
         let leadingPrefix = String(rawDigits.prefix(firstGroupLen))
         if knownZeroZeroCarrierIDDPrefixes.contains(leadingPrefix) {
           let groupPlus = "+" + String(rawDigits.dropFirst(firstGroupLen)) + extensionSuffix
@@ -2870,7 +2956,9 @@ enum CountryCodeResolver {
           }
 
           let afterIDD = String(rawDigits.dropFirst(iddLen))
-          guard !afterIDD.hasPrefix("0") else {
+          guard
+            afterIDD.count >= 7 && afterIDD.count <= 15 && !afterIDD.hasPrefix("0")
+          else {
             continue
           }
 
@@ -2905,7 +2993,9 @@ enum CountryCodeResolver {
         }
 
         let afterIDD = String(rawDigits.dropFirst(iddLen))
-        guard !afterIDD.hasPrefix("0") else {
+        guard
+          afterIDD.count >= 7 && afterIDD.count <= 15 && !afterIDD.hasPrefix("0")
+        else {
           continue
         }
 

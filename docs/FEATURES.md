@@ -82,8 +82,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
   formats, lengthening `nationalPrefixTransformRule`
   (`adjustedNationalNumber().count > postPrefixDigits.count`), multi-leading-zero truncations
   (stripping unparenthesized/unbracketed `00`/`00X`–`00XXX`/`011`/`010`/`810`/`119`/
-  `99[01469]`/`995XX`/default-region IDDs/CC/trunk first; rejecting swallowed explicit IDDs and
-  IDD-stripped non-`+` on parenthesized/bracketed leading groups), and DTMF/vanity/text.
+  `99[01469]`/`995XX`/default-region IDDs/CC/trunk first while enforcing the 15-digit E.164
+  international cap on `countryCode` + `adjustedNationalNumber`; rejecting swallowed explicit IDDs
+  and IDD-stripped non-`+` on parenthesized/bracketed leading groups), and DTMF/vanity/text.
 - `ContactListViewModel.getContacts()` uses `.task` (`loadInitialContactsIfNeeded()`) for
   progressive 50-item initial streaming and atomic swaps via `FetchLoopSession` on reloads
   (`fetchContainers()`, `AddressBookCountryProfile`, `countryCodeItems` `§9`, `invalidContacts`
@@ -137,7 +138,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
      3–6 digits (`0–9`, `*`, `#`, space, `-`; hides inline `"Keep As-Is"`) → **Keep Code** (`§13`).
   6. **Other typos** (in order): `Empty phone number`, `Invalid +0 country prefix`,
      `Phone number range` (`~` with digits both sides, no letters/`:`), `Contains non-phone text`,
-     `Too short (<N> digit[s])` (`< 7`), `Too long (<N> digits)` (`> 15`),
+     `Too short (<N> digit[s])` (`< 7`), `Too long (<N> digits)` (`> 15` post-IDD or unprefixed),
      `Unrecognized number format` + row/**Edit** (`ContactDetailView` with KVO `.done`; `"Notice"`
      alert + refresh if deleted; `AGENTS.md §3`).
 - **Rationale:** Reversible 1-tap fixes avoid `CNContactViewController` churn.
@@ -192,17 +193,21 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `"cleandial.countryCode.pinnedRegionCodes"`) + **Active Countries** (auto-detected + pinned across
   245 ISO territories, ~240+; 38 aliases; swipe `"Remove"` or `"Pin Additional Countries"`; search
   name, ISO, `+callingCode`/bare `+`, or unprefixed `callingCode`).
-- `CountryCodeResolver` (`ignoreType: false`, `§3`, `CountryCodeInference.swift`) gates `5`–`16`
-  digits vs. pool (default, pinned, hints, `+CC`/postal): unparenthesized/unbracketed aligned
-  `00`/`00X`/`00XX`/`00XXX`/`011` and non-`00` IDDs (`internationalPrefix` patterns on
-  `defaultRegionCode` such as `RU`/`BY`/`KZ`/`TJ`/`TM` `810`, `FI`/`AX` `99[01469]`/`995XX`, `JP`
-  `010`, `CU` `119`, `TW` `019`, `IL` `012`–`019`, plus recognized fallback `010`/`810`/`119`/
-  `99[01469]`/`995XX` without auto-checking swallowed domestic strings or colliding with domestic
-  `010`/`119`/`994`; foreign `00...` carrier-IDD vs. ITU `00`, `"US"`/`"CA"` `011` out-of-pool
-  `.mobile` overlap; never parenthesized/bracketed `0...` or 1-digit `0`) and embedded `CC + trunkPrefix + national` (`"0"`, `"1"`, `"06"`, `"8"`, `"80"`, carrier
-  trunks). Rejects mid-group splits and `<= 7`-digit unhinted area-code-less locals unless valid
-  (`ignoreType: false`, unfabricated, international-formattable) across `defaultRegionCode`
-  (`tollFree`, `sharedCost`, `uan`, `pager`, etc.); keeps `isLocalOnlyLengthMissingAreaCode` on
+- `CountryCodeResolver` (`ignoreType: false`, `§3`, `CountryCodeInference.swift`) evaluates `5`–`23`
+  raw digits by stripping unparenthesized/unbracketed aligned `00`/`00X`–`00XXX`/`011` and non-`00`
+  IDDs (`internationalPrefix` patterns on `defaultRegionCode` such as `RU`/`BY`/`KZ`/`TJ`/`TM`
+  `810`, `FI`/`AX` `99[01469]`/`995XX`, `JP` `010`, `CU` `119`, `TW` `019`, `IL` `012`–`019`, `AU`
+  `0011`/`14XX0011`, plus recognized fallback `010`/`810`/`119`/`99[01469]`/`995XX` without
+  auto-checking swallowed domestic strings or colliding with domestic `010`/`119`/`994`; foreign
+  `00...` carrier-IDD vs. ITU `00`, `"US"`/`"CA"` `011` out-of-pool `.mobile` overlap; never
+  parenthesized/bracketed `0...` or 1-digit `0`) up to 15 post-IDD E.164 digits (`17`–`23` total
+  digits rejected before domestic/out-of-pool matching when no valid `<= 15`-digit IDD strip
+  applies), while gating unstripped non-IDD numbers at `5`–`16` digits vs. pool (default, pinned,
+  hints, `+CC`/postal) and embedded `CC + trunkPrefix + national` (`"0"`, `"1"`, `"06"`, `"8"`,
+  `"80"`, carrier trunks). Rejects mid-group splits and `<= 7`-digit unhinted area-code-less locals
+  unless valid (`ignoreType: false`, unfabricated, international-formattable) across
+  `defaultRegionCode` (`tollFree`, `sharedCost`, `uan`, `pager`, etc.); keeps
+  `isLocalOnlyLengthMissingAreaCode` on
   landlines (`.fixedLine` `localOnly` length), while `> 7`-digit locals retain strict `.mobile`
   pool/foreign-hinted matches in `Needs Review` (no unhinted third-country `.high`). If
   `poolCandidates.isEmpty`, scans out-of-pool strict `.mobile` (`>= 9` leading-`0` or `>= 10`

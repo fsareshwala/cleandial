@@ -25409,6 +25409,227 @@ struct CleanupEnhancementsTests {
       #expect(repaired.repairAction == .stripLabelAnnotation(formatted: annotated.expected))
     }
   }
+
+  @Test func long17To23DigitIDDNumbersResolveBeforeDigitCapWhileOverlongNumbersStayInvalid() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    // 1. Valid 17-to-23 digit IDD-prefixed numbers (<= 15 E.164 post-IDD digits) resolve cleanly.
+    let validCases: [(raw: String, defaultRegion: String, expectedRegion: String, expectedE164: String)] = [
+      ("0011 86 138 0013 8000", "AU", "CN", "+8613800138000"),
+      ("00700 44 20 7946 0958", "KR", "GB", "+442079460958"),
+      ("00700 86 138 0013 8000", "KR", "CN", "+8613800138000"),
+      ("00456 44 20 7946 0958", "CO", "GB", "+442079460958"),
+      ("00 43 664 1234567890", "DE", "AT", "+436641234567890"),
+      ("011 43 664 1234567890", "US", "AT", "+436641234567890"),
+      ("810 43 664 1234567890", "RU", "AT", "+436641234567890"),
+      ("00700 43 664 1234567890", "KR", "AT", "+436641234567890"),
+      ("14110011 49 30 123456", "AU", "DE", "+4930123456"),
+      ("14110011 43 664 1234567890", "AU", "AT", "+436641234567890"),
+    ]
+    for testCase in validCases {
+      let card = makeTestCNContact(
+        givenName: "Long",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: testCase.defaultRegion,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.confidence == .high)
+      #expect(resolution.selectedCandidate.regionCode == testCase.expectedRegion)
+      #expect(resolution.selectedCandidate.e164 == testCase.expectedE164)
+    }
+
+    // 2. Recognized foreign long IDD prefixes route to Needs Review instead of resolving silently.
+    let reviewCases: [(raw: String, defaultRegion: String, expectedRegion: String, expectedE164: String)] = [
+      ("00700 44 20 7946 0958", "DE", "GB", "+442079460958"),
+      ("810 43 664 1234567890", "DE", "AT", "+436641234567890"),
+    ]
+    for reviewCase in reviewCases {
+      let card = makeTestCNContact(
+        givenName: "ForeignLong",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: reviewCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: reviewCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let resolution = try #require(
+        CountryCodeResolver.resolve(
+          for: contact,
+          defaultRegionCode: reviewCase.defaultRegion,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(resolution.confidence == .needsReview)
+      #expect(resolution.selectedCandidate.regionCode == reviewCase.expectedRegion)
+      #expect(resolution.selectedCandidate.e164 == reviewCase.expectedE164)
+    }
+
+    // 3. Overlong numbers (> 15 post-IDD E.164 digits or 17+ non-IDD digits) remain Invalid.
+    let invalidCases: [(raw: String, defaultRegion: String, expectedIssue: String)] = [
+      ("00 43 664 12345678901", "DE", "Too long (18 digits)"),
+      ("011 43 664 12345678901", "US", "Too long (19 digits)"),
+      ("810 43 664 12345678901", "RU", "Too long (19 digits)"),
+      ("00700 43 664 12345678901", "KR", "Too long (21 digits)"),
+      ("00 49 30 123456789012", "DE", "Too long (18 digits)"),
+      ("12345678901234567", "US", "Too long (17 digits)"),
+      ("+43 664 12345678901", "DE", "Too long (16 digits)"),
+      ("00700 99 1234 567890", "KR", "Unrecognized number format"),
+      ("(00700) 99 1234 567890", "KR", "Too long (17 digits)"),
+    ]
+    for invalidCase in invalidCases {
+      let card = makeTestCNContact(
+        givenName: "Overlong",
+        familyName: "Invalid",
+        phones: [(label: CNLabelWork, value: invalidCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: invalidCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      if contact.hasExplicitCountryCode {
+        #expect(contact.hasValidPhoneNumber == false)
+      } else {
+        #expect(
+          CountryCodeResolver.resolve(
+            for: contact,
+            defaultRegionCode: invalidCase.defaultRegion,
+            phoneNumberUtility: utility
+          ) == nil
+        )
+      }
+
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: invalidCase.defaultRegion,
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      )
+      #expect(analyzed.diagnosis == invalidCase.expectedIssue)
+    }
+
+    // 4. Overrides, inline label repair, and duplicate detection handle 17-to-20 digit IDDs.
+    let overrideGBCard = makeTestCNContact(
+      givenName: "Override",
+      familyName: "UK",
+      phones: [(label: CNLabelWork, value: "00700 44 20 7946 0958")]
+    )
+    let overrideGBContact = Contact(
+      deviceContact: overrideGBCard,
+      devicePhoneNumber: overrideGBCard.phoneNumbers[0],
+      defaultRegionCode: "DE",
+      phoneNumberUtility: utility
+    )
+    let gbOverride = try #require(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: overrideGBContact,
+        regionCode: "GB",
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(gbOverride.e164 == "+442079460958")
+
+    let overrideATCard = makeTestCNContact(
+      givenName: "Override",
+      familyName: "AT",
+      phones: [(label: CNLabelWork, value: "810 43 664 1234567890")]
+    )
+    let overrideATContact = Contact(
+      deviceContact: overrideATCard,
+      devicePhoneNumber: overrideATCard.phoneNumbers[0],
+      defaultRegionCode: "DE",
+      phoneNumberUtility: utility
+    )
+    let atOverride = try #require(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: overrideATContact,
+        regionCode: "AT",
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(atOverride.e164 == "+436641234567890")
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: overrideATContact,
+        regionCode: "DE",
+        phoneNumberUtility: utility
+      ) == nil
+    )
+
+    let overlongOverrideCard = makeTestCNContact(
+      givenName: "Override",
+      familyName: "TooLong",
+      phones: [(label: CNLabelWork, value: "00 43 664 12345678901")]
+    )
+    let overlongOverrideContact = Contact(
+      deviceContact: overlongOverrideCard,
+      devicePhoneNumber: overlongOverrideCard.phoneNumbers[0],
+      defaultRegionCode: "DE",
+      phoneNumberUtility: utility
+    )
+    #expect(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: overlongOverrideContact,
+        regionCode: "AT",
+        phoneNumberUtility: utility
+      ) == nil
+    )
+
+    let annotatedLongCard = makeTestCNContact(
+      givenName: "Annotated",
+      familyName: "LongIDD",
+      phones: [(label: CNLabelWork, value: "Work: 00700 44 20 7946 0958")]
+    )
+    let annotatedLongContact = Contact(
+      deviceContact: annotatedLongCard,
+      devicePhoneNumber: annotatedLongCard.phoneNumbers[0],
+      defaultRegionCode: "KR",
+      phoneNumberUtility: utility
+    )
+    let repairedLong = InvalidNumberAnalyzer.analyzeSingle(
+      contact: annotatedLongContact,
+      defaultRegionCode: "KR",
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      phoneNumberUtility: utility
+    )
+    #expect(repairedLong.repairAction == .stripLabelAnnotation(formatted: "+44 20 7946 0958"))
+
+    let krDupA = makeTestCNContact(
+      givenName: "Wei",
+      familyName: "Zhang",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "00700 86 138 0013 8000")]
+    )
+    let krDupB = makeTestCNContact(
+      givenName: "Wei",
+      familyName: "Zhang",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+86 138 0013 8000")]
+    )
+    let dupGroups = DuplicateDetector.detectGroups(
+      from: [krDupA, krDupB],
+      defaultRegionCode: "KR",
+      phoneNumberUtility: utility
+    )
+    let dupGroup = try #require(dupGroups.first)
+    #expect(dupGroup.confidence == .high)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
