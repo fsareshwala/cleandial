@@ -341,12 +341,15 @@ and `CountryCatalog.swift`; section **Files** list additions.
     `preservedUppercaseShortTokens` `*J`/acronyms like `"IBM"`, `preservedUppercaseDottedTokens`
     like `"LL.M"`—also uppercased from `all lowercase`) and `all lowercase` (keeping
     non-`givenName`/non-standalone `lowercaseNobiliaryParticles`, `Mc` >= 4 letters, hyphen/
-    apostrophe/comma subtokens, `'s`, dotted credentials like `Ph.D.`/`M.D.`). Splits 1-field
-    `givenName` when `middleName`/`familyName` empty (2-word `Ready to Polish` checked; 3-word
-    `Needs Review` unchecked grouping `lowercaseNobiliaryParticles` + `compoundSurnamePrefixes`
-    [`Mac`, `Mc`, `Saint`, `San`, `Santa`, `St.`/`St`] into `familyName`; skips `,`/`/`/`@`, digits,
-    CJK/Kana/Bopomofo/Hangul, org terms/`L.L.C.`/`P.L.L.C.`/`L.L.P.`/`P.C.`, matching
-    `organizationName`, honorifics, `M.D.`/`Ph.D.`/`D.D.S.`, hyphenated surnames).
+    hyphen/apostrophe/comma subtokens, `'s`, dotted credentials like `Ph.D.`/`M.D.`). Splits 1-field
+    `givenName` when `middleName`/`familyName` empty (standard 2-word `Ready to Polish` checked;
+    2-word leading `lowercaseNobiliaryParticles` or `compoundSurnamePrefixes` moves together into
+    `familyName` under `Needs Review` unchecked with badge `"Move to last name"`, keeping particle
+    casing; 3-word `Needs Review` unchecked grouping `lowercaseNobiliaryParticles` +
+    `compoundSurnamePrefixes` [`Mac`, `Mc`, `Saint`, `San`, `Santa`, `St.`/`St`] into `familyName`;
+    skips `,`/`/`/`@`, digits, CJK/Kana/Bopomofo/Hangul, org terms/`L.L.C.`/`P.L.L.C.`/`L.L.P.`/
+    `P.C.`, matching `organizationName`, honorifics, `M.D.`/`Ph.D.`/`D.D.S.`, hyphenated
+    surnames).
 - **Rationale:** Cleans card clutter without churning CamelCase emails, NANP labels, initials.
 - **Files:** `CardHygieneEngine.swift`, `CardHygieneSectionViews.swift`.
 

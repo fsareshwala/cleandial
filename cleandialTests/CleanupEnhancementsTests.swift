@@ -25630,6 +25630,96 @@ struct CleanupEnhancementsTests {
     let dupGroup = try #require(dupGroups.first)
     #expect(dupGroup.confidence == .high)
   }
+
+  @Test func twoWordCompoundSurnamesAndParticlesInGivenNameRouteToReview() throws {
+    // 1. Two-word nobiliary-particle and compound-surname entries in givenName move together
+    // into familyName at Needs Review instead of splitting into First + Last at .high confidence.
+    let givenCases: [(rawGiven: String, expectedFamily: String)] = [
+      ("van Damme", "van Damme"),
+      ("de Gaulle", "de Gaulle"),
+      ("von Neumann", "von Neumann"),
+      ("del Toro", "del Toro"),
+      ("di Caprio", "di Caprio"),
+      ("la Salle", "la Salle"),
+      ("VAN DAMME", "van Damme"),
+      ("van damme", "van Damme"),
+      ("DE GAULLE", "de Gaulle"),
+      ("St. Clair", "St. Clair"),
+      ("St Clair", "St Clair"),
+      ("ST. CLAIR", "St. Clair"),
+      ("st. clair", "St. Clair"),
+      ("Mc Donald", "Mc Donald"),
+      ("MC DONALD", "Mc Donald"),
+      ("mc donald", "Mc Donald"),
+      ("Mac Arthur", "Mac Arthur"),
+      ("MAC ARTHUR", "Mac Arthur"),
+      ("San Jose", "San Jose"),
+      ("Santa Cruz", "Santa Cruz"),
+    ]
+    for testCase in givenCases {
+      let card = makeTestCNContact(
+        givenName: testCase.rawGiven,
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0190")]
+      )
+      let items = CardPolishEngine.detectItems(from: [card], defaultRegionCode: "US")
+      #expect(items.count == 1)
+      let item = try #require(items.first)
+      #expect(item.needsReview)
+      #expect(!item.isChecked)
+      #expect(item.updatedMutableContact.givenName.isEmpty)
+      #expect(item.updatedMutableContact.middleName.isEmpty)
+      #expect(item.updatedMutableContact.familyName == testCase.expectedFamily)
+      #expect(item.changes.map(\.id) == ["split-name"])
+      #expect(item.changes.first?.badge == "Move to last name")
+      #expect(item.changes.first?.beforeSummary == "First: \(testCase.rawGiven)")
+      #expect(item.changes.first?.afterSummary == "Last: \(testCase.expectedFamily)")
+    }
+
+    // 2. Family-name-only mixed-case cards stay untouched; ALL-CAPS/lowercase normalize at .high.
+    let cleanFamilyCases = ["de Gaulle", "van Damme", "St. Clair", "Mc Donald"]
+    let cleanFamilyCards = cleanFamilyCases.map { family in
+      return makeTestCNContact(
+        familyName: family,
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0191")]
+      )
+    }
+    #expect(CardPolishEngine.detectItems(from: cleanFamilyCards, defaultRegionCode: "US").isEmpty)
+
+    let normalizedFamilyCases: [(rawFamily: String, expectedFamily: String)] = [
+      ("DE GAULLE", "de Gaulle"),
+      ("VAN DAMME", "van Damme"),
+      ("van damme", "van Damme"),
+      ("ST. CLAIR", "St. Clair"),
+      ("MC DONALD", "Mc Donald"),
+    ]
+    for testCase in normalizedFamilyCases {
+      let card = makeTestCNContact(
+        familyName: testCase.rawFamily,
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0192")]
+      )
+      let items = CardPolishEngine.detectItems(from: [card], defaultRegionCode: "US")
+      #expect(items.count == 1)
+      let item = try #require(items.first)
+      #expect(item.isReadyToApply)
+      #expect(item.isChecked)
+      #expect(item.updatedMutableContact.givenName.isEmpty)
+      #expect(item.updatedMutableContact.familyName == testCase.expectedFamily)
+    }
+
+    // 3. Ordinary two-word givenName strings continue splitting at .high confidence.
+    let regularTwoWord = makeTestCNContact(
+      givenName: "julian alvarez",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0193")]
+    )
+    let regularItem = try #require(
+      CardPolishEngine.detectItems(from: [regularTwoWord], defaultRegionCode: "US").first
+    )
+    #expect(regularItem.isReadyToApply)
+    #expect(regularItem.isChecked)
+    #expect(regularItem.updatedMutableContact.givenName == "Julian")
+    #expect(regularItem.updatedMutableContact.familyName == "Alvarez")
+    #expect(regularItem.changes.first?.badge == "Split first & last name")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

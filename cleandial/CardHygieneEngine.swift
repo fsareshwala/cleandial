@@ -1097,14 +1097,25 @@ enum CardPolishEngine {
 
     var changes: [CardPolishChange] = []
     if didSplitSingleField {
-      changes.append(
-        CardPolishChange(
-          id: "split-name",
-          badge: "Split first & last name",
-          beforeSummary: beforeName,
-          afterSummary: afterName
+      if casedGiven.isEmpty && !casedFamily.isEmpty {
+        changes.append(
+          CardPolishChange(
+            id: "split-name",
+            badge: "Move to last name",
+            beforeSummary: "First: \(beforeName)",
+            afterSummary: "Last: \(casedFamily)"
+          )
         )
-      )
+      } else {
+        changes.append(
+          CardPolishChange(
+            id: "split-name",
+            badge: "Split first & last name",
+            beforeSummary: beforeName,
+            afterSummary: afterName
+          )
+        )
+      }
     } else if casedGiven != newGiven || casedMiddle != newMiddle || casedFamily != newFamily {
       changes.append(
         CardPolishChange(
@@ -1211,18 +1222,20 @@ enum CardPolishEngine {
     }
 
     if words.count == 2 {
+      if isCompoundSurnameOrParticlePrefix(words[0]) {
+        return (
+          given: "",
+          middle: "",
+          family: "\(words[0]) \(words[1])",
+          requiresReview: true
+        )
+      }
+
       return (given: words[0], middle: "", family: words[1], requiresReview: false)
     }
 
     // Three-word single-field names (e.g. "John Paul Smith", "Maria de Cruz", or "Camille St. Clair")
-    let middleStripped = CountryCodeResolver.trimInvisibleAndWhitespace(
-      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(words[1])
-    )
-      .trimmingCharacters(in: .punctuationCharacters)
-      .lowercased()
-    if lowercaseNobiliaryParticles.contains(middleStripped)
-      || compoundSurnamePrefixes.contains(middleStripped)
-    {
+    if isCompoundSurnameOrParticlePrefix(words[1]) {
       return (
         given: words[0],
         middle: "",
@@ -1232,6 +1245,21 @@ enum CardPolishEngine {
     }
 
     return (given: words[0], middle: words[1], family: words[2], requiresReview: true)
+  }
+
+  private static func isCompoundSurnameOrParticlePrefix(_ word: String) -> Bool {
+    let stripped = CountryCodeResolver.trimInvisibleAndWhitespace(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(word)
+    )
+      .trimmingCharacters(in: .punctuationCharacters)
+      .lowercased()
+    if lowercaseNobiliaryParticles.contains(stripped)
+      || compoundSurnamePrefixes.contains(stripped)
+    {
+      return true
+    } else {
+      return false
+    }
   }
 
   /// Returns true for CJK Unified/Compatibility Ideographs, Hiragana, Katakana, Bopomofo, and
