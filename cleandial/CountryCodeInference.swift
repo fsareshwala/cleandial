@@ -2631,7 +2631,9 @@ enum CountryCodeResolver {
   static func effectivePostIDDDigitCountForDiagnosis(
     sanitized: String,
     rawBody: String,
-    rawDigits: String
+    rawDigits: String,
+    defaultRegionCode: String? = nil,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Int {
     guard
       !rawDigits.isEmpty,
@@ -2667,20 +2669,17 @@ enum CountryCodeResolver {
       }
     }
 
-    let maxFallbackLen = min(5, rawDigits.count - 1)
-    if maxFallbackLen >= 3 {
-      for prefixLen in stride(from: maxFallbackLen, through: 3, by: -1) {
-        guard rawGroups.count <= 1 || rawGroups.first == prefixLen else {
-          continue
-        }
-
-        let prefix = String(rawDigits.prefix(prefixLen))
-        if recognizedNonZeroZeroFallbackIDDPrefixes.contains(prefix) {
-          let postIDD = String(rawDigits.dropFirst(prefixLen))
-          if !postIDD.hasPrefix("0") {
-            return postIDD.count
-          }
-        }
+    let matches = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: rawDigits,
+      rawGroups: rawGroups,
+      minPostIDDDigits: 1,
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    for match in matches {
+      let postIDD = String(rawDigits.dropFirst(match.prefix.count))
+      if !postIDD.hasPrefix("0") {
+        return postIDD.count
       }
     }
 

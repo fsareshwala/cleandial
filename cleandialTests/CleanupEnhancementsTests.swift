@@ -26145,6 +26145,69 @@ struct CleanupEnhancementsTests {
       #expect(updated.isChecked)
     }
   }
+
+  @Test func diagnoseUnparseableReasonRecognizesDefaultRegionAndLongIDDPrefixes() {
+    let utility = PhoneNumberUtility()
+
+    let cases: [(raw: String, defaultRegion: String, expectedDiagnosis: String)] = [
+      // Owning defaultRegionCode non-fallback and 6-8 digit IDDs with <= 15 post-IDD digits
+      ("14110011 99 1234 567890", "AU", "Unrecognized number format"),
+      ("000 99 123456 789012", "KE", "Unrecognized number format"),
+      ("000 99 123456 789012", "TZ", "Unrecognized number format"),
+      ("000 99 123456 789012", "UG", "Unrecognized number format"),
+      ("019 99 123456 789012", "TW", "Unrecognized number format"),
+      ("018 99 123456 789012", "SG", "Unrecognized number format"),
+      ("012 99 123456 789012", "IL", "Unrecognized number format"),
+      ("1230 99 123456 789012", "CL", "Unrecognized number format"),
+      ("00456 99 123456 789012", "CO", "Unrecognized number format"),
+
+      // Non-owning / parenthesized / ungrouped fallback / leading-zero post-IDD cases
+      ("000 99 123456 789012", "US", "Too long (17 digits)"),
+      ("000 99 123456 789012", "SG", "Too long (17 digits)"),
+      ("000 99 123456 789012", "DE", "Too long (17 digits)"),
+      ("14110011 99 1234 567890", "US", "Too long (20 digits)"),
+      ("(000) 99 123456 789012", "KE", "Too long (17 digits)"),
+      ("(14110011) 99 1234 567890", "AU", "Too long (20 digits)"),
+      ("01049301234567890", "KR", "Too long (17 digits)"),
+      ("010 99123456789012", "US", "Too long (17 digits)"),
+      ("010 99 123456 789012", "US", "Unrecognized number format"),
+      ("000 09 12345678901234", "KE", "Too long (19 digits)"),
+
+      // Genuinely > 15 post-IDD digits remain "Too long (... digits)"
+      ("14110011 43 664 12345678901", "AU", "Too long (24 digits)"),
+      ("000 43 664 12345678901", "KE", "Too long (19 digits)"),
+      ("019 43 664 12345678901", "TW", "Too long (19 digits)"),
+      ("018 43 664 12345678901", "SG", "Too long (19 digits)"),
+      ("1230 43 664 12345678901", "CL", "Too long (20 digits)"),
+      ("012 43 664 12345678901", "IL", "Too long (19 digits)"),
+      ("00456 43 664 12345678901", "CO", "Too long (21 digits)"),
+    ]
+
+    for testCase in cases {
+      let card = makeTestCNContact(
+        givenName: "Invalid",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let analyzed = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      )
+      #expect(
+        analyzed.diagnosis == testCase.expectedDiagnosis,
+        "Expected \(testCase.expectedDiagnosis) for '\(testCase.raw)' in \(testCase.defaultRegion), got \(analyzed.diagnosis)"
+      )
+    }
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

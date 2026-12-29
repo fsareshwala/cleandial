@@ -138,9 +138,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
      3–6 digits (`0–9`, `*`, `#`, space, `-`; hides inline `"Keep As-Is"`) → **Keep Code** (`§13`).
   6. **Other typos** (in order): `Empty phone number`, `Invalid +0 country prefix`,
      `Phone number range` (`~` with digits both sides, no letters/`:`), `Contains non-phone text`,
-     `Too short (<N> digit[s])` (`< 7`), `Too long (<N> digits)` (`> 15` post-IDD or unprefixed),
-     `Unrecognized number format` + row/**Edit** (`ContactDetailView` with KVO `.done`; `"Notice"`
-     alert + refresh if deleted; `AGENTS.md §3`).
+     `Too short (<N> digit[s])` (`< 7`), `Too long (<N> digits)` (`> 15` post-IDD or unprefixed;
+     reuses `defaultRegionCode`-owned `"000"`/carrier/`6–8`-digit IDDs and `>= 3`-group fallback
+     IDDs), `Unrecognized number format` + row/**Edit** (`ContactDetailView` with KVO `.done`;
+     `"Notice"` alert + refresh if deleted; `AGENTS.md §3`).
 - **Rationale:** Reversible 1-tap fixes avoid `CNContactViewController` churn.
 - **Files:** `InvalidNumberRepairEngine.swift`, `CountryCodeInference.swift`,
   `CardHygieneSectionViews.swift`, `ContactDetailView.swift`.

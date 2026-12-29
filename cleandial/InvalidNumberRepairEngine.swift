@@ -159,7 +159,11 @@ enum InvalidNumberAnalyzer {
     }
 
     // 5. General unparseable number with specific diagnostic hint.
-    let diagnosis = diagnoseUnparseableReason(raw)
+    let diagnosis = diagnoseUnparseableReason(
+      raw,
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility
+    )
     return InvalidNumberItem(
       id: contact.id,
       contact: contact,
@@ -1182,7 +1186,11 @@ enum InvalidNumberAnalyzer {
     }
   }
 
-  private static func diagnoseUnparseableReason(_ raw: String) -> String {
+  private static func diagnoseUnparseableReason(
+    _ raw: String,
+    defaultRegionCode: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> String {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
     if sanitized.isEmpty {
       return "Empty phone number"
@@ -1218,7 +1226,9 @@ enum InvalidNumberAnalyzer {
     let effectiveDigitCount = CountryCodeResolver.effectivePostIDDDigitCountForDiagnosis(
       sanitized: sanitized,
       rawBody: split.body,
-      rawDigits: digits
+      rawDigits: digits,
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility
     )
     if effectiveDigitCount > 15 {
       return "Too long (\(digits.count) digits)"
