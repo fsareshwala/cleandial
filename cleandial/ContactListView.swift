@@ -1266,7 +1266,10 @@ struct ContactListView: View {
   }
 
   private func openOverridePicker(for item: CountryCodeItem) {
-    let allowed = CountryCodeResolver.compatibleOverrideRegionCodes(for: item.contact)
+    let allowed = CountryCodeResolver.compatibleOverrideRegionCodes(
+      for: item.contact,
+      defaultRegionCode: viewModel.defaultCountryRegionCode
+    )
     countryPickerTarget = .itemOverride(
       itemID: item.id,
       allowedRegionCodes: allowed.union(item.candidates.map(\.regionCode))

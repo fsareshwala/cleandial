@@ -5262,14 +5262,32 @@ struct CleanupEnhancementsTests {
         familyName: "TollFree",
         phones: [(label: CNLabelWork, value: nanpIDDRaw)]
       )
-      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US"
+      )
+      let overrideDefaultRegion: String?
+      if nanpIDDRaw == "01118005550199" {
+        overrideDefaultRegion = "US"
+      } else {
+        overrideDefaultRegion = nil
+      }
+
       let caCandidate = try #require(
-        CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: "CA")
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: "CA",
+          defaultRegionCode: overrideDefaultRegion
+        )
       )
       #expect(caCandidate.regionCode == "CA")
       #expect(caCandidate.e164 == "+18005550199")
 
-      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(for: contact)
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: overrideDefaultRegion
+      )
       #expect(compatible.isSuperset(of: ["US", "CA"]))
     }
 
@@ -5308,16 +5326,34 @@ struct CleanupEnhancementsTests {
         familyName: "Islands",
         phones: [(label: CNLabelWork, value: ukIDDRaw)]
       )
-      let contact = Contact(deviceContact: card, devicePhoneNumber: card.phoneNumbers[0])
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US"
+      )
+      let overrideDefaultRegion: String?
+      if ukIDDRaw == "011448007351234" {
+        overrideDefaultRegion = "US"
+      } else {
+        overrideDefaultRegion = nil
+      }
+
       for region in ["JE", "GG"] {
         let candidate = try #require(
-          CountryCodeResolver.makeOverrideCandidate(for: contact, regionCode: region)
+          CountryCodeResolver.makeOverrideCandidate(
+            for: contact,
+            regionCode: region,
+            defaultRegionCode: overrideDefaultRegion
+          )
         )
         #expect(candidate.regionCode == region)
         #expect(candidate.e164 == "+448007351234")
       }
 
-      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(for: contact)
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: overrideDefaultRegion
+      )
       #expect(compatible.isSuperset(of: ["GB", "JE", "GG"]))
     }
 
@@ -25885,6 +25921,228 @@ struct CleanupEnhancementsTests {
       #expect(resolution.confidence == .needsReview)
       #expect(resolution.selectedCandidate.regionCode == fallbackCase.expectedRegion)
       #expect(resolution.selectedCandidate.e164 == fallbackCase.expectedE164)
+    }
+  }
+
+  @MainActor
+  @Test
+  func defaultRegionCodeOwnedIDDOverridesAndCompatibleRegionsWorkEndToEnd() async throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    // 1. Overriding default-region-owned IDD toll-free numbers ("018", "019", "000", "14110011",
+    // "1230", "00456", "012") to "CA" succeeds cleanly both grouped and ungrouped.
+    let caOverrideCases: [(raw: String, defaultRegion: String)] = [
+      ("018 1 800 555 0199", "SG"),
+      ("01818005550199", "SG"),
+      ("019 1 800 555 0199", "TW"),
+      ("000 1 800 555 0199", "KE"),
+      ("00018005550199", "KE"),
+      ("14110011 1 800 555 0199", "AU"),
+      ("1411001118005550199", "AU"),
+      ("1230 1 800 555 0199", "CL"),
+      ("123018005550199", "CL"),
+      ("00456 1 800 555 0199", "CO"),
+      ("012 1 800 555 0199", "IL"),
+    ]
+
+    for testCase in caOverrideCases {
+      let card = makeTestCNContact(
+        givenName: "OwnedIDD",
+        familyName: "SharedTollFree",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let caCandidate = try #require(
+        CountryCodeResolver.makeOverrideCandidate(
+          for: contact,
+          regionCode: "CA",
+          defaultRegionCode: testCase.defaultRegion,
+          phoneNumberUtility: utility
+        )
+      )
+      #expect(caCandidate.regionCode == "CA")
+      #expect(caCandidate.e164 == "+18005550199")
+
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      #expect(compatible.isSuperset(of: ["US", "CA"]))
+      #expect(!compatible.contains(testCase.defaultRegion))
+      #expect(!compatible.contains("DE"))
+    }
+
+    // 2. compatibleOverrideRegionCodes returns the exact dialed target/shared-calling-code regions
+    // (and excludes swallowed domestic mismatches) for non-fallback and 6-8 digit IDD numbers.
+    let compatibleCases:
+      [(
+        raw: String,
+        defaultRegion: String,
+        expectedExact: Set<String>,
+        expectedE164: String
+      )] = [
+        ("018 44 20 7946 0958", "SG", ["GB"], "+442079460958"),
+        ("000 44 20 7946 0958", "KE", ["GB"], "+442079460958"),
+        ("14110011 49 30 123456", "AU", ["DE"], "+4930123456"),
+        ("1230 1 415 555 0100", "CL", ["US"], "+14155550100"),
+        ("019 49 30 123456", "TW", ["DE"], "+4930123456"),
+        ("018 49 30 123456", "SG", ["DE"], "+4930123456"),
+      ]
+
+    for testCase in compatibleCases {
+      let card = makeTestCNContact(
+        givenName: "Compatible",
+        familyName: "IDD",
+        phones: [(label: CNLabelWork, value: testCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      #expect(compatible == testCase.expectedExact)
+
+      for targetRegion in testCase.expectedExact {
+        let overrideCandidate = try #require(
+          CountryCodeResolver.makeOverrideCandidate(
+            for: contact,
+            regionCode: targetRegion,
+            defaultRegionCode: testCase.defaultRegion,
+            phoneNumberUtility: utility
+          )
+        )
+        #expect(overrideCandidate.e164 == testCase.expectedE164)
+      }
+    }
+
+    // Ungrouped SG "01849301234" strips "018" for DE ("+49301234", not swallowed "+491849301234")
+    // while still permitting genuine domestic 018 mobile matches (such as KR/BD).
+    let ungroupedSGToDECard = makeTestCNContact(
+      givenName: "Ungrouped",
+      familyName: "SGIDD",
+      phones: [(label: CNLabelWork, value: "01849301234")]
+    )
+    let ungroupedSGToDEContact = Contact(
+      deviceContact: ungroupedSGToDECard,
+      devicePhoneNumber: ungroupedSGToDECard.phoneNumbers[0],
+      defaultRegionCode: "SG",
+      phoneNumberUtility: utility
+    )
+    let sgToDEOverride = try #require(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: ungroupedSGToDEContact,
+        regionCode: "DE",
+        defaultRegionCode: "SG",
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(sgToDEOverride.e164 == "+49301234")
+    #expect(
+      CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: ungroupedSGToDEContact,
+        defaultRegionCode: "SG",
+        phoneNumberUtility: utility
+      ).contains("DE")
+    )
+
+    // 3. Unformatted/2-group domestic numbers in non-owning regions never strip IDD prefixes into
+    // DE ("+4930123" / "+49301234") via makeOverrideCandidate or compatibleOverrideRegionCodes.
+    let nonOwningDomesticCases: [(raw: String, defaultRegion: String, hijackedDEE164: String)] = [
+      ("01049301234", "KR", "+49301234"),
+      ("11949301234", "BR", "+49301234"),
+      ("8104930123", "US", "+4930123"),
+      ("01149301234", "EG", "+49301234"),
+      ("9904930123", "IN", "+4930123"),
+      ("810 4930123", "US", "+4930123"),
+      ("010 49301234", "IT", "+49301234"),
+    ]
+    for domesticCase in nonOwningDomesticCases {
+      let card = makeTestCNContact(
+        givenName: "NonOwning",
+        familyName: "Domestic",
+        phones: [(label: CNLabelPhoneNumberMobile, value: domesticCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: domesticCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let deOverride = CountryCodeResolver.makeOverrideCandidate(
+        for: contact,
+        regionCode: "DE",
+        defaultRegionCode: domesticCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      #expect(deOverride?.e164 != domesticCase.hijackedDEE164)
+
+      let compatible = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: domesticCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      #expect(compatible.contains(domesticCase.defaultRegion))
+      if domesticCase.defaultRegion != "US" && domesticCase.defaultRegion != "IN" {
+        #expect(!compatible.contains("DE"))
+      }
+    }
+
+    // 4. End-to-end ContactListViewModel.selectCountryCode overrides all default-region-owned IDD
+    // numbers ("018", "019", "000", "14110011", "1230") to "CA" cleanly without error.
+    let viewModelCases: [(raw: String, defaultRegion: String)] = [
+      ("018 1 800 555 0199", "SG"),
+      ("019 1 800 555 0199", "TW"),
+      ("000 1 800 555 0199", "KE"),
+      ("14110011 1 800 555 0199", "AU"),
+      ("1230 1 800 555 0199", "CL"),
+    ]
+    for vmCase in viewModelCases {
+      let defaults = makeIsolatedDefaults()
+      let prefs = CountryCodePreferences(userDefaults: defaults)
+      prefs.saveDefaultRegionCode(vmCase.defaultRegion)
+      let store = EnhancementMockStore()
+      let card = makeTestCNContact(
+        givenName: "ViewModel",
+        familyName: "IDDOverride",
+        phones: [(label: CNLabelWork, value: vmCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: vmCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      store.allRecords = [.phoneEntry(contact)]
+
+      let viewModel = ContactListViewModel(
+        contactStore: store,
+        preferences: prefs,
+        ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+        loadOnInit: false
+      )
+      await viewModel.getContacts()
+
+      let item = try #require(viewModel.countryCodeItems.first)
+      viewModel.selectCountryCode("CA", for: item.id)
+      #expect(viewModel.operationErrorMessage == nil)
+
+      let updated = try #require(viewModel.countryCodeItems.first)
+      #expect(updated.selectedCandidate.regionCode == "CA")
+      #expect(updated.selectedCandidate.e164 == "+18005550199")
+      #expect(updated.isUserOverridden)
+      #expect(updated.isChecked)
     }
   }
 }

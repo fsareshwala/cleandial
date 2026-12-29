@@ -220,7 +220,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
   pool tie-breaker): **Needs Review** (unchecked, `< 25`-pt margin, `NeedsReviewCountryCodeRowView`:
   `<flag> +<CC>` / `Other…`) vs. **Ready to Add** (checked, unique/`>= 25` margin,
   `ReadyCountryCodeRowView`: single `reason`, `<flag> +<CC> ▾` override via filtered
-  `CountryPickerSheet`, Italy `+39` `0`-retention, promoting to `Ready to Add`, validating
+  `CountryPickerSheet` (threading `defaultRegionCode` into `makeOverrideCandidate` /
+  `compatibleOverrideRegionCodes` / `isSwallowedExplicitRecognizedIDD` for all default-region IDDs
+  such as `"000"`, `"018"`, `"019"`, `"012"`–`"017"`, `"14110011"`, `"1230"`, and `"00456"`), Italy
+  `+39` `0`-retention, promoting to `Ready to Add`, validating
   `+`/`(+CC)`/`+(CC)`/`[+CC]`/`+[CC]` and aligned `00`–`00XXX`/`00CC`/`011`/non-`00` IDDs without
   mid-group slicing; `"Notice"` alert if invalid). `"Add Country Code to N Numbers"` saves
   `.international` via `ContactStoreService.savePhoneNumberUpdates(_:)`, collapsing same-card `+`

@@ -1268,7 +1268,8 @@ final class ContactListViewModel {
       countryCodeItems[index].selectedCandidate = existingMatch
     } else if let overrideCandidate = CountryCodeResolver.makeOverrideCandidate(
       for: countryCodeItems[index].contact,
-      regionCode: upper
+      regionCode: upper,
+      defaultRegionCode: defaultCountryRegionCode
     ) {
       countryCodeItems[index].selectedCandidate = overrideCandidate
     } else {
