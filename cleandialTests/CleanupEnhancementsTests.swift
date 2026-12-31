@@ -33473,9 +33473,9 @@ struct DeferredThumbnailFetchTests {
       ]
     )
 
-    // 1. Disjoint batched multi-merge: 0 single fetches, 2 survivor batch fetches (no-photo / photo),
-    //    1 prefetched existence batch fetch (skipping missing survivor's absorbed IDs), plus
-    //    recreateContacts's own existence fetch for the missing survivor.
+    // 1. Disjoint batched multi-merge: baseFetchKeys and idOnlyKeys are batch-prefetched (skipping
+    //    missing survivor's absorbed IDs), while photoFetchKeys are fetched lazily per
+    //    photoWasDonated merge instead of bulk-prefetched across the entire batch.
     let disjointBackend = PrefetchTrackingUndoBackend(batched: true)
     disjointBackend.storedContactsByID[survivorPlain.identifier] = survivorPlain
     disjointBackend.storedContactsByID[survivorPhoto.identifier] = survivorPhoto
@@ -33490,20 +33490,19 @@ struct DeferredThumbnailFetchTests {
     #expect(disjointResult.recreatedIdentifierMap[absorbedExisting.identifier] == "existing-active")
     #expect(disjointResult.recreatedIdentifierMap[absorbedMissing.identifier] != nil)
     #expect(disjointResult.recreatedIdentifierMap[absorbedForMissingSurvivor.identifier] != nil)
-    #expect(disjointBackend.singleFetchCalls.isEmpty)
-    #expect(disjointBackend.batchFetchCalls.count == 4)
+    #expect(disjointBackend.singleFetchCalls.count == 1)
+    #expect(disjointBackend.singleFetchCalls[0].id == survivorPhoto.identifier)
+    #expect(disjointBackend.singleFetchCalls[0].hasImageKey == true)
+    #expect(disjointBackend.batchFetchCalls.count == 3)
     #expect(disjointBackend.batchFetchCalls[0].hasImageKey == false)
     #expect(disjointBackend.batchFetchCalls[0].isIDOnly == false)
     #expect(
       Set(disjointBackend.batchFetchCalls[0].ids)
         == Set([survivorPlain.identifier, survivorMissing.identifier])
     )
-    #expect(disjointBackend.batchFetchCalls[1].hasImageKey == true)
-    #expect(disjointBackend.batchFetchCalls[1].isIDOnly == false)
-    #expect(disjointBackend.batchFetchCalls[1].ids == [survivorPhoto.identifier])
-    #expect(disjointBackend.batchFetchCalls[2].isIDOnly == true)
+    #expect(disjointBackend.batchFetchCalls[1].isIDOnly == true)
     #expect(
-      Set(disjointBackend.batchFetchCalls[2].ids)
+      Set(disjointBackend.batchFetchCalls[1].ids)
         == Set([
           "existing-active",
           absorbedExisting.identifier,
@@ -33511,9 +33510,9 @@ struct DeferredThumbnailFetchTests {
           absorbedMissing.identifier,
         ])
     )
-    #expect(disjointBackend.batchFetchCalls[3].isIDOnly == true)
+    #expect(disjointBackend.batchFetchCalls[2].isIDOnly == true)
     #expect(
-      Set(disjointBackend.batchFetchCalls[3].ids)
+      Set(disjointBackend.batchFetchCalls[2].ids)
         == Set(["orphan-active", absorbedForMissingSurvivor.identifier])
     )
 
@@ -33545,8 +33544,12 @@ struct DeferredThumbnailFetchTests {
     )
     #expect(overlapResult.succeededCount == 2)
     #expect(overlapResult.failedCount == 0)
-    #expect(overlapBackend.singleFetchCalls.map(\.id) == [survivorPlain.identifier])
+    #expect(
+      overlapBackend.singleFetchCalls.map(\.id)
+        == [survivorPlain.identifier, survivorPhoto.identifier]
+    )
     #expect(overlapBackend.singleFetchCalls[0].hasImageKey == false)
+    #expect(overlapBackend.singleFetchCalls[1].hasImageKey == true)
     #expect(
       overlapBackend.batchFetchCalls.contains(where: { call in
         return call.isIDOnly && Set(call.ids) == Set([survivorPlain.identifier])

@@ -1860,7 +1860,6 @@ struct ContactStoreService: ContactStoreProviding {
     let photoFetchKeys = baseFetchKeys + [CNContactImageDataKey as any CNKeyDescriptor]
     let validContainers = backend.validContainerIdentifiers()
     var prefetchedSurvivorsWithoutPhoto: [String: CNContact] = [:]
-    var prefetchedSurvivorsWithPhoto: [String: CNContact] = [:]
     var prefetchedSurvivorQueryIDs: Set<String> = []
     var prefetchedExistingByID: [String: CNContact] = [:]
     var prefetchedExistenceQueryIDs: Set<String> = []
@@ -1885,23 +1884,20 @@ struct ContactStoreService: ContactStoreProviding {
         }
       }
 
+      // Skip bulk-prefetching photo-donated survivors (CNContactImageDataKey) to avoid holding
+      // full-resolution photos for an entire undo batch in memory simultaneously.
       var survivorIDsWithoutPhoto: [String] = []
-      var survivorIDsWithPhoto: [String] = []
       for merge in merges {
         let survivorID = merge.survivorTargetIdentifier
         guard
+          !merge.photoWasDonated,
           survivorFrequency[survivorID] == 1,
           absorbedMergeCountByID[survivorID] == nil
         else {
           continue
         }
 
-        if merge.photoWasDonated {
-          survivorIDsWithPhoto.append(survivorID)
-        } else {
-          survivorIDsWithoutPhoto.append(survivorID)
-        }
-
+        survivorIDsWithoutPhoto.append(survivorID)
         prefetchedSurvivorQueryIDs.insert(survivorID)
       }
 
@@ -1912,27 +1908,13 @@ struct ContactStoreService: ContactStoreProviding {
         )
       }
 
-      if !survivorIDsWithPhoto.isEmpty {
-        prefetchedSurvivorsWithPhoto = backend.fetchStoredContacts(
-          withIdentifiers: survivorIDsWithPhoto,
-          keysToFetch: photoFetchKeys
-        )
-      }
-
       var allExistenceIDs: [String] = []
       for merge in merges {
         let survivorID = merge.survivorTargetIdentifier
-        if prefetchedSurvivorQueryIDs.contains(survivorID) {
-          let prefetchedSurvivor: CNContact?
-          if merge.photoWasDonated {
-            prefetchedSurvivor = prefetchedSurvivorsWithPhoto[survivorID]
-          } else {
-            prefetchedSurvivor = prefetchedSurvivorsWithoutPhoto[survivorID]
-          }
-
-          if prefetchedSurvivor == nil {
-            continue
-          }
+        if prefetchedSurvivorQueryIDs.contains(survivorID),
+          prefetchedSurvivorsWithoutPhoto[survivorID] == nil
+        {
+          continue
         }
 
         for item in merge.absorbedSnapshots {
@@ -1979,14 +1961,14 @@ struct ContactStoreService: ContactStoreProviding {
         }
 
         let liveSurvivorCandidate: CNContact?
-        if prefetchedSurvivorQueryIDs.contains(merge.survivorTargetIdentifier),
+        let consumedPrefetchedSurvivor = prefetchedSurvivorsWithoutPhoto.removeValue(
+          forKey: merge.survivorTargetIdentifier
+        )
+        if !merge.photoWasDonated,
+          prefetchedSurvivorQueryIDs.contains(merge.survivorTargetIdentifier),
           !mutatedIDs.contains(merge.survivorTargetIdentifier)
         {
-          if merge.photoWasDonated {
-            liveSurvivorCandidate = prefetchedSurvivorsWithPhoto[merge.survivorTargetIdentifier]
-          } else {
-            liveSurvivorCandidate = prefetchedSurvivorsWithoutPhoto[merge.survivorTargetIdentifier]
-          }
+          liveSurvivorCandidate = consumedPrefetchedSurvivor
         } else {
           liveSurvivorCandidate = backend.fetchStoredContact(
             withIdentifier: merge.survivorTargetIdentifier,
