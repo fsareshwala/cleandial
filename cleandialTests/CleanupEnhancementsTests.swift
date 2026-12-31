@@ -35923,4 +35923,166 @@ struct DeferredThumbnailFetchTests {
     #expect(result["photo-2"] == nil)
     #expect(recorder.violations.isEmpty)
   }
+
+  @Test func containerConstituentCacheReusesScansAndHandlesErrorsAndInvalidation() {
+    let recorder = PartialKeyViolationRecorder()
+    let makeContact: (String) -> CNContact = { id in
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: [CNContactIdentifierKey],
+        backing: PartialKeyContactBacking(),
+        recorder: recorder
+      )
+    }
+
+    let cache = ContactStoreService.ContainerConstituentCache()
+    var enumeratedContainers: [String] = []
+    var fetchedIDs: [String] = []
+    let contactsByContainer: [String: [CNContact]] = [
+      "c1": [makeContact("u1-c1"), makeContact("u2-c1"), makeContact("u2-c1-alt")],
+      "c2": [makeContact("u1-c2")],
+    ]
+
+    let first = cache.findMatchingConstituent(
+      inContainer: "c1",
+      matching: { candidateID in
+        return candidateID == "u1-c1"
+      },
+      enumerateContainer: { containerID, visit in
+        enumeratedContainers.append(containerID)
+        for contact in contactsByContainer[containerID] ?? [] {
+          visit(contact)
+        }
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(first?.identifier == "u1-c1")
+    #expect(enumeratedContainers == ["c1"])
+    #expect(fetchedIDs.isEmpty)
+
+    // Second unified survivor in the same container reuses cached IDs without re-enumerating.
+    // Simulate first matching constituent having been deleted so fallback continues to u2-c1-alt.
+    let second = cache.findMatchingConstituent(
+      inContainer: "c1",
+      matching: { candidateID in
+        return candidateID == "u2-c1" || candidateID == "u2-c1-alt"
+      },
+      enumerateContainer: { containerID, _ in
+        enumeratedContainers.append(containerID)
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        if matchedID == "u2-c1" {
+          return nil
+        }
+
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(second?.identifier == "u2-c1-alt")
+    #expect(enumeratedContainers == ["c1"])
+    #expect(fetchedIDs == ["u2-c1", "u2-c1-alt"])
+
+    // Non-matching lookup on a cached container skips both enumeration and targeted fetch.
+    let missing = cache.findMatchingConstituent(
+      inContainer: "c1",
+      matching: { candidateID in
+        return candidateID == "absent"
+      },
+      enumerateContainer: { containerID, _ in
+        enumeratedContainers.append(containerID)
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(missing == nil)
+    #expect(enumeratedContainers == ["c1"])
+    #expect(fetchedIDs == ["u2-c1", "u2-c1-alt"])
+
+    // Throwing during enumeration preserves pre-error match without caching partial results.
+    struct EnumError: Error {}
+    let partialMatch = cache.findMatchingConstituent(
+      inContainer: "c2",
+      matching: { candidateID in
+        return candidateID == "u1-c2"
+      },
+      enumerateContainer: { containerID, visit in
+        enumeratedContainers.append(containerID)
+        visit(makeContact("u1-c2"))
+        throw EnumError()
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(partialMatch?.identifier == "u1-c2")
+    #expect(enumeratedContainers == ["c1", "c2"])
+
+    // Because c2 threw, it was not cached and is enumerated again on retry.
+    _ = cache.findMatchingConstituent(
+      inContainer: "c2",
+      matching: { candidateID in
+        return candidateID == "u1-c2"
+      },
+      enumerateContainer: { containerID, visit in
+        enumeratedContainers.append(containerID)
+        visit(makeContact("u1-c2"))
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(enumeratedContainers == ["c1", "c2", "c2"])
+
+    // Targeted invalidation clears only c1, leaving c2 cached.
+    cache.invalidate(containerIdentifier: "c1")
+    _ = cache.findMatchingConstituent(
+      inContainer: "c2",
+      matching: { candidateID in
+        return candidateID == "u1-c2"
+      },
+      enumerateContainer: { containerID, _ in
+        enumeratedContainers.append(containerID)
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(enumeratedContainers == ["c1", "c2", "c2"])
+    #expect(fetchedIDs == ["u2-c1", "u2-c1-alt", "u1-c2"])
+
+    // Nil container invalidation via invalidate(forAdditions:) clears all cached containers.
+    cache.invalidate(forAdditions: [(mutable: CNMutableContact(), containerIdentifier: nil)])
+    _ = cache.findMatchingConstituent(
+      inContainer: "c2",
+      matching: { candidateID in
+        return candidateID == "u1-c2"
+      },
+      enumerateContainer: { containerID, visit in
+        enumeratedContainers.append(containerID)
+        visit(makeContact("u1-c2"))
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(enumeratedContainers == ["c1", "c2", "c2", "c2"])
+    #expect(recorder.violations.isEmpty)
+  }
 }

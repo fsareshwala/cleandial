@@ -1049,6 +1049,7 @@ struct ContactStoreService: ContactStoreProviding {
 
     return await Task.detached {
       let store = CNContactStore()
+      let constituentCache = Self.ContainerConstituentCache()
       let groupsByContactID: [String: [CNGroup]]
       if let groupMembershipSnapshot {
         groupsByContactID = groupMembershipSnapshot.groupsByContactID
@@ -1100,6 +1101,7 @@ struct ContactStoreService: ContactStoreProviding {
             for: operation,
             survivorToAdd: survivorToSave,
             groupsByContactID: groupsByContactID,
+            constituentCache: constituentCache,
             in: store
           )
         }
@@ -3593,10 +3595,120 @@ struct ContactStoreService: ContactStoreProviding {
     return mapping
   }
 
+  /// Per-call cache of non-unified constituent identifiers per container, scoped strictly to a
+  /// single `mergeDuplicateGroups` or `applyUndoOperation` call so fallback group updates do not
+  /// re-enumerate the same container repeatedly.
+  final class ContainerConstituentCache {
+    private var constituentIDsByContainerID: [String: [String]] = [:]
+
+    func findMatchingConstituent(
+      inContainer containerID: String,
+      matching isMatch: (String) -> Bool,
+      enumerateContainer: (String, (CNContact) -> Void) throws -> Void,
+      fetchConstituent: (String) -> CNContact?
+    ) -> CNContact? {
+      if let cachedIDs = constituentIDsByContainerID[containerID] {
+        for candidateID in cachedIDs {
+          if isMatch(candidateID) {
+            if let fetched = fetchConstituent(candidateID) {
+              return fetched
+            }
+          }
+        }
+
+        return nil
+      }
+
+      var collectedIDs: [String] = []
+      var matchedContact: CNContact?
+      do {
+        try withoutActuallyEscaping(isMatch) { matchPredicate in
+          try enumerateContainer(containerID) { candidate in
+            let candidateID = candidate.identifier
+            collectedIDs.append(candidateID)
+            if matchedContact == nil && matchPredicate(candidateID) {
+              matchedContact = candidate
+            }
+          }
+        }
+
+        constituentIDsByContainerID[containerID] = collectedIDs
+      } catch {
+        return matchedContact
+      }
+
+      return matchedContact
+    }
+
+    func invalidate(containerIdentifier: String?) {
+      guard let containerIdentifier else {
+        constituentIDsByContainerID.removeAll()
+        return
+      }
+
+      constituentIDsByContainerID.removeValue(forKey: containerIdentifier)
+    }
+
+    func invalidate(
+      forAdditions additions: [(mutable: CNMutableContact, containerIdentifier: String?)]
+    ) {
+      for addition in additions {
+        guard let containerID = addition.containerIdentifier else {
+          constituentIDsByContainerID.removeAll()
+          return
+        }
+
+        constituentIDsByContainerID.removeValue(forKey: containerID)
+      }
+    }
+  }
+
+  private static func findMatchingConstituent(
+    inContainer containerID: String,
+    keysToFetch: [any CNKeyDescriptor],
+    constituentCache: ContainerConstituentCache,
+    in store: CNContactStore,
+    matching isMatch: (String) -> Bool
+  ) -> CNContact? {
+    return constituentCache.findMatchingConstituent(
+      inContainer: containerID,
+      matching: isMatch,
+      enumerateContainer: { targetContainerID, visit in
+        let request = CNContactFetchRequest(keysToFetch: keysToFetch)
+        request.unifyResults = false
+        request.predicate = CNContact.predicateForContactsInContainer(
+          withIdentifier: targetContainerID
+        )
+        try store.enumerateContacts(with: request) { candidate, _ in
+          autoreleasepool {
+            visit(candidate)
+          }
+        }
+      },
+      fetchConstituent: { matchedID in
+        let targetedRequest = CNContactFetchRequest(keysToFetch: keysToFetch)
+        targetedRequest.unifyResults = false
+        targetedRequest.predicate = CNContact.predicateForContacts(withIdentifiers: [matchedID])
+        var matched: CNContact?
+        try? store.enumerateContacts(with: targetedRequest) { candidate, stop in
+          autoreleasepool {
+            if candidate.identifier == matchedID {
+              matched = candidate
+              stop.pointee = true
+            }
+          }
+        }
+
+        return matched
+      }
+    )
+  }
+
   private static func preserveGroupMemberships(
     for operation: DuplicateMergeOperation,
     survivorToAdd: CNMutableContact,
     groupsByContactID: [String: [CNGroup]],
+    constituentCache: ContainerConstituentCache = ContainerConstituentCache(),
     in store: CNContactStore
   ) {
     let existingSurvivorGroupIDs = Set(
@@ -3630,19 +3742,17 @@ struct ContactStoreService: ContactStoreProviding {
         continue
       }
 
-      let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
-      request.unifyResults = false
-      request.predicate = CNContact.predicateForContactsInContainer(
-        withIdentifier: groupContainerID
-      )
-      var matchingConstituent: CNContact?
-      try? store.enumerateContacts(with: request) { candidate, stop in
-        if candidate.identifier == operation.survivorIdentifier
-          || survivorToAdd.isUnifiedWithContact(withIdentifier: candidate.identifier)
-        {
-          matchingConstituent = candidate
-          stop.pointee = true
+      let matchingConstituent = findMatchingConstituent(
+        inContainer: groupContainerID,
+        keysToFetch: idOnlyKeys,
+        constituentCache: constituentCache,
+        in: store
+      ) { candidateID in
+        if candidateID == operation.survivorIdentifier {
+          return true
         }
+
+        return survivorToAdd.isUnifiedWithContact(withIdentifier: candidateID)
       }
 
       if let matchingConstituent {
@@ -3707,12 +3817,14 @@ struct ContactStoreService: ContactStoreProviding {
     fromSurvivor liveSurvivor: CNContact,
     survivorIdentifier: String,
     groupsByID preloadedGroupsByID: [String: CNGroup]? = nil,
+    constituentCache: ContainerConstituentCache? = nil,
     in store: CNContactStore
   ) {
     let groupsByID = resolveGroupsByID(preloaded: preloadedGroupsByID) {
       return (try? store.groups(matching: nil)) ?? []
     }
 
+    let activeConstituentCache = constituentCache ?? ContainerConstituentCache()
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
     for groupID in groupIdentifiers {
       guard let group = groupsByID[groupID] else {
@@ -3738,19 +3850,17 @@ struct ContactStoreService: ContactStoreProviding {
           return try? store.containers(matching: containerPred).first?.identifier
         },
         removeMatchingConstituent: { groupContainerID in
-          let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
-          request.unifyResults = false
-          request.predicate = CNContact.predicateForContactsInContainer(
-            withIdentifier: groupContainerID
-          )
-          var matchingConstituent: CNContact?
-          try? store.enumerateContacts(with: request) { candidate, stop in
-            if candidate.identifier == survivorIdentifier
-              || liveSurvivor.isUnifiedWithContact(withIdentifier: candidate.identifier)
-            {
-              matchingConstituent = candidate
-              stop.pointee = true
+          let matchingConstituent = findMatchingConstituent(
+            inContainer: groupContainerID,
+            keysToFetch: idOnlyKeys,
+            constituentCache: activeConstituentCache,
+            in: store
+          ) { candidateID in
+            if candidateID == survivorIdentifier {
+              return true
             }
+
+            return liveSurvivor.isUnifiedWithContact(withIdentifier: candidateID)
           }
 
           if let matchingConstituent {
@@ -3876,6 +3986,7 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
   let store: CNContactStore
   private let groupsByID: [String: CNGroup]
   private let containerIDs: Set<String>
+  private let constituentCache = ContactStoreService.ContainerConstituentCache()
   private let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
 
   var supportsBatchedOperations: Bool {
@@ -3939,6 +4050,7 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
     let saveRequest = CNSaveRequest()
     saveRequest.add(mutable, toContainerWithIdentifier: containerIdentifier)
     try store.execute(saveRequest)
+    constituentCache.invalidate(containerIdentifier: containerIdentifier)
     return mutable.identifier
   }
 
@@ -3951,6 +4063,7 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
     }
 
     try store.execute(saveRequest)
+    constituentCache.invalidate(forAdditions: additions)
     return additions.map(\.mutable.identifier)
   }
 
@@ -3984,6 +4097,7 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
 
     saveRequest.update(survivorMutable)
     try store.execute(saveRequest)
+    constituentCache.invalidate(forAdditions: additions)
     return additions.map(\.mutable.identifier)
   }
 
@@ -4028,6 +4142,7 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
       fromSurvivor: liveSurvivor,
       survivorIdentifier: survivorIdentifier,
       groupsByID: groupsByID,
+      constituentCache: constituentCache,
       in: store
     )
   }
