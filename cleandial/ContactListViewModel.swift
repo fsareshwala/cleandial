@@ -1356,6 +1356,23 @@ final class ContactListViewModel {
     )
   }
 
+  func cachedSearchIndexKeys(for category: CleanupCategory) -> Set<String> {
+    switch category {
+    case .formatNumbers:
+      return Set(searchIndexes.format.keys)
+    case .countryCodes:
+      return Set(searchIndexes.country.keys)
+    case .duplicates:
+      return Set(searchIndexes.duplicate.keys)
+    case .invalidContacts:
+      return Set(searchIndexes.invalid.keys)
+    case .cardPolish:
+      return Set(searchIndexes.polish.keys)
+    case .incompleteCards:
+      return Set(searchIndexes.incomplete.keys)
+    }
+  }
+
   func ignoreFormatContact(_ contact: Contact) {
     let digest = Self.makeIgnoreDigest(
       category: .formatNumbers,
@@ -1363,7 +1380,10 @@ final class ContactListViewModel {
       signature: contact.phoneNumber
     )
     userFormatChecksByID.removeValue(forKey: contact.id)
+    isUpdatingSearchIndexesInternally = true
     contactsNeedingFormatting.removeAll { $0.id == contact.id }
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.format.removeValue(forKey: contact.id)
     recordIgnoredSuggestionIfNeeded(
       digest: digest,
       category: .formatNumbers,
@@ -1379,7 +1399,10 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.contact.phoneNumber
     )
+    isUpdatingSearchIndexesInternally = true
     countryCodeItems.removeAll { $0.id == item.id }
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.country.removeValue(forKey: item.id)
     userCountryChecksByID.removeValue(forKey: item.id)
     manualCountryOverridesByID.removeValue(forKey: item.id)
     recordIgnoredSuggestionIfNeeded(
@@ -1397,7 +1420,10 @@ final class ContactListViewModel {
       targetID: group.id,
       signature: group.ignoreSignature
     )
+    isUpdatingSearchIndexesInternally = true
     duplicateGroups.removeAll { $0.id == group.id }
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.duplicate.removeValue(forKey: group.id)
     userDuplicateChecksByID.removeValue(forKey: group.id)
     duplicateCustomizationsByID.removeValue(forKey: group.id)
     recordIgnoredSuggestionIfNeeded(
@@ -1416,7 +1442,10 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.contact.phoneNumber
     )
+    isUpdatingSearchIndexesInternally = true
     invalidContacts.removeAll { $0.id == item.id }
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.invalid.removeValue(forKey: item.id)
     precomputedInvalidItemsByID.removeValue(forKey: item.id)
     recordIgnoredSuggestionIfNeeded(
       digest: digest,
@@ -1433,7 +1462,10 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.changeSignature
     )
+    isUpdatingSearchIndexesInternally = true
     cardPolishItems.removeAll { $0.id == item.id }
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.polish.removeValue(forKey: item.id)
     userCardPolishChecksByID.removeValue(forKey: item.id)
     recordIgnoredSuggestionIfNeeded(
       digest: digest,
@@ -1450,7 +1482,10 @@ final class ContactListViewModel {
       targetID: item.id,
       signature: item.stateSignature
     )
+    isUpdatingSearchIndexesInternally = true
     incompleteCardItems.removeAll { $0.id == item.id }
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.incomplete.removeValue(forKey: item.id)
     userIncompleteChecksByID.removeValue(forKey: item.id)
     recordIgnoredSuggestionIfNeeded(
       digest: digest,

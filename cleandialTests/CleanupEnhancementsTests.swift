@@ -35633,4 +35633,185 @@ struct DeferredThumbnailFetchTests {
     #expect(savedPhotosBySurvivor["surv-shared-a"] == .some(imageShared))
     #expect(savedPhotosBySurvivor["surv-shared-b"] == .some(imageShared))
   }
+
+  @MainActor
+  @Test func ignoringSingleItemPrunesOnlyItsSearchIndexEntryAcrossAllSixCategories() async {
+    let format1 = makeTestCNContact(
+      givenName: "FmtOne",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550110")]
+    )
+    let format2 = makeTestCNContact(
+      givenName: "FmtTwo",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550111")]
+    )
+    let country1 = makeTestCNContact(
+      givenName: "CtyOne",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "4155550120")]
+    )
+    let country2 = makeTestCNContact(
+      givenName: "CtyTwo",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "4155550121")]
+    )
+    let dup1A = makeTestCNContact(
+      givenName: "DupOne",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0130")]
+    )
+    let dup1B = makeTestCNContact(
+      givenName: "DupOne",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0130")]
+    )
+    let dup2A = makeTestCNContact(
+      givenName: "DupTwo",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0131")]
+    )
+    let dup2B = makeTestCNContact(
+      givenName: "DupTwo",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0131")]
+    )
+    let invalid1 = makeTestCNContact(
+      givenName: "InvOne",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "12")]
+    )
+    let invalid2 = makeTestCNContact(
+      givenName: "InvTwo",
+      familyName: "SearchToken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "34")]
+    )
+    let polish1 = makeTestCNContact(
+      givenName: "polone",
+      familyName: "searchtoken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0140")]
+    )
+    let polish2 = makeTestCNContact(
+      givenName: "poltwo",
+      familyName: "searchtoken",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0141")]
+    )
+    let incomplete1 = makeTestCNContact(
+      givenName: "SearchToken",
+      familyName: "IncOne"
+    )
+    let incomplete2 = makeTestCNContact(
+      givenName: "SearchToken",
+      familyName: "IncTwo"
+    )
+
+    let store = EnhancementMockStore()
+    store.allRecords =
+      makePhoneContacts(from: format1).map { .phoneEntry($0) }
+      + makePhoneContacts(from: format2).map { .phoneEntry($0) }
+      + makePhoneContacts(from: country1).map { .phoneEntry($0) }
+      + makePhoneContacts(from: country2).map { .phoneEntry($0) }
+      + makePhoneContacts(from: dup1A).map { .phoneEntry($0) }
+      + makePhoneContacts(from: dup1B).map { .phoneEntry($0) }
+      + makePhoneContacts(from: dup2A).map { .phoneEntry($0) }
+      + makePhoneContacts(from: dup2B).map { .phoneEntry($0) }
+      + makePhoneContacts(from: invalid1).map { .phoneEntry($0) }
+      + makePhoneContacts(from: invalid2).map { .phoneEntry($0) }
+      + makePhoneContacts(from: polish1).map { .phoneEntry($0) }
+      + makePhoneContacts(from: polish2).map { .phoneEntry($0) }
+      + [.phonelessContact(incomplete1), .phonelessContact(incomplete2)]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+    viewModel.searchText = "searchtoken"
+
+    // Prime all 6 search indexes under the active search query.
+    let initialFormat = viewModel.filteredContactsNeedingFormatting
+    let initialCountry =
+      viewModel.filteredReadyCountryCodeItems + viewModel.filteredNeedsReviewCountryCodeItems
+    let initialDuplicate =
+      viewModel.filteredReadyDuplicateGroups + viewModel.filteredNeedsReviewDuplicateGroups
+    let initialInvalid = viewModel.filteredInvalidNumberItems
+    let initialPolish =
+      viewModel.filteredReadyCardPolishItems + viewModel.filteredNeedsReviewCardPolishItems
+    let initialIncomplete =
+      viewModel.filteredReadyIncompleteCardItems + viewModel.filteredNeedsReviewIncompleteCardItems
+
+    #expect(initialFormat.count >= 2)
+    #expect(initialCountry.count >= 2)
+    #expect(initialDuplicate.count >= 2)
+    #expect(initialInvalid.count >= 2)
+    #expect(initialPolish.count >= 2)
+    #expect(initialIncomplete.count >= 2)
+
+    // 1. Format Numbers
+    let formatKeysBefore = viewModel.cachedSearchIndexKeys(for: .formatNumbers)
+    let ignoredFormat = initialFormat[0]
+    viewModel.ignoreFormatContact(ignoredFormat)
+    let formatKeysAfter = viewModel.cachedSearchIndexKeys(for: .formatNumbers)
+    #expect(formatKeysAfter == formatKeysBefore.subtracting([ignoredFormat.id]))
+    #expect(
+      viewModel.filteredContactsNeedingFormatting.contains(where: { $0.id == ignoredFormat.id })
+        == false
+    )
+
+    // 2. Country Codes
+    let countryKeysBefore = viewModel.cachedSearchIndexKeys(for: .countryCodes)
+    let ignoredCountry = initialCountry[0]
+    viewModel.ignoreCountryCodeItem(ignoredCountry)
+    let countryKeysAfter = viewModel.cachedSearchIndexKeys(for: .countryCodes)
+    #expect(countryKeysAfter == countryKeysBefore.subtracting([ignoredCountry.id]))
+    let remainingCountry =
+      viewModel.filteredReadyCountryCodeItems + viewModel.filteredNeedsReviewCountryCodeItems
+    #expect(remainingCountry.contains(where: { $0.id == ignoredCountry.id }) == false)
+
+    // 3. Duplicates
+    let dupKeysBefore = viewModel.cachedSearchIndexKeys(for: .duplicates)
+    let ignoredDup = initialDuplicate[0]
+    viewModel.ignoreDuplicateGroup(ignoredDup)
+    let dupKeysAfter = viewModel.cachedSearchIndexKeys(for: .duplicates)
+    #expect(dupKeysAfter == dupKeysBefore.subtracting([ignoredDup.id]))
+    let remainingDup =
+      viewModel.filteredReadyDuplicateGroups + viewModel.filteredNeedsReviewDuplicateGroups
+    #expect(remainingDup.contains(where: { $0.id == ignoredDup.id }) == false)
+
+    // 4. Invalid Contacts
+    let invalidKeysBefore = viewModel.cachedSearchIndexKeys(for: .invalidContacts)
+    let ignoredInvalid = initialInvalid[0]
+    viewModel.ignoreInvalidItem(ignoredInvalid)
+    let invalidKeysAfter = viewModel.cachedSearchIndexKeys(for: .invalidContacts)
+    #expect(invalidKeysAfter == invalidKeysBefore.subtracting([ignoredInvalid.id]))
+    #expect(
+      viewModel.filteredInvalidNumberItems.contains(where: { $0.id == ignoredInvalid.id }) == false
+    )
+
+    // 5. Card Polish
+    let polishKeysBefore = viewModel.cachedSearchIndexKeys(for: .cardPolish)
+    let ignoredPolish = initialPolish[0]
+    viewModel.ignoreCardPolishItem(ignoredPolish)
+    let polishKeysAfter = viewModel.cachedSearchIndexKeys(for: .cardPolish)
+    #expect(polishKeysAfter == polishKeysBefore.subtracting([ignoredPolish.id]))
+    let remainingPolish =
+      viewModel.filteredReadyCardPolishItems + viewModel.filteredNeedsReviewCardPolishItems
+    #expect(remainingPolish.contains(where: { $0.id == ignoredPolish.id }) == false)
+
+    // 6. Incomplete Cards
+    let incompleteKeysBefore = viewModel.cachedSearchIndexKeys(for: .incompleteCards)
+    let ignoredIncomplete = initialIncomplete[0]
+    viewModel.ignoreIncompleteCardItem(ignoredIncomplete)
+    let incompleteKeysAfter = viewModel.cachedSearchIndexKeys(for: .incompleteCards)
+    #expect(incompleteKeysAfter == incompleteKeysBefore.subtracting([ignoredIncomplete.id]))
+    let remainingIncomplete =
+      viewModel.filteredReadyIncompleteCardItems + viewModel.filteredNeedsReviewIncompleteCardItems
+    #expect(remainingIncomplete.contains(where: { $0.id == ignoredIncomplete.id }) == false)
+  }
 }
