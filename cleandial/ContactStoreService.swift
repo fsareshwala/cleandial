@@ -418,25 +418,27 @@ struct ContactStoreService: ContactStoreProviding {
 
         do {
           try store.enumerateContacts(with: request) { contact, stop in
-            if flag.isCancelled || Task.isCancelled {
-              stop.pointee = true
-              return
-            }
+            autoreleasepool {
+              if flag.isCancelled || Task.isCancelled {
+                stop.pointee = true
+                return
+              }
 
-            if contact.phoneNumbers.isEmpty {
-              continuation.yield(.phonelessContact(contact))
-            } else {
-              for phoneNumber in contact.phoneNumbers {
-                if flag.isCancelled || Task.isCancelled {
-                  stop.pointee = true
-                  return
+              if contact.phoneNumbers.isEmpty {
+                continuation.yield(.phonelessContact(contact))
+              } else {
+                for phoneNumber in contact.phoneNumbers {
+                  if flag.isCancelled || Task.isCancelled {
+                    stop.pointee = true
+                    return
+                  }
+
+                  let newContact = Contact(
+                    deviceContact: contact,
+                    devicePhoneNumber: phoneNumber
+                  )
+                  continuation.yield(.phoneEntry(newContact))
                 }
-
-                let newContact = Contact(
-                  deviceContact: contact,
-                  devicePhoneNumber: phoneNumber
-                )
-                continuation.yield(.phoneEntry(newContact))
               }
             }
           }
@@ -481,17 +483,19 @@ struct ContactStoreService: ContactStoreProviding {
       var succeededIDs: Set<String> = []
 
       for entry in updatedContacts {
-        let saveRequest = CNSaveRequest()
-        saveRequest.update(entry.mutableContact)
+        autoreleasepool {
+          let saveRequest = CNSaveRequest()
+          saveRequest.update(entry.mutableContact)
 
-        do {
-          try store.execute(saveRequest)
-          succeeded += entry.appliedUpdateCount
-          succeededIDs.insert(entry.mutableContact.identifier)
-        } catch {
-          failed += entry.appliedUpdateCount
-          let nsError = error as NSError
-          print("Error saving contact update (\(nsError.domain) code \(nsError.code))")
+          do {
+            try store.execute(saveRequest)
+            succeeded += entry.appliedUpdateCount
+            succeededIDs.insert(entry.mutableContact.identifier)
+          } catch {
+            failed += entry.appliedUpdateCount
+            let nsError = error as NSError
+            print("Error saving contact update (\(nsError.domain) code \(nsError.code))")
+          }
         }
       }
 
@@ -516,17 +520,19 @@ struct ContactStoreService: ContactStoreProviding {
       var succeededIDs: Set<String> = []
 
       for mutableContact in contacts {
-        let saveRequest = CNSaveRequest()
-        saveRequest.update(mutableContact)
+        autoreleasepool {
+          let saveRequest = CNSaveRequest()
+          saveRequest.update(mutableContact)
 
-        do {
-          try store.execute(saveRequest)
-          succeeded += 1
-          succeededIDs.insert(mutableContact.identifier)
-        } catch {
-          failed += 1
-          let nsError = error as NSError
-          print("Error saving modified contact (\(nsError.domain) code \(nsError.code))")
+          do {
+            try store.execute(saveRequest)
+            succeeded += 1
+            succeededIDs.insert(mutableContact.identifier)
+          } catch {
+            failed += 1
+            let nsError = error as NSError
+            print("Error saving modified contact (\(nsError.domain) code \(nsError.code))")
+          }
         }
       }
 
@@ -551,22 +557,24 @@ struct ContactStoreService: ContactStoreProviding {
       var succeededIDs: Set<String> = []
 
       for contact in contacts {
-        guard let mutableCopy = contact.mutableCopy() as? CNMutableContact else {
-          failed += 1
-          continue
-        }
+        autoreleasepool {
+          guard let mutableCopy = contact.mutableCopy() as? CNMutableContact else {
+            failed += 1
+            return
+          }
 
-        let saveRequest = CNSaveRequest()
-        saveRequest.delete(mutableCopy)
+          let saveRequest = CNSaveRequest()
+          saveRequest.delete(mutableCopy)
 
-        do {
-          try store.execute(saveRequest)
-          succeeded += 1
-          succeededIDs.insert(contact.identifier)
-        } catch {
-          failed += 1
-          let nsError = error as NSError
-          print("Error deleting contact (\(nsError.domain) code \(nsError.code))")
+          do {
+            try store.execute(saveRequest)
+            succeeded += 1
+            succeededIDs.insert(contact.identifier)
+          } catch {
+            failed += 1
+            let nsError = error as NSError
+            print("Error deleting contact (\(nsError.domain) code \(nsError.code))")
+          }
         }
       }
 
@@ -594,37 +602,39 @@ struct ContactStoreService: ContactStoreProviding {
       var succeededIDs: Set<String> = []
 
       for operation in operations {
-        guard !operation.absorbedContactsToDelete.isEmpty else {
-          continue
+        autoreleasepool {
+          guard !operation.absorbedContactsToDelete.isEmpty else {
+            return
+          }
+
+          let survivorToSave = Self.prepareSurvivorForSave(operation: operation, in: store)
+
+          // Execute survivor update and absorbed duplicate deletions atomically in one CNSaveRequest.
+          let saveRequest = CNSaveRequest()
+          saveRequest.update(survivorToSave)
+          for duplicate in operation.absorbedContactsToDelete {
+            saveRequest.delete(duplicate)
+          }
+
+          do {
+            try store.execute(saveRequest)
+            succeeded += 1
+            succeededIDs.insert(operation.survivorIdentifier)
+          } catch {
+            failed += 1
+            let nsError = error as NSError
+            print("Error merging duplicate group (\(nsError.domain) code \(nsError.code))")
+            return
+          }
+
+          // Best-effort preservation of same-container CNGroup (Contacts List) memberships.
+          Self.preserveGroupMemberships(
+            for: operation,
+            survivorToAdd: survivorToSave,
+            groupsByContactID: groupsByContactID,
+            in: store
+          )
         }
-
-        let survivorToSave = Self.prepareSurvivorForSave(operation: operation, in: store)
-
-        // Execute survivor update and absorbed duplicate deletions atomically in one CNSaveRequest.
-        let saveRequest = CNSaveRequest()
-        saveRequest.update(survivorToSave)
-        for duplicate in operation.absorbedContactsToDelete {
-          saveRequest.delete(duplicate)
-        }
-
-        do {
-          try store.execute(saveRequest)
-          succeeded += 1
-          succeededIDs.insert(operation.survivorIdentifier)
-        } catch {
-          failed += 1
-          let nsError = error as NSError
-          print("Error merging duplicate group (\(nsError.domain) code \(nsError.code))")
-          continue
-        }
-
-        // Best-effort preservation of same-container CNGroup (Contacts List) memberships.
-        Self.preserveGroupMemberships(
-          for: operation,
-          survivorToAdd: survivorToSave,
-          groupsByContactID: groupsByContactID,
-          in: store
-        )
       }
 
       return SaveOperationResult(
@@ -651,16 +661,18 @@ struct ContactStoreService: ContactStoreProviding {
       var unifiedTargets: [CNContact] = []
       var seenUnifiedTargetIDs: Set<String> = []
       for contact in contacts {
-        let containerPredicate = CNContainer.predicateForContainerOfContact(
-          withIdentifier: contact.identifier
-        )
-        if let resolvedContainerID = try? store.containers(matching: containerPredicate)
-          .first?.identifier
-        {
-          containerIDByContactID[contact.identifier] = resolvedContainerID
-        } else if !seenUnifiedTargetIDs.contains(contact.identifier) {
-          seenUnifiedTargetIDs.insert(contact.identifier)
-          unifiedTargets.append(contact)
+        autoreleasepool {
+          let containerPredicate = CNContainer.predicateForContainerOfContact(
+            withIdentifier: contact.identifier
+          )
+          if let resolvedContainerID = try? store.containers(matching: containerPredicate)
+            .first?.identifier
+          {
+            containerIDByContactID[contact.identifier] = resolvedContainerID
+          } else if !seenUnifiedTargetIDs.contains(contact.identifier) {
+            seenUnifiedTargetIDs.insert(contact.identifier)
+            unifiedTargets.append(contact)
+          }
         }
       }
 
@@ -671,62 +683,64 @@ struct ContactStoreService: ContactStoreProviding {
       )
 
       for contact in contacts {
-        let containerID = containerIDByContactID[contact.identifier]
-        if containerID == nil {
-          let constituents = constituentsByUnifiedID[contact.identifier] ?? []
-          if !constituents.isEmpty {
-            for constituent in constituents {
-              let cPred = CNContainer.predicateForContainerOfContact(
-                withIdentifier: constituent.identifier
-              )
-              let cContainerID = try? store.containers(matching: cPred).first?.identifier
-              let cGroupIDs = (groupsByContactID[constituent.identifier] ?? []).map(\.identifier)
-              let cImage: Data?
-              if constituent.isKeyAvailable(CNContactImageDataKey) {
-                cImage = constituent.imageData
-              } else {
-                cImage = nil
+        autoreleasepool {
+          let containerID = containerIDByContactID[contact.identifier]
+          if containerID == nil {
+            let constituents = constituentsByUnifiedID[contact.identifier] ?? []
+            if !constituents.isEmpty {
+              for constituent in constituents {
+                let cPred = CNContainer.predicateForContainerOfContact(
+                  withIdentifier: constituent.identifier
+                )
+                let cContainerID = try? store.containers(matching: cPred).first?.identifier
+                let cGroupIDs = (groupsByContactID[constituent.identifier] ?? []).map(\.identifier)
+                let cImage: Data?
+                if constituent.isKeyAvailable(CNContactImageDataKey) {
+                  cImage = constituent.imageData
+                } else {
+                  cImage = nil
+                }
+
+                snapshots.append(
+                  DeletedContactUndoSnapshot(
+                    contact: constituent,
+                    imageData: cImage,
+                    containerIdentifier: cContainerID,
+                    groupIdentifiers: cGroupIDs,
+                    sourceTargetIdentifier: contact.identifier
+                  )
+                )
               }
 
-              snapshots.append(
-                DeletedContactUndoSnapshot(
-                  contact: constituent,
-                  imageData: cImage,
-                  containerIdentifier: cContainerID,
-                  groupIdentifiers: cGroupIDs,
-                  sourceTargetIdentifier: contact.identifier
-                )
-              )
+              return
             }
-
-            continue
           }
-        }
 
-        let groupIDs = (groupsByContactID[contact.identifier] ?? []).map(\.identifier)
+          let groupIDs = (groupsByContactID[contact.identifier] ?? []).map(\.identifier)
 
-        var capturedImage: Data?
-        if contact.isKeyAvailable(CNContactImageDataKey) {
-          capturedImage = contact.imageData
-        } else if contact.isKeyAvailable(CNContactImageDataAvailableKey)
-          && contact.imageDataAvailable
-        {
-          capturedImage = Self.fetchStoredContact(
-            withIdentifier: contact.identifier,
-            keysToFetch: photoKeys,
-            in: store
-          )?.imageData
-        }
+          var capturedImage: Data?
+          if contact.isKeyAvailable(CNContactImageDataKey) {
+            capturedImage = contact.imageData
+          } else if contact.isKeyAvailable(CNContactImageDataAvailableKey)
+            && contact.imageDataAvailable
+          {
+            capturedImage = Self.fetchStoredContact(
+              withIdentifier: contact.identifier,
+              keysToFetch: photoKeys,
+              in: store
+            )?.imageData
+          }
 
-        snapshots.append(
-          DeletedContactUndoSnapshot(
-            contact: contact,
-            imageData: capturedImage,
-            containerIdentifier: containerID,
-            groupIdentifiers: groupIDs,
-            sourceTargetIdentifier: contact.identifier
+          snapshots.append(
+            DeletedContactUndoSnapshot(
+              contact: contact,
+              imageData: capturedImage,
+              containerIdentifier: containerID,
+              groupIdentifiers: groupIDs,
+              sourceTargetIdentifier: contact.identifier
+            )
           )
-        )
+        }
       }
 
       return snapshots
@@ -802,35 +816,37 @@ struct ContactStoreService: ContactStoreProviding {
     var completedIdentifiers: Set<String> = []
 
     for item in snapshots {
-      guard
-        let liveContact = backend.fetchStoredContact(
-          withIdentifier: item.targetIdentifier,
-          keysToFetch: keys
-        )
-      else {
-        missingTargets += 1
-        completedIdentifiers.insert(item.targetIdentifier)
-        completedIdentifiers.insert(item.snapshot.identifier)
-        continue
-      }
+      autoreleasepool {
+        guard
+          let liveContact = backend.fetchStoredContact(
+            withIdentifier: item.targetIdentifier,
+            keysToFetch: keys
+          )
+        else {
+          missingTargets += 1
+          completedIdentifiers.insert(item.targetIdentifier)
+          completedIdentifiers.insert(item.snapshot.identifier)
+          return
+        }
 
-      guard
-        let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
-        let snapshotMutable = item.snapshot.mutableCopy() as? CNMutableContact
-      else {
-        failed += 1
-        continue
-      }
+        guard
+          let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
+          let snapshotMutable = item.snapshot.mutableCopy() as? CNMutableContact
+        else {
+          failed += 1
+          return
+        }
 
-      copyBulkMergedFields(from: snapshotMutable, to: liveMutable)
+        copyBulkMergedFields(from: snapshotMutable, to: liveMutable)
 
-      do {
-        try backend.updateContact(liveMutable)
-        succeeded += 1
-        completedIdentifiers.insert(item.targetIdentifier)
-        completedIdentifiers.insert(item.snapshot.identifier)
-      } catch {
-        failed += 1
+        do {
+          try backend.updateContact(liveMutable)
+          succeeded += 1
+          completedIdentifiers.insert(item.targetIdentifier)
+          completedIdentifiers.insert(item.snapshot.identifier)
+        } catch {
+          failed += 1
+        }
       }
     }
 
@@ -917,59 +933,35 @@ struct ContactStoreService: ContactStoreProviding {
     var firstNewIDBySourceTarget: [String: String] = [:]
 
     for item in snapshots {
-      // Never mint a duplicate copy if the original or previously recreated record already exists.
-      if let existingID = existingContactIdentifier(
-        for: item,
-        keysToFetch: idOnlyKeys,
-        in: backend
-      ) {
-        completedIdentifiers.insert(existingID)
-        completedIdentifiers.insert(item.activeContactIdentifier)
-        completedIdentifiers.insert(item.contact.identifier)
-        recordAlreadyExistingIdentifier(
-          existingID,
+      autoreleasepool {
+        // Never mint a duplicate copy if the original or previously recreated record already exists.
+        if let existingID = existingContactIdentifier(
           for: item,
-          recreatedIdentifierMap: &recreatedIdentifierMap,
-          firstNewIDBySourceTarget: &firstNewIDBySourceTarget
-        )
+          keysToFetch: idOnlyKeys,
+          in: backend
+        ) {
+          completedIdentifiers.insert(existingID)
+          completedIdentifiers.insert(item.activeContactIdentifier)
+          completedIdentifiers.insert(item.contact.identifier)
+          recordAlreadyExistingIdentifier(
+            existingID,
+            for: item,
+            recreatedIdentifierMap: &recreatedIdentifierMap,
+            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+          )
 
-        continue
-      }
-
-      let fresh = VCardBackupExporter.makeFreshMutableContact(
-        from: item.contact,
-        explicitImageData: item.imageData
-      )
-
-      do {
-        let newIdentifier = try backend.addContact(
-          fresh,
-          toContainerWithIdentifier: item.containerIdentifier
-        )
-        succeeded += 1
-        recordRecreatedIdentifier(
-          newIdentifier,
-          for: item,
-          recreatedIdentifierMap: &recreatedIdentifierMap,
-          firstNewIDBySourceTarget: &firstNewIDBySourceTarget
-        )
-        if !newIdentifier.isEmpty {
-          completedIdentifiers.insert(newIdentifier)
+          return
         }
 
-        completedIdentifiers.insert(item.activeContactIdentifier)
-        completedIdentifiers.insert(item.contact.identifier)
-        backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fresh)
-      } catch {
-        // Fall back to default container with a fresh mutable instance if the original container rejected or moved.
-        let fallbackFresh = VCardBackupExporter.makeFreshMutableContact(
+        let fresh = VCardBackupExporter.makeFreshMutableContact(
           from: item.contact,
           explicitImageData: item.imageData
         )
+
         do {
           let newIdentifier = try backend.addContact(
-            fallbackFresh,
-            toContainerWithIdentifier: nil
+            fresh,
+            toContainerWithIdentifier: item.containerIdentifier
           )
           succeeded += 1
           recordRecreatedIdentifier(
@@ -984,10 +976,36 @@ struct ContactStoreService: ContactStoreProviding {
 
           completedIdentifiers.insert(item.activeContactIdentifier)
           completedIdentifiers.insert(item.contact.identifier)
-          backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fallbackFresh)
+          backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fresh)
         } catch {
-          failed += 1
-          continue
+          // Fall back to default container with a fresh mutable instance if the original container rejected or moved.
+          let fallbackFresh = VCardBackupExporter.makeFreshMutableContact(
+            from: item.contact,
+            explicitImageData: item.imageData
+          )
+          do {
+            let newIdentifier = try backend.addContact(
+              fallbackFresh,
+              toContainerWithIdentifier: nil
+            )
+            succeeded += 1
+            recordRecreatedIdentifier(
+              newIdentifier,
+              for: item,
+              recreatedIdentifierMap: &recreatedIdentifierMap,
+              firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+            )
+            if !newIdentifier.isEmpty {
+              completedIdentifiers.insert(newIdentifier)
+            }
+
+            completedIdentifiers.insert(item.activeContactIdentifier)
+            completedIdentifiers.insert(item.contact.identifier)
+            backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fallbackFresh)
+          } catch {
+            failed += 1
+            return
+          }
         }
       }
     }
@@ -1036,162 +1054,164 @@ struct ContactStoreService: ContactStoreProviding {
     var combinedRecreatedMap: [String: String] = [:]
 
     for merge in merges {
-      var fetchKeys = bulkEnumerationKeys()
-      if merge.photoWasDonated {
-        fetchKeys.append(CNContactImageDataKey as any CNKeyDescriptor)
-      }
-
-      guard
-        let liveSurvivor = backend.fetchStoredContact(
-          withIdentifier: merge.survivorTargetIdentifier,
-          keysToFetch: fetchKeys
-        )
-      else {
-        let recreatedOnlyOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
-        for (oldID, newID) in recreatedOnlyOutcome.recreatedIdentifierMap {
-          combinedRecreatedMap[oldID] = newID
+      autoreleasepool {
+        var fetchKeys = bulkEnumerationKeys()
+        if merge.photoWasDonated {
+          fetchKeys.append(CNContactImageDataKey as any CNKeyDescriptor)
         }
 
-        if recreatedOnlyOutcome.failedCount > 0 {
+        guard
+          let liveSurvivor = backend.fetchStoredContact(
+            withIdentifier: merge.survivorTargetIdentifier,
+            keysToFetch: fetchKeys
+          )
+        else {
+          let recreatedOnlyOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
+          for (oldID, newID) in recreatedOnlyOutcome.recreatedIdentifierMap {
+            combinedRecreatedMap[oldID] = newID
+          }
+
+          if recreatedOnlyOutcome.failedCount > 0 {
+            failed += 1
+          } else {
+            completedIdentifiers.insert(merge.survivorTargetIdentifier)
+            completedIdentifiers.insert(merge.originalSurvivor.identifier)
+            if recreatedOnlyOutcome.succeededCount > 0 {
+              succeeded += 1
+            } else {
+              missingTargets += 1
+            }
+          }
+
+          return
+        }
+
+        guard
+          let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact,
+          let atomicSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
+          let fallbackSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact
+        else {
           failed += 1
-        } else {
-          completedIdentifiers.insert(merge.survivorTargetIdentifier)
-          completedIdentifiers.insert(merge.originalSurvivor.identifier)
-          if recreatedOnlyOutcome.succeededCount > 0 {
-            succeeded += 1
-          } else {
-            missingTargets += 1
-          }
+          return
         }
 
-        continue
-      }
-
-      guard
-        let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact,
-        let atomicSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
-        let fallbackSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact
-      else {
-        failed += 1
-        continue
-      }
-
-      // First try a single atomic save request covering all not-yet-recreated absorbed cards and
-      // the survivor revert so partial state is avoided whenever all target containers accept writes.
-      var missingAbsorbed: [DeletedContactUndoSnapshot] = []
-      var atomicAdditions: [(mutable: CNMutableContact, containerIdentifier: String?)] = []
-      var preExistingAbsorbed: [(item: DeletedContactUndoSnapshot, existingID: String)] = []
-      for item in merge.absorbedSnapshots {
-        if let existingID = existingContactIdentifier(
-          for: item,
-          keysToFetch: idOnlyKeys,
-          in: backend
-        ) {
-          preExistingAbsorbed.append((item: item, existingID: existingID))
-        } else {
-          let fresh = VCardBackupExporter.makeFreshMutableContact(
-            from: item.contact,
-            explicitImageData: item.imageData
-          )
-          let targetContainer: String?
-          if let cid = item.containerIdentifier,
-            validContainers.isEmpty || validContainers.contains(cid)
-          {
-            targetContainer = cid
-          } else {
-            targetContainer = nil
-          }
-
-          missingAbsorbed.append(item)
-          atomicAdditions.append((mutable: fresh, containerIdentifier: targetContainer))
-        }
-      }
-
-      applyMergeUndoFields(from: originalMutable, merge: merge, to: atomicSurvivorMutable)
-      var didCompleteAtomically = false
-      do {
-        let mintedIDs = try backend.executeAtomicMergeRevert(
-          adding: atomicAdditions,
-          updating: atomicSurvivorMutable
-        )
-        var atomicRecreatedMap: [String: String] = [:]
-        var firstNewIDBySourceTarget: [String: String] = [:]
-        for existingEntry in preExistingAbsorbed {
-          recordAlreadyExistingIdentifier(
-            existingEntry.existingID,
-            for: existingEntry.item,
-            recreatedIdentifierMap: &atomicRecreatedMap,
-            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
-          )
-        }
-
-        for (idx, item) in missingAbsorbed.enumerated() where idx < mintedIDs.count {
-          let mintedID = mintedIDs[idx]
-          recordRecreatedIdentifier(
-            mintedID,
+        // First try a single atomic save request covering all not-yet-recreated absorbed cards and
+        // the survivor revert so partial state is avoided whenever all target containers accept writes.
+        var missingAbsorbed: [DeletedContactUndoSnapshot] = []
+        var atomicAdditions: [(mutable: CNMutableContact, containerIdentifier: String?)] = []
+        var preExistingAbsorbed: [(item: DeletedContactUndoSnapshot, existingID: String)] = []
+        for item in merge.absorbedSnapshots {
+          if let existingID = existingContactIdentifier(
             for: item,
-            recreatedIdentifierMap: &atomicRecreatedMap,
-            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
-          )
-          backend.restoreGroupMemberships(
-            item.groupIdentifiers,
-            forAddedContact: atomicAdditions[idx].mutable
-          )
-        }
+            keysToFetch: idOnlyKeys,
+            in: backend
+          ) {
+            preExistingAbsorbed.append((item: item, existingID: existingID))
+          } else {
+            let fresh = VCardBackupExporter.makeFreshMutableContact(
+              from: item.contact,
+              explicitImageData: item.imageData
+            )
+            let targetContainer: String?
+            if let cid = item.containerIdentifier,
+              validContainers.isEmpty || validContainers.contains(cid)
+            {
+              targetContainer = cid
+            } else {
+              targetContainer = nil
+            }
 
-        for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
-        where atomicRecreatedMap[sourceTargetID] == nil {
-          let unifiedID = backend.resolveUnifiedIdentifier(
-            forNewIdentifier: firstNewID
-          )
-          if !unifiedID.isEmpty && unifiedID != sourceTargetID {
-            atomicRecreatedMap[sourceTargetID] = unifiedID
+            missingAbsorbed.append(item)
+            atomicAdditions.append((mutable: fresh, containerIdentifier: targetContainer))
           }
         }
 
-        for (oldID, newID) in atomicRecreatedMap {
-          combinedRecreatedMap[oldID] = newID
-        }
-
-        didCompleteAtomically = true
-      } catch {
-        didCompleteAtomically = false
-      }
-
-      if !didCompleteAtomically {
-        // Fall back to per-contact recreation (with default-container fallback) before updating the
-        // survivor so a read-only original container never loses absorbed contact data.
-        let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
-        for (oldID, newID) in recreatedOutcome.recreatedIdentifierMap {
-          combinedRecreatedMap[oldID] = newID
-        }
-
-        guard recreatedOutcome.failedCount == 0 else {
-          failed += 1
-          continue
-        }
-
-        applyMergeUndoFields(from: originalMutable, merge: merge, to: fallbackSurvivorMutable)
+        applyMergeUndoFields(from: originalMutable, merge: merge, to: atomicSurvivorMutable)
+        var didCompleteAtomically = false
         do {
-          try backend.updateContact(fallbackSurvivorMutable)
+          let mintedIDs = try backend.executeAtomicMergeRevert(
+            adding: atomicAdditions,
+            updating: atomicSurvivorMutable
+          )
+          var atomicRecreatedMap: [String: String] = [:]
+          var firstNewIDBySourceTarget: [String: String] = [:]
+          for existingEntry in preExistingAbsorbed {
+            recordAlreadyExistingIdentifier(
+              existingEntry.existingID,
+              for: existingEntry.item,
+              recreatedIdentifierMap: &atomicRecreatedMap,
+              firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+            )
+          }
+
+          for (idx, item) in missingAbsorbed.enumerated() where idx < mintedIDs.count {
+            let mintedID = mintedIDs[idx]
+            recordRecreatedIdentifier(
+              mintedID,
+              for: item,
+              recreatedIdentifierMap: &atomicRecreatedMap,
+              firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+            )
+            backend.restoreGroupMemberships(
+              item.groupIdentifiers,
+              forAddedContact: atomicAdditions[idx].mutable
+            )
+          }
+
+          for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
+          where atomicRecreatedMap[sourceTargetID] == nil {
+            let unifiedID = backend.resolveUnifiedIdentifier(
+              forNewIdentifier: firstNewID
+            )
+            if !unifiedID.isEmpty && unifiedID != sourceTargetID {
+              atomicRecreatedMap[sourceTargetID] = unifiedID
+            }
+          }
+
+          for (oldID, newID) in atomicRecreatedMap {
+            combinedRecreatedMap[oldID] = newID
+          }
+
+          didCompleteAtomically = true
         } catch {
-          failed += 1
-          continue
+          didCompleteAtomically = false
         }
-      }
 
-      let donatedGroupIDs = donatedGroupIdentifiersToRemove(for: merge)
-      if !donatedGroupIDs.isEmpty {
-        backend.removeDonatedGroupMemberships(
-          donatedGroupIDs,
-          fromSurvivor: liveSurvivor,
-          survivorIdentifier: merge.survivorTargetIdentifier
-        )
-      }
+        if !didCompleteAtomically {
+          // Fall back to per-contact recreation (with default-container fallback) before updating the
+          // survivor so a read-only original container never loses absorbed contact data.
+          let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
+          for (oldID, newID) in recreatedOutcome.recreatedIdentifierMap {
+            combinedRecreatedMap[oldID] = newID
+          }
 
-      succeeded += 1
-      completedIdentifiers.insert(merge.survivorTargetIdentifier)
-      completedIdentifiers.insert(merge.originalSurvivor.identifier)
+          guard recreatedOutcome.failedCount == 0 else {
+            failed += 1
+            return
+          }
+
+          applyMergeUndoFields(from: originalMutable, merge: merge, to: fallbackSurvivorMutable)
+          do {
+            try backend.updateContact(fallbackSurvivorMutable)
+          } catch {
+            failed += 1
+            return
+          }
+        }
+
+        let donatedGroupIDs = donatedGroupIdentifiersToRemove(for: merge)
+        if !donatedGroupIDs.isEmpty {
+          backend.removeDonatedGroupMemberships(
+            donatedGroupIDs,
+            fromSurvivor: liveSurvivor,
+            survivorIdentifier: merge.survivorTargetIdentifier
+          )
+        }
+
+        succeeded += 1
+        completedIdentifiers.insert(merge.survivorTargetIdentifier)
+        completedIdentifiers.insert(merge.originalSurvivor.identifier)
+      }
     }
 
     return SaveOperationResult(
