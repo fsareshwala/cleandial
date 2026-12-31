@@ -1621,10 +1621,15 @@ enum CountryCodeResolver {
               rawBodyDigits.startIndex..<rawBodyDigits.endIndex,
               in: rawBodyDigits
             )
-            if let match = anchoredRegex.firstMatch(in: rawBodyDigits, options: [], range: nsRange),
-              match.range.location == 0,
-              match.range.length >= 2,
-              match.range.length <= maxIDDLength
+            guard
+              let match = anchoredRegex.firstMatch(in: rawBodyDigits, options: [], range: nsRange)
+            else {
+              continue
+            }
+
+            if match.range.location == 0
+              && match.range.length >= 2
+              && match.range.length <= maxIDDLength
             {
               let afterIDD = String(rawBodyDigits.dropFirst(match.range.length))
               if !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) {
@@ -4268,26 +4273,40 @@ enum CountryCodeResolver {
       let pattern = phoneNumberUtility.metadata(for: regionCode)?.internationalPrefix,
       !pattern.isEmpty
     {
-      for iddLen in 2...maxIDDLength {
-        let prefix = String(rawDigits.prefix(iddLen))
-        guard matchesEntirePattern(pattern, in: prefix) else {
-          continue
+      let shouldCheckIDDPrefixes: Bool
+      if let anchoredRegex = cachedRegex(pattern: "^(?:\(pattern))") {
+        let nsRange = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
+        if anchoredRegex.firstMatch(in: rawDigits, options: [], range: nsRange) == nil {
+          shouldCheckIDDPrefixes = false
+        } else {
+          shouldCheckIDDPrefixes = true
         }
+      } else {
+        shouldCheckIDDPrefixes = true
+      }
 
-        let afterIDD = String(rawDigits.dropFirst(iddLen))
-        guard !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) else {
-          continue
-        }
+      if shouldCheckIDDPrefixes {
+        for iddLen in 2...maxIDDLength {
+          let prefix = String(rawDigits.prefix(iddLen))
+          guard matchesEntirePattern(pattern, in: prefix) else {
+            continue
+          }
 
-        let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
-        if matchesNationalDigitsAfterOptionalTrunkPrefix(
-          postCCDigits,
-          nationalDigits: nationalDigits,
-          callingCode: callingCode,
-          regionCode: regionCode,
-          phoneNumberUtility: phoneNumberUtility
-        ) {
-          return prefix
+          let afterIDD = String(rawDigits.dropFirst(iddLen))
+          guard !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) else {
+            continue
+          }
+
+          let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
+          if matchesNationalDigitsAfterOptionalTrunkPrefix(
+            postCCDigits,
+            nationalDigits: nationalDigits,
+            callingCode: callingCode,
+            regionCode: regionCode,
+            phoneNumberUtility: phoneNumberUtility
+          ) {
+            return prefix
+          }
         }
       }
     }

@@ -29406,6 +29406,58 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func iddPrefixAnchoredPreCheckPreservesMultiLengthAlternationsAndRejectsMisses() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    // 1. Multi-length alternation 00|001 (e.g. TH/TW/KR/HK/etc.): "00 1 415 555 0100" must still
+    // resolve US +1 415-555-0100 even when the regex matches "001" first (greedy alternation order).
+    let parsedUS = try utility.parse("+14155550100", withRegion: "US", ignoreType: false)
+    let subscriberTH = CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
+      from: "0014155550100",
+      for: parsedUS,
+      parseRegionCode: "TH",
+      rawBody: "00 1 415 555 0100",
+      hasLeadingBracketedGroup: false,
+      phoneNumberUtility: utility
+    )
+    #expect(subscriberTH == "4155550100")
+
+    // 2. Domestic number not matching AU's IDD prefix (0011|14XX0011) still resolves cleanly.
+    let parsedAU = try utility.parse("0412 345 678", withRegion: "AU", ignoreType: false)
+    let subscriberAU = CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
+      from: "0412345678",
+      for: parsedAU,
+      parseRegionCode: "AU",
+      rawBody: "0412 345 678",
+      hasLeadingBracketedGroup: false,
+      phoneNumberUtility: utility
+    )
+    #expect(subscriberAU == "412345678")
+
+    // 3. Explicit AU IDD prefix 0011 resolves GB subscriber cleanly.
+    let parsedGB = try utility.parse("+442079460958", withRegion: "GB", ignoreType: false)
+    let subscriberGB = CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
+      from: "0011442079460958",
+      for: parsedGB,
+      parseRegionCode: "AU",
+      rawBody: "0011 44 20 7946 0958",
+      hasLeadingBracketedGroup: false,
+      phoneNumberUtility: utility
+    )
+    #expect(subscriberGB == "2079460958")
+
+    // 4. Non-matching 99-prefixed non-IDD string must not fabricate a US subscriber.
+    let mismatch = CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
+      from: "9914155550100",
+      for: parsedUS,
+      parseRegionCode: "US",
+      rawBody: "99 1 415 555 0100",
+      hasLeadingBracketedGroup: false,
+      phoneNumberUtility: utility
+    )
+    #expect(mismatch == nil)
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,
