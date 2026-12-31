@@ -900,6 +900,17 @@ enum CountryCodeResolver {
   /// zero-width format scalars, returning `""` when `raw` contains no visible characters while
   /// preserving internal joiners (`U+200C` ZWNJ / `U+200D` ZWJ) inside real names or emoji.
   static func trimInvisibleAndWhitespace(_ raw: String) -> String {
+    if !raw.isEmpty {
+      let utf8 = raw.utf8
+      if let first = utf8.first,
+        let last = utf8.last,
+        first >= 0x21 && first <= 0x7E,
+        last >= 0x21 && last <= 0x7E
+      {
+        return raw
+      }
+    }
+
     let scalars = raw.unicodeScalars
     var start = scalars.startIndex
     while start < scalars.endIndex && isWhitespaceOrInvisibleFormatScalar(scalars[start]) {

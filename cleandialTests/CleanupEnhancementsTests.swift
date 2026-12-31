@@ -30338,6 +30338,67 @@ struct CleanupEnhancementsTests {
     #expect(aeShared?.selectedCandidate.e164 == aeCustom?.selectedCandidate.e164)
     #expect(aeShared?.confidence == aeCustom?.confidence)
   }
+
+  @Test
+  func trimInvisibleAndWhitespaceUTF8EdgeFastPathMatchesReferenceScalarTrimming() {
+    func referenceTrim(_ raw: String) -> String {
+      let scalars = raw.unicodeScalars
+      var start = scalars.startIndex
+      while start < scalars.endIndex
+        && CountryCodeResolver.isWhitespaceOrInvisibleFormatScalar(scalars[start])
+      {
+        start = scalars.index(after: start)
+      }
+
+      if start == scalars.endIndex {
+        return ""
+      }
+
+      var end = scalars.endIndex
+      while end > start {
+        let prev = scalars.index(before: end)
+        if CountryCodeResolver.isWhitespaceOrInvisibleFormatScalar(scalars[prev]) {
+          end = prev
+        } else {
+          break
+        }
+      }
+
+      return String(scalars[start..<end])
+    }
+
+    let samples: [String] = [
+      "",
+      " ",
+      "   \t\n\r  ",
+      "\u{200E}\u{200F}\u{FEFF}",
+      "Alice",
+      "+1 (415) 555-0100",
+      "!",
+      "~",
+      " Alice ",
+      "\tAlice\n",
+      "\u{200E}Alice\u{200F}",
+      "\u{061C}+1 415 555 0100\u{2069}",
+      "\u{200B}\u{202A}  Bob  \u{202C}\u{FEFF}",
+      "Alice\u{200C}Bob",
+      "👨‍👩‍👧‍👦",
+      " \u{00A0}Café\u{202F} ",
+      "山田",
+      "山田\u{200E}",
+      "\u{200E}山田",
+      "A\u{200B}B",
+      "A B",
+    ]
+
+    for sample in samples {
+      #expect(CountryCodeResolver.trimInvisibleAndWhitespace(sample) == referenceTrim(sample))
+    }
+
+    #expect(CountryCodeResolver.trimInvisibleAndWhitespace("A\u{200B}B") == "A\u{200B}B")
+    #expect(CountryCodeResolver.trimInvisibleAndWhitespace("\u{200E}Alice\u{200F}") == "Alice")
+    #expect(CountryCodeResolver.trimInvisibleAndWhitespace(" \u{00A0}Café\u{202F} ") == "Café")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
