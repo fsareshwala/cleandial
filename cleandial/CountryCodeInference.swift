@@ -809,6 +809,36 @@ enum CountryCodeResolver {
     return map
   }()
 
+  private struct FixedLineLengthBounds: Sendable {
+    let localOnly: Set<Int>
+    let national: Set<Int>
+  }
+
+  /// Precomputed `fixedLine` local-only and national length sets per territory for the shared
+  /// `PhoneNumberUtility`, avoiding repeated length array allocations in local-only checks.
+  private static let sharedFixedLineLengthBoundsByRegion: [String: FixedLineLengthBounds] = {
+    var map: [String: FixedLineLengthBounds] = [:]
+    let utility = Contact.sharedPhoneNumberUtility
+    for option in CountryCatalog.allOptions {
+      let localLengths = utility.possiblePhoneNumberLengths(
+        forCountry: option.regionCode,
+        phoneNumberType: .fixedLine,
+        lengthType: .localOnly
+      )
+      let nationalLengths = utility.possiblePhoneNumberLengths(
+        forCountry: option.regionCode,
+        phoneNumberType: .fixedLine,
+        lengthType: .national
+      )
+      map[option.regionCode] = FixedLineLengthBounds(
+        localOnly: Set(localLengths),
+        national: Set(nationalLengths)
+      )
+    }
+
+    return map
+  }()
+
   private static func computeMobileLengthBound(
     for region: String,
     phoneNumberUtility: PhoneNumberUtility
@@ -2231,16 +2261,18 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility
     )
 
-    let matchingRegionSet = Set(poolCandidates.map(\.regionCode))
-    let isLocalMissingAreaCode = isLocalOnlyLengthMissingAreaCode(
-      digitCount: rawDigits.count,
-      hasLeadingZero: rawDigits.hasPrefix("0"),
-      defaultRegionCode: normalizedDefault,
-      rawPhoneInput: parseReadyInput,
-      contactHints: contactHints,
-      matchingCandidateRegions: matchingRegionSet,
-      phoneNumberUtility: phoneNumberUtility
-    )
+    let matchingRegionSet = Set(poolCandidates.map { $0.regionCode.uppercased() })
+    let isLocalMissingAreaCode: Bool
+    if isDefaultLocalOnlyLength {
+      if foreignHints.isEmpty || foreignHints.isDisjoint(with: matchingRegionSet) {
+        isLocalMissingAreaCode = true
+      } else {
+        isLocalMissingAreaCode = false
+      }
+    } else {
+      isLocalMissingAreaCode = false
+    }
+
     if isLocalMissingAreaCode {
       if rawDigits.count <= 7 {
         return nil
@@ -4693,18 +4725,36 @@ enum CountryCodeResolver {
     }
 
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
-    let localLengths = phoneNumberUtility.possiblePhoneNumberLengths(
-      forCountry: normalizedDefault,
-      phoneNumberType: .fixedLine,
-      lengthType: .localOnly
-    )
-    let nationalLengths = phoneNumberUtility.possiblePhoneNumberLengths(
-      forCountry: normalizedDefault,
-      phoneNumberType: .fixedLine,
-      lengthType: .national
-    )
+    let isLocalOnlyLength: Bool
+    if phoneNumberUtility === Contact.sharedPhoneNumberUtility,
+      let cachedBounds = sharedFixedLineLengthBoundsByRegion[normalizedDefault]
+    {
+      if cachedBounds.localOnly.contains(digitCount)
+        && !cachedBounds.national.contains(digitCount)
+      {
+        isLocalOnlyLength = true
+      } else {
+        isLocalOnlyLength = false
+      }
+    } else {
+      let localLengths = phoneNumberUtility.possiblePhoneNumberLengths(
+        forCountry: normalizedDefault,
+        phoneNumberType: .fixedLine,
+        lengthType: .localOnly
+      )
+      let nationalLengths = phoneNumberUtility.possiblePhoneNumberLengths(
+        forCountry: normalizedDefault,
+        phoneNumberType: .fixedLine,
+        lengthType: .national
+      )
+      if localLengths.contains(digitCount) && !nationalLengths.contains(digitCount) {
+        isLocalOnlyLength = true
+      } else {
+        isLocalOnlyLength = false
+      }
+    }
 
-    guard localLengths.contains(digitCount) && !nationalLengths.contains(digitCount) else {
+    guard isLocalOnlyLength else {
       return false
     }
 

@@ -30190,6 +30190,154 @@ struct CleanupEnhancementsTests {
       #expect(foldToken(testCase.input) == testCase.expected)
     }
   }
+
+  @Test
+  func cachedFixedLineBoundsAndSingleLocalOnlyCheckPreserveResolutionParity() {
+    let sharedUtility = Contact.sharedPhoneNumberUtility
+    let customUtility = PhoneNumberUtility()
+
+    // 1. Direct shared-vs-custom parity across local-only landlines, nationwide non-fixedLine
+    // service numbers, same-country hints, and foreign hints.
+    let directChecks: [
+      (
+        digits: Int,
+        leadingZero: Bool,
+        region: String,
+        raw: String?,
+        hints: Set<String>,
+        matching: Set<String>?
+      )
+    ] = [
+      (7, false, "US", "522-8243", [], nil),
+      (7, false, "US", "522-8243", ["US"], nil),
+      (7, false, "US", "522-8243", ["US", "FR"], ["DE"]),
+      (7, false, "US", "522-8243", ["US", "IS"], ["IS", "DE"]),
+      (8, false, "AU", "9876 5432", ["AU"], nil),
+      (8, false, "AU", "9876 5432", ["AU", "SG"], ["SG"]),
+      (8, false, "BR", "4004-1234", [], nil),
+      (8, false, "BR", "3210-4567", [], nil),
+      (7, false, "AE", "800 4969", [], nil),
+      (7, true, "US", "022-8243", [], nil),
+    ]
+
+    for check in directChecks {
+      let sharedResult = CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: check.digits,
+        hasLeadingZero: check.leadingZero,
+        defaultRegionCode: check.region,
+        rawPhoneInput: check.raw,
+        contactHints: check.hints,
+        matchingCandidateRegions: check.matching,
+        phoneNumberUtility: sharedUtility
+      )
+      let customResult = CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(
+        digitCount: check.digits,
+        hasLeadingZero: check.leadingZero,
+        defaultRegionCode: check.region,
+        rawPhoneInput: check.raw,
+        contactHints: check.hints,
+        matchingCandidateRegions: check.matching,
+        phoneNumberUtility: customUtility
+      )
+      #expect(sharedResult == customResult)
+    }
+
+    func makeContact(phone: String, isoCountry: String? = nil) -> Contact {
+      let mutable = CNMutableContact()
+      mutable.givenName = "Local"
+      mutable.familyName = "Check"
+      mutable.phoneNumbers = [
+        CNLabeledValue(label: CNLabelPhoneNumberMain, value: CNPhoneNumber(stringValue: phone))
+      ]
+      if let isoCountry {
+        let address = CNMutablePostalAddress()
+        address.isoCountryCode = isoCountry
+        mutable.postalAddresses = [
+          CNLabeledValue(label: CNLabelHome, value: address.copy() as! CNPostalAddress)
+        ]
+      }
+
+      let stored = mutable.copy() as! CNContact
+      return Contact(
+        deviceContact: stored,
+        devicePhoneNumber: stored.phoneNumbers[0],
+        parseNonExplicitNumbers: false
+      )
+    }
+
+    let profile = AddressBookCountryProfile.build(from: [])
+
+    // Local-only US landline with same-country hint stays nil even when DE is pinned.
+    let usLocal = makeContact(phone: "522-8243", isoCountry: "US")
+    #expect(
+      CountryCodeResolver.resolve(
+        for: usLocal,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["DE"],
+        profile: profile,
+        phoneNumberUtility: sharedUtility
+      ) == nil
+    )
+
+    // Local-only US landline with matching foreign hint resolves to that foreign region.
+    let isHinted = makeContact(phone: "555-1234", isoCountry: "IS")
+    let isProfile = AddressBookCountryProfile.build(from: [isHinted])
+    let isShared = CountryCodeResolver.resolve(
+      for: isHinted,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["IS", "DE"],
+      profile: isProfile,
+      phoneNumberUtility: sharedUtility
+    )
+    let isCustom = CountryCodeResolver.resolve(
+      for: isHinted,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["IS", "DE"],
+      profile: isProfile,
+      phoneNumberUtility: customUtility
+    )
+    #expect(isShared?.selectedCandidate.e164 == isCustom?.selectedCandidate.e164)
+    #expect(isShared?.confidence == isCustom?.confidence)
+
+    // Nationwide non-fixedLine BR ("4004-1234") and AE ("800 4969") resolve identically.
+    let brService = makeContact(phone: "4004-1234")
+    let brShared = CountryCodeResolver.resolve(
+      for: brService,
+      defaultRegionCode: "BR",
+      pinnedRegionCodes: [],
+      profile: profile,
+      phoneNumberUtility: sharedUtility
+    )
+    let brCustom = CountryCodeResolver.resolve(
+      for: brService,
+      defaultRegionCode: "BR",
+      pinnedRegionCodes: [],
+      profile: profile,
+      phoneNumberUtility: customUtility
+    )
+    #expect(brShared?.selectedCandidate.e164 == "+5540041234")
+    #expect(brShared?.selectedCandidate.e164 == brCustom?.selectedCandidate.e164)
+    #expect(brShared?.confidence == brCustom?.confidence)
+
+    let aeService = makeContact(phone: "800 4969")
+    let aeShared = CountryCodeResolver.resolve(
+      for: aeService,
+      defaultRegionCode: "AE",
+      pinnedRegionCodes: [],
+      profile: profile,
+      phoneNumberUtility: sharedUtility
+    )
+    let aeCustom = CountryCodeResolver.resolve(
+      for: aeService,
+      defaultRegionCode: "AE",
+      pinnedRegionCodes: [],
+      profile: profile,
+      phoneNumberUtility: customUtility
+    )
+    #expect(aeShared?.selectedCandidate.e164 == "+9718004969")
+    #expect(aeShared?.selectedCandidate.e164 == aeCustom?.selectedCandidate.e164)
+    #expect(aeShared?.confidence == aeCustom?.confidence)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
