@@ -1241,11 +1241,18 @@ struct ContactStoreService: ContactStoreProviding {
     return await Task.detached {
       let store = CNContactStore()
       let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
-      return Self.fetchStoredContact(
-        withIdentifier: contact.identifier,
-        keysToFetch: photoKeys,
-        in: store
-      )?.imageData
+      guard
+        let fetched = Self.fetchStoredContact(
+          withIdentifier: contact.identifier,
+          keysToFetch: photoKeys,
+          in: store
+        ),
+        fetched.isKeyAvailable(CNContactImageDataKey)
+      else {
+        return nil
+      }
+
+      return fetched.imageData
     }.value
   }
 
@@ -2016,7 +2023,9 @@ struct ContactStoreService: ContactStoreProviding {
     let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
     guard
       let donor = fetchContact(donorID, photoKeys),
-      let donorImage = donor.imageData
+      donor.isKeyAvailable(CNContactImageDataKey),
+      let donorImage = donor.imageData,
+      !donorImage.isEmpty
     else {
       return operation.survivorMutableContact
     }

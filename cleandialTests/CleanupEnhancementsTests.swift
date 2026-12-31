@@ -27622,6 +27622,73 @@ struct CleanupEnhancementsTests {
     #expect(recorder.violations.isEmpty)
   }
 
+  @Test func prepareSurvivorForSaveSkipsPartialKeyAndEmptyPhotoDonor() {
+    let recorder = PartialKeyViolationRecorder()
+    let survivorMutable = PartialKeySpyMutableContact(
+      customIdentifier: "survivor-1",
+      availableKeys: [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactImageDataKey],
+      backing: PartialKeyContactBacking(
+        givenName: "Ada",
+        familyName: "Lovelace",
+        imageData: nil
+      ),
+      recorder: recorder
+    )
+    let partialDonor = PartialKeySpyMutableContact(
+      customIdentifier: "donor-partial",
+      availableKeys: [CNContactGivenNameKey, CNContactFamilyNameKey],
+      backing: PartialKeyContactBacking(
+        givenName: "Ada",
+        familyName: "Lovelace",
+        imageData: Data([0xFF, 0xD8, 0xFF, 0xE0])
+      ),
+      recorder: recorder
+    )
+    let partialOperation = DuplicateMergeOperation(
+      survivorMutableContact: survivorMutable,
+      survivorIdentifier: survivorMutable.identifier,
+      absorbedContactsToDelete: [],
+      absorbedIdentifiers: [],
+      photoDonorIdentifier: partialDonor.identifier
+    )
+    let partialResult = ContactStoreService.prepareSurvivorForSave(
+      operation: partialOperation,
+      fetchContact: { identifier, _ in
+        if identifier == partialDonor.identifier {
+          return partialDonor
+        }
+
+        return nil
+      }
+    )
+    #expect(partialResult === survivorMutable)
+    #expect(survivorMutable.imageData == nil)
+    #expect(recorder.violations.isEmpty)
+
+    let emptyDonor = CNMutableContact()
+    emptyDonor.imageData = Data()
+    let emptyOperation = DuplicateMergeOperation(
+      survivorMutableContact: survivorMutable,
+      survivorIdentifier: survivorMutable.identifier,
+      absorbedContactsToDelete: [],
+      absorbedIdentifiers: [],
+      photoDonorIdentifier: "donor-empty"
+    )
+    let emptyResult = ContactStoreService.prepareSurvivorForSave(
+      operation: emptyOperation,
+      fetchContact: { identifier, _ in
+        if identifier == "donor-empty" {
+          return emptyDonor.copy() as? CNContact
+        }
+
+        return nil
+      }
+    )
+    #expect(emptyResult === survivorMutable)
+    #expect(survivorMutable.imageData == nil)
+    #expect(recorder.violations.isEmpty)
+  }
+
   @Test func scanScopedCacheMatchesUncachedOutputsAcrossAllEngines() {
     let utility = PhoneNumberUtility()
     let mixedCardA = makeTestCNContact(
