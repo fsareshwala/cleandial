@@ -798,22 +798,36 @@ struct ContactStoreService: ContactStoreProviding {
       var snapshots: [DeletedContactUndoSnapshot] = []
       snapshots.reserveCapacity(contacts.count)
 
-      var containerIDByContactID: [String: String] = [:]
+      let containerLookup = Self.resolveContainerIdentifiers(
+        for: contacts.map(\.identifier),
+        allContainerIdentifiers: {
+          return try store.containers(matching: nil).map(\.identifier)
+        },
+        enumerateContactIDsInContainer: { containerID, visit in
+          let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+          let predicate = CNContact.predicateForContactsInContainer(withIdentifier: containerID)
+          let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+          request.predicate = predicate
+          request.unifyResults = false
+          try store.enumerateContacts(with: request) { contact, _ in
+            visit(contact.identifier)
+          }
+        },
+        fallbackContainerIDForContact: { contactID in
+          let containerPredicate = CNContainer.predicateForContainerOfContact(
+            withIdentifier: contactID
+          )
+          return try? store.containers(matching: containerPredicate).first?.identifier
+        }
+      )
+      let containerIDByContactID = containerLookup.containerIDByContactID
+      let missingIDSet = Set(containerLookup.missingContactIDs)
       var unifiedTargets: [CNContact] = []
       var seenUnifiedTargetIDs: Set<String> = []
-      for contact in contacts {
-        autoreleasepool {
-          let containerPredicate = CNContainer.predicateForContainerOfContact(
-            withIdentifier: contact.identifier
-          )
-          if let resolvedContainerID = try? store.containers(matching: containerPredicate)
-            .first?.identifier
-          {
-            containerIDByContactID[contact.identifier] = resolvedContainerID
-          } else if !seenUnifiedTargetIDs.contains(contact.identifier) {
-            seenUnifiedTargetIDs.insert(contact.identifier)
-            unifiedTargets.append(contact)
-          }
+      for contact in contacts where missingIDSet.contains(contact.identifier) {
+        if !seenUnifiedTargetIDs.contains(contact.identifier) {
+          seenUnifiedTargetIDs.insert(contact.identifier)
+          unifiedTargets.append(contact)
         }
       }
 
@@ -886,6 +900,49 @@ struct ContactStoreService: ContactStoreProviding {
 
       return snapshots
     }.value
+  }
+
+  /// Resolves owning container identifiers for a batch of contacts, enumerating each container
+  /// once when `contactIdentifiers.count > containerIDs.count` and falling back per contact for
+  /// any missing or failed container lookup.
+  static func resolveContainerIdentifiers(
+    for contactIdentifiers: [String],
+    allContainerIdentifiers: () throws -> [String],
+    enumerateContactIDsInContainer: (String, (String) -> Void) throws -> Void,
+    fallbackContainerIDForContact: (String) -> String?
+  ) -> (containerIDByContactID: [String: String], missingContactIDs: [String]) {
+    var containerIDByContactID: [String: String] = [:]
+    let requestedIDSet = Set(contactIdentifiers)
+    let containerIDs = (try? allContainerIdentifiers()) ?? []
+
+    if !containerIDs.isEmpty && contactIdentifiers.count > containerIDs.count {
+      for containerID in containerIDs {
+        autoreleasepool {
+          try? enumerateContactIDsInContainer(containerID) { memberID in
+            if requestedIDSet.contains(memberID) && containerIDByContactID[memberID] == nil {
+              containerIDByContactID[memberID] = containerID
+            }
+          }
+        }
+      }
+    }
+
+    var missingContactIDs: [String] = []
+    var seenMissingIDs: Set<String> = []
+    for contactID in contactIdentifiers {
+      if containerIDByContactID[contactID] != nil {
+        continue
+      }
+
+      if let fallbackID = fallbackContainerIDForContact(contactID) {
+        containerIDByContactID[contactID] = fallbackID
+      } else if !seenMissingIDs.contains(contactID) {
+        seenMissingIDs.insert(contactID)
+        missingContactIDs.append(contactID)
+      }
+    }
+
+    return (containerIDByContactID, missingContactIDs)
   }
 
   func fetchGroupIdentifiers(
