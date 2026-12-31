@@ -36085,4 +36085,29 @@ struct DeferredThumbnailFetchTests {
     #expect(enumeratedContainers == ["c1", "c2", "c2", "c2"])
     #expect(recorder.violations.isEmpty)
   }
+
+  @Test func fetchFullResolutionImageDataDefaultsToDonorPhotoPrefetchChunkSize() {
+    let recorder = PartialKeyViolationRecorder()
+    let contacts: [CNContact] = (0..<(ContactStoreService.donorPhotoPrefetchChunkSize + 5)).map {
+      index in
+      return PartialKeySpyMutableContact(
+        customIdentifier: "default-chunk-\(index)",
+        availableKeys: [CNContactIdentifierKey],
+        backing: PartialKeyContactBacking(),
+        recorder: recorder
+      )
+    }
+
+    var chunkSizes: [Int] = []
+    _ = ContactStoreService.fetchFullResolutionImageData(
+      forContacts: contacts,
+      fetchChunk: { chunkIDs, _ in
+        chunkSizes.append(chunkIDs.count)
+        return [:]
+      }
+    )
+
+    #expect(chunkSizes == [ContactStoreService.donorPhotoPrefetchChunkSize, 5])
+    #expect(recorder.violations.isEmpty)
+  }
 }

@@ -1408,7 +1408,7 @@ struct ContactStoreService: ContactStoreProviding {
 
   static func fetchFullResolutionImageData(
     forContacts contacts: [CNContact],
-    chunkSize: Int = saveBatchChunkSize,
+    chunkSize: Int = donorPhotoPrefetchChunkSize,
     isCancelled: () -> Bool = {
       return false
     },
@@ -1489,7 +1489,7 @@ struct ContactStoreService: ContactStoreProviding {
       let store = CNContactStore()
       return Self.fetchFullResolutionImageData(
         forContacts: contacts,
-        chunkSize: Self.saveBatchChunkSize,
+        chunkSize: Self.donorPhotoPrefetchChunkSize,
         isCancelled: {
           return cancellationFlag.isCancelled || Task.isCancelled
         },
