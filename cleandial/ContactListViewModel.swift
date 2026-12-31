@@ -99,7 +99,15 @@ private final class FetchLoopSession: @unchecked Sendable {
 @MainActor
 @Observable
 final class ContactListViewModel {
-  var validContacts: [Contact] = []
+  var validContacts: [Contact] = [] {
+    didSet {
+      if isUpdatingValidContactsInternally {
+        return
+      }
+
+      rebuildContactsNeedingFormatting(from: validContacts)
+    }
+  }
   var countryCodeItems: [CountryCodeItem] = []
   var duplicateGroups: [DuplicateGroup] = []
   var invalidContacts: [Contact] = []
@@ -329,8 +337,25 @@ final class ContactListViewModel {
 
   // MARK: - Derived Health & Formatting State
 
-  var contactsNeedingFormatting: [Contact] {
-    return validContacts.filter { contact in
+  /// Stored cache of non-ignored `validContacts` requiring `International` formatting, updated at
+  /// publish/streaming/mutation sites to avoid repeated SHA-256 hashing on every SwiftUI body pass.
+  private(set) var contactsNeedingFormatting: [Contact] = []
+
+  @ObservationIgnored
+  private var isUpdatingValidContactsInternally: Bool = false
+
+  private func clearValidContacts() {
+    isUpdatingValidContactsInternally = true
+    defer {
+      isUpdatingValidContactsInternally = false
+    }
+
+    validContacts = []
+    contactsNeedingFormatting = []
+  }
+
+  private func rebuildContactsNeedingFormatting(from source: [Contact]) {
+    contactsNeedingFormatting = source.filter { contact in
       if !contact.needsFormatting() {
         return false
       }
@@ -875,6 +900,7 @@ final class ContactListViewModel {
       signature: contact.phoneNumber
     )
     userFormatChecksByID.removeValue(forKey: contact.id)
+    contactsNeedingFormatting.removeAll { $0.id == contact.id }
     recordIgnoredSuggestionIfNeeded(
       digest: digest,
       category: .formatNumbers,
@@ -978,6 +1004,7 @@ final class ContactListViewModel {
     activeIgnoredItems.removeAll { item in
       return item.digest == digest
     }
+    rebuildContactsNeedingFormatting(from: validContacts)
     startBackgroundFetch(
       queueReloadIfRunning: true,
       preservePendingCountryFlag: true
@@ -988,6 +1015,7 @@ final class ContactListViewModel {
     ignoredStore.clearAll()
     ignoredDigests = []
     activeIgnoredItems = []
+    rebuildContactsNeedingFormatting(from: validContacts)
     startBackgroundFetch(
       queueReloadIfRunning: true,
       preservePendingCountryFlag: true
@@ -1174,15 +1202,23 @@ final class ContactListViewModel {
       return
     }
 
-    validContacts[index].isChecked.toggle()
+    let updatedState = !validContacts[index].isChecked
+    isUpdatingValidContactsInternally = true
+    validContacts[index].isChecked = updatedState
+    isUpdatingValidContactsInternally = false
+    if let formattingIndex = contactsNeedingFormatting.firstIndex(where: { $0.id == contactID }) {
+      contactsNeedingFormatting[formattingIndex].isChecked = updatedState
+    }
+
     userFormatChecksByID[contactID] = SavedPhoneCheck(
       rawPhoneNumber: validContacts[index].phoneNumber,
-      isChecked: validContacts[index].isChecked
+      isChecked: updatedState
     )
   }
 
   func setAllPendingContactsChecked(_ isChecked: Bool) {
     let activeIDs = Set(filteredContactsNeedingFormatting.map(\.id))
+    isUpdatingValidContactsInternally = true
     for index in validContacts.indices {
       if activeIDs.contains(validContacts[index].id) {
         validContacts[index].isChecked = isChecked
@@ -1190,6 +1226,14 @@ final class ContactListViewModel {
           rawPhoneNumber: validContacts[index].phoneNumber,
           isChecked: isChecked
         )
+      }
+    }
+
+    isUpdatingValidContactsInternally = false
+
+    for index in contactsNeedingFormatting.indices {
+      if activeIDs.contains(contactsNeedingFormatting[index].id) {
+        contactsNeedingFormatting[index].isChecked = isChecked
       }
     }
   }
@@ -2383,7 +2427,7 @@ final class ContactListViewModel {
     isReevaluating = false
     lastPublishedCountryConfiguration = nil
     needsCachedCountryReevaluation = false
-    validContacts = []
+    clearValidContacts()
     countryCodeItems = []
     duplicateGroups = []
     invalidContacts = []
@@ -2436,7 +2480,7 @@ final class ContactListViewModel {
   private func fetchContacts() async {
     let streamProgressively = !hasCompletedInitialLoad
     if streamProgressively {
-      validContacts = []
+      clearValidContacts()
       countryCodeItems = []
       duplicateGroups = []
       invalidContacts = []
@@ -2465,7 +2509,7 @@ final class ContactListViewModel {
     for await record in recordStream {
       if Task.isCancelled {
         if streamProgressively {
-          validContacts = []
+          clearValidContacts()
         }
 
         return
@@ -2473,7 +2517,7 @@ final class ContactListViewModel {
 
       if selectedContainerID != containerFilter {
         if streamProgressively {
-          validContacts = []
+          clearValidContacts()
         }
 
         pendingReloadAfterFetch = true
@@ -2498,7 +2542,7 @@ final class ContactListViewModel {
 
     guard !Task.isCancelled else {
       if streamProgressively {
-        validContacts = []
+        clearValidContacts()
       }
 
       return
@@ -2506,7 +2550,7 @@ final class ContactListViewModel {
 
     guard selectedContainerID == containerFilter else {
       if streamProgressively {
-        validContacts = []
+        clearValidContacts()
       }
 
       pendingReloadAfterFetch = true
@@ -2637,7 +2681,7 @@ final class ContactListViewModel {
 
       guard !Task.isCancelled, let unwrapped = outcome else {
         if streamProgressively {
-          validContacts = []
+          clearValidContacts()
         }
 
         return
@@ -2661,7 +2705,7 @@ final class ContactListViewModel {
 
     guard selectedContainerID == containerFilter else {
       if streamProgressively {
-        validContacts = []
+        clearValidContacts()
       }
 
       pendingReloadAfterFetch = true
@@ -2698,7 +2742,7 @@ final class ContactListViewModel {
     {
       selectedContainerID = nil
       if streamProgressively {
-        validContacts = []
+        clearValidContacts()
       }
 
       pendingReloadAfterFetch = true
@@ -2760,7 +2804,7 @@ final class ContactListViewModel {
       }
     }
 
-    validContacts = stagedValid
+    var visibleFormatContacts: [Contact] = []
     for contact in stagedValid where contact.needsFormatting() {
       let digest = Self.makeIgnoreDigest(
         category: .formatNumbers,
@@ -2776,8 +2820,15 @@ final class ContactListViewModel {
             subtitle: contact.phoneNumber
           )
         )
+      } else {
+        visibleFormatContacts.append(contact)
       }
     }
+
+    isUpdatingValidContactsInternally = true
+    validContacts = stagedValid
+    isUpdatingValidContactsInternally = false
+    contactsNeedingFormatting = visibleFormatContacts
 
     var visibleCountryItems: [CountryCodeItem] = []
     for item in countryItems {
@@ -3044,6 +3095,8 @@ final class ContactListViewModel {
     uniqueDeviceContacts: inout [CNContact],
     seenDeviceContactIDs: inout Set<String>
   ) {
+    var progressiveValidBatch: [Contact] = []
+    var progressiveFormatBatch: [Contact] = []
     for record in batch {
       switch record {
       case .phoneEntry(var contact):
@@ -3064,7 +3117,17 @@ final class ContactListViewModel {
 
             stagedValid.append(contact)
             if streamProgressively {
-              validContacts.append(contact)
+              progressiveValidBatch.append(contact)
+              if contact.needsFormatting() {
+                let digest = Self.makeIgnoreDigest(
+                  category: .formatNumbers,
+                  targetID: contact.id,
+                  signature: contact.phoneNumber
+                )
+                if !ignoredDigests.contains(digest) {
+                  progressiveFormatBatch.append(contact)
+                }
+              }
             }
           } else {
             explicitInvalid.append(contact)
@@ -3077,6 +3140,15 @@ final class ContactListViewModel {
           seenDeviceContactIDs.insert(deviceContact.identifier)
           uniqueDeviceContacts.append(deviceContact)
         }
+      }
+    }
+
+    if streamProgressively && !progressiveValidBatch.isEmpty {
+      isUpdatingValidContactsInternally = true
+      validContacts.append(contentsOf: progressiveValidBatch)
+      isUpdatingValidContactsInternally = false
+      if !progressiveFormatBatch.isEmpty {
+        contactsNeedingFormatting.append(contentsOf: progressiveFormatBatch)
       }
     }
   }

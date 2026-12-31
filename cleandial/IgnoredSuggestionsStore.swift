@@ -28,6 +28,8 @@ struct IgnoredSuggestionsStore: @unchecked Sendable {
     self.userDefaults = userDefaults
   }
 
+  private static let hexLookupTable: [UInt8] = Array("0123456789abcdef".utf8)
+
   static func makeDigest(
     category: CleanupCategory,
     targetID: String,
@@ -35,13 +37,14 @@ struct IgnoredSuggestionsStore: @unchecked Sendable {
   ) -> String {
     let payload = "cleandial.ignore.v1|\(category.rawValue)|\(targetID)|\(signature)"
     let hash = SHA256.hash(data: Data(payload.utf8))
-    var hex = ""
-    hex.reserveCapacity(64)
+    var hexBytes = [UInt8]()
+    hexBytes.reserveCapacity(64)
     for byte in hash {
-      hex += String(format: "%02x", byte)
+      hexBytes.append(hexLookupTable[Int(byte >> 4)])
+      hexBytes.append(hexLookupTable[Int(byte & 0x0F)])
     }
 
-    return hex
+    return String(decoding: hexBytes, as: UTF8.self)
   }
 
   func loadDigests() -> Set<String> {

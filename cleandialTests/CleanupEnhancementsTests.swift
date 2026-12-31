@@ -1,4 +1,5 @@
 import Contacts
+import CryptoKit
 import Foundation
 import PhoneNumberKit
 import Testing
@@ -27583,6 +27584,131 @@ struct CleanupEnhancementsTests {
       phoneNumberUtility: utility
     )
     #expect(mismatchedCheck?.selectedCandidate.e164 == mismatchedUncached?.selectedCandidate.e164)
+  }
+
+  @MainActor
+  @Test func cachedContactsNeedingFormattingAndFastHexDigestStaySynchronized() async {
+    // 1. Verify fast lookup-table SHA-256 hex digest matches reference lowercase hex encoding.
+    for (category, targetID, signature) in [
+      (CleanupCategory.formatNumbers, "id-1:phone-1", "+14155550100"),
+      (CleanupCategory.countryCodes, "id-2:phone-2", "(415) 555-0199"),
+      (CleanupCategory.duplicates, "a|b", "sig-with-unicode-日本語"),
+    ] {
+      let digest = IgnoredSuggestionsStore.makeDigest(
+        category: category,
+        targetID: targetID,
+        signature: signature
+      )
+      let payload = "cleandial.ignore.v1|\(category.rawValue)|\(targetID)|\(signature)"
+      let expected = SHA256.hash(data: Data(payload.utf8))
+        .map { String(format: "%02x", $0) }
+        .joined()
+      #expect(digest.count == 64)
+      #expect(digest == expected)
+    }
+
+    // 2. Verify contactsNeedingFormatting stays synchronized with validContacts across streaming,
+    // selection toggles, ignores/restores, container switches, and reloads.
+    let unformattedA = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "NeedsFormat",
+      phones: [(label: CNLabelWork, value: "+14155550101")]
+    )
+    let unformattedB = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "NeedsFormat",
+      phones: [(label: CNLabelHome, value: "+14155550102")]
+    )
+    let alreadyFormatted = makeTestCNContact(
+      givenName: "Carol",
+      familyName: "AlreadyClean",
+      phones: [(label: CNLabelWork, value: "+1 415-555-0103")]
+    )
+    let containerTwoCard = makeTestCNContact(
+      givenName: "Dave",
+      familyName: "OtherContainer",
+      phones: [(label: CNLabelWork, value: "+14155550104")]
+    )
+
+    let allContacts = [unformattedA, unformattedB, alreadyFormatted]
+    let mockStore = EnhancementMockStore()
+    mockStore.containers = [
+      ContactAccountContainer(id: "c1", name: "iCloud", type: .cardDAV, contactCount: 3),
+      ContactAccountContainer(id: "c2", name: "Work", type: .exchange, contactCount: 1),
+    ]
+    mockStore.allRecords = (allContacts + [containerTwoCard]).flatMap { card in
+      makePhoneContacts(from: card).map { StreamedContactRecord.phoneEntry($0) }
+    }
+    mockStore.recordsByContainer["c1"] = allContacts.flatMap { card in
+      makePhoneContacts(from: card).map { StreamedContactRecord.phoneEntry($0) }
+    }
+    mockStore.recordsByContainer["c2"] = makePhoneContacts(from: containerTwoCard)
+      .map { StreamedContactRecord.phoneEntry($0) }
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      batchSize: 2
+    )
+
+    await viewModel.getContacts()
+    let readyInitial = await viewModel.awaitPendingEvaluations()
+    #expect(readyInitial)
+    #expect(viewModel.validContacts.count == 4)
+    #expect(viewModel.contactsNeedingFormatting.count == 3)
+    #expect(viewModel.selectedFormatCount == 3)
+
+    // Selection toggle stays mirrored in both validContacts and contactsNeedingFormatting.
+    let targetContact = viewModel.contactsNeedingFormatting[0]
+    viewModel.toggleSelection(for: targetContact.id)
+    #expect(viewModel.contactsNeedingFormatting[0].isChecked == false)
+    #expect(viewModel.validContacts.first { $0.id == targetContact.id }?.isChecked == false)
+    #expect(viewModel.selectedFormatCount == 2)
+
+    viewModel.setAllPendingContactsChecked(false)
+    let allUnchecked = viewModel.contactsNeedingFormatting.allSatisfy { contact in
+      if contact.isChecked {
+        return false
+      } else {
+        return true
+      }
+    }
+    #expect(allUnchecked)
+    viewModel.setAllPendingContactsChecked(true)
+    let allChecked = viewModel.contactsNeedingFormatting.allSatisfy { contact in
+      return contact.isChecked
+    }
+    #expect(allChecked)
+
+    // Ignore removes immediately; restore brings it back immediately and on reload.
+    viewModel.ignoreFormatContact(targetContact)
+    #expect(viewModel.contactsNeedingFormatting.count == 2)
+    #expect(!viewModel.contactsNeedingFormatting.contains { $0.id == targetContact.id })
+    #expect(viewModel.validContacts.count == 4)
+
+    let digest = IgnoredSuggestionsStore.makeDigest(
+      category: .formatNumbers,
+      targetID: targetContact.id,
+      signature: targetContact.phoneNumber
+    )
+    viewModel.restoreIgnoredSuggestion(digest: digest)
+    #expect(viewModel.contactsNeedingFormatting.count == 3)
+    let readyRestore = await viewModel.awaitPendingEvaluations()
+    #expect(readyRestore)
+    #expect(viewModel.contactsNeedingFormatting.count == 3)
+
+    // Container switch refreshes both arrays to match container c2.
+    viewModel.setSelectedContainerID("c2")
+    let readySwitch = await viewModel.awaitPendingEvaluations()
+    #expect(readySwitch)
+    #expect(viewModel.validContacts.count == 1)
+    #expect(viewModel.contactsNeedingFormatting.count == 1)
+    #expect(viewModel.contactsNeedingFormatting[0].name == "Dave OtherContainer")
   }
 }
 
