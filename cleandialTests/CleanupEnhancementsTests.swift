@@ -1249,7 +1249,9 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.selectedFormatCount == 1)
 
     viewModel.setDefaultCountryRegionCode("GB")
-    try? await Task.sleep(nanoseconds: 40_000_000)
+    let didCompleteEvaluations = await viewModel.awaitPendingEvaluations()
+    #expect(didCompleteEvaluations)
+
     let afterRegionChange = try! #require(
       viewModel.validContacts.first { contact in
         return contact.id == icloudPhoneEntry.id

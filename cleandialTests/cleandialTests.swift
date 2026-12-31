@@ -1329,7 +1329,8 @@ struct ContactListViewModelTests {
 
     overrideRaceVM.togglePinnedCountryRegionCode("SG")
     overrideRaceVM.selectCountryCode("SG", for: bareSGContact.id)
-    try? await Task.sleep(nanoseconds: 50_000_000)
+    let didCompleteEvaluations = await overrideRaceVM.awaitPendingEvaluations()
+    #expect(didCompleteEvaluations)
 
     #expect(overrideRaceVM.invalidContacts.isEmpty)
     #expect(overrideRaceVM.countryCodeItems.first?.isUserOverridden == true)
