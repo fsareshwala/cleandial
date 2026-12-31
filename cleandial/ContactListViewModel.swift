@@ -2945,8 +2945,10 @@ final class ContactListViewModel {
 
   private struct BackgroundResolutionResult: @unchecked Sendable {
     let profile: AddressBookCountryProfile
+    let sortedValidContacts: [Contact]
     let countryItems: [CountryCodeItem]
     let unresolvedInvalids: [Contact]
+    let sortedCombinedInvalids: [Contact]
     let analyzedInvalids: [InvalidNumberItem]
     let duplicateGroups: [DuplicateGroup]
     let cardPolishItems: [CardPolishItem]
@@ -3048,8 +3050,6 @@ final class ContactListViewModel {
       )
     }
 
-    stagedValidContacts.sort(by: Self.localeNameOrder)
-
     var resolved: BackgroundResolutionResult?
     var resolvedCountryConfiguration: EvaluatedCountryConfiguration?
 
@@ -3082,7 +3082,10 @@ final class ContactListViewModel {
           profile: builtProfile,
           seededPhoneContacts: allStreamedPhoneContacts
         )
-        let (items, invalids) = Self.resolveCountryCodeItems(
+        var sortedValid = validSnapshot
+        sortedValid.sort(by: Self.localeNameOrder)
+
+        var (items, invalids) = Self.resolveCountryCodeItems(
           from: pendingNonExplicit,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
@@ -3091,6 +3094,9 @@ final class ContactListViewModel {
           userChecksByID: savedCountryChecks,
           scanCache: scanCache
         )
+        items.sort { lhs, rhs in
+          return Self.localeNameOrder(lhs.contact, rhs.contact)
+        }
 
         if Task.isCancelled {
           return nil
@@ -3128,7 +3134,8 @@ final class ContactListViewModel {
         var incomplete = IncompleteCardsEngine.detectItems(from: uniqueDeviceContacts)
         Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
-        let combinedRawInvalids = explicitInvalidContacts + invalids
+        var combinedRawInvalids = explicitInvalidContacts + invalids
+        combinedRawInvalids.sort(by: Self.localeNameOrder)
         let analyzedInvalids = InvalidNumberAnalyzer.analyze(
           contacts: combinedRawInvalids,
           defaultRegionCode: defaultRegion,
@@ -3141,7 +3148,7 @@ final class ContactListViewModel {
         }
 
         let builtSearchIndexes = Self.buildSearchIndexes(
-          validContacts: validSnapshot,
+          validContacts: sortedValid,
           countryItems: items,
           duplicateGroups: groups,
           invalidItems: analyzedInvalids,
@@ -3151,8 +3158,10 @@ final class ContactListViewModel {
 
         return BackgroundResolutionResult(
           profile: builtProfile,
+          sortedValidContacts: sortedValid,
           countryItems: items,
           unresolvedInvalids: invalids,
+          sortedCombinedInvalids: combinedRawInvalids,
           analyzedInvalids: analyzedInvalids,
           duplicateGroups: groups,
           cardPolishItems: polish,
@@ -3201,17 +3210,23 @@ final class ContactListViewModel {
       return
     }
 
+    var sortedValid = resolved.sortedValidContacts
     var resolvedItems = resolved.countryItems
     var unresolvedInvalids = resolved.unresolvedInvalids
     var detectedDuplicates = resolved.duplicateGroups
     var detectedPolish = resolved.cardPolishItems
     var detectedIncomplete = resolved.incompleteItems
 
-    applyLiveFormatChecks(to: &stagedValidContacts)
-    applyLiveCountryOverridesAndChecks(
+    applyLiveFormatChecks(to: &sortedValid)
+    let didPromoteLiveOverride = applyLiveCountryOverridesAndChecks(
       to: &resolvedItems,
       unresolvedInvalids: &unresolvedInvalids
     )
+    if didPromoteLiveOverride {
+      resolvedItems.sort { lhs, rhs in
+        return Self.localeNameOrder(lhs.contact, rhs.contact)
+      }
+    }
     Self.applySavedDuplicateCustomizationsAndChecks(
       customizations: duplicateCustomizationsByID,
       savedChecks: userDuplicateChecksByID,
@@ -3238,15 +3253,27 @@ final class ContactListViewModel {
       return
     }
 
-    allValidContactsCache = stagedValidContacts
+    allValidContactsCache = sortedValid
     explicitInvalidContactsCache = explicitInvalidContacts
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
     streamedTotalPhoneCount = allStreamedPhoneContacts.count
     countryProfile = resolved.profile
 
-    var combinedInvalid = explicitInvalidContacts + unresolvedInvalids
-    combinedInvalid.sort(by: Self.localeNameOrder)
+    let combinedInvalid: [Contact]
+    if didPromoteLiveOverride {
+      let remainingIDs = Set(unresolvedInvalids.map(\.id))
+      let explicitIDs = Set(explicitInvalidContacts.map(\.id))
+      combinedInvalid = resolved.sortedCombinedInvalids.filter { contact in
+        if explicitIDs.contains(contact.id) || remainingIDs.contains(contact.id) {
+          return true
+        } else {
+          return false
+        }
+      }
+    } else {
+      combinedInvalid = resolved.sortedCombinedInvalids
+    }
 
     var precomputedMap: [String: InvalidNumberItem] = [:]
     for analyzed in resolved.analyzedInvalids {
@@ -3254,7 +3281,7 @@ final class ContactListViewModel {
     }
 
     publishFilteredResults(
-      stagedValid: stagedValidContacts,
+      stagedValid: sortedValid,
       countryItems: resolvedItems,
       duplicates: detectedDuplicates,
       invalids: combinedInvalid,
@@ -3266,7 +3293,7 @@ final class ContactListViewModel {
     )
 
     pruneSavedUserSelections(
-      validContacts: stagedValidContacts,
+      validContacts: sortedValid,
       nonExplicitContacts: pendingNonExplicit,
       duplicateGroups: detectedDuplicates,
       polishItems: detectedPolish,
@@ -3368,9 +3395,7 @@ final class ContactListViewModel {
       }
     }
 
-    countryCodeItems = visibleCountryItems.sorted { lhs, rhs in
-      Self.localeNameOrder(lhs.contact, rhs.contact)
-    }
+    countryCodeItems = visibleCountryItems
 
     var visibleDuplicates: [DuplicateGroup] = []
     for group in duplicates {
@@ -3723,6 +3748,7 @@ final class ContactListViewModel {
         () -> (
           [CountryCodeItem],
           [Contact],
+          [Contact],
           [InvalidNumberItem],
           [DuplicateGroup],
           [CardPolishItem],
@@ -3739,7 +3765,7 @@ final class ContactListViewModel {
           profile: profile,
           seededPhoneContacts: cachedNonExplicit + cachedExplicitInvalids
         )
-        let (newItems, unresolvedInvalids) = Self.resolveCountryCodeItems(
+        var (newItems, unresolvedInvalids) = Self.resolveCountryCodeItems(
           from: cachedNonExplicit,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
@@ -3748,6 +3774,9 @@ final class ContactListViewModel {
           userChecksByID: savedCountryChecks,
           scanCache: scanCache
         )
+        newItems.sort { lhs, rhs in
+          return Self.localeNameOrder(lhs.contact, rhs.contact)
+        }
 
         if Task.isCancelled {
           return nil
@@ -3781,7 +3810,8 @@ final class ContactListViewModel {
         var incomplete = IncompleteCardsEngine.detectItems(from: cachedDeviceContacts)
         Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
-        let combinedRawInvalids = cachedExplicitInvalids + unresolvedInvalids
+        var combinedRawInvalids = cachedExplicitInvalids + unresolvedInvalids
+        combinedRawInvalids.sort(by: Self.localeNameOrder)
         let analyzedInvalids = InvalidNumberAnalyzer.analyze(
           contacts: combinedRawInvalids,
           defaultRegionCode: defaultRegion,
@@ -3805,6 +3835,7 @@ final class ContactListViewModel {
         return (
           newItems,
           unresolvedInvalids,
+          combinedRawInvalids,
           analyzedInvalids,
           groups,
           polish,
@@ -3826,6 +3857,7 @@ final class ContactListViewModel {
         let (
           rawNewItems,
           rawUnresolvedInvalids,
+          sortedCombinedInvalids,
           analyzedInvalids,
           rawRefreshedGroups,
           rawPolish,
@@ -3842,12 +3874,30 @@ final class ContactListViewModel {
 
       var newItems = rawNewItems
       var unresolvedInvalids = rawUnresolvedInvalids
-      applyLiveCountryOverridesAndChecks(
+      let didPromoteLiveOverride = applyLiveCountryOverridesAndChecks(
         to: &newItems,
         unresolvedInvalids: &unresolvedInvalids
       )
-      var combinedInvalid = cachedExplicitInvalids + unresolvedInvalids
-      combinedInvalid.sort(by: Self.localeNameOrder)
+      if didPromoteLiveOverride {
+        newItems.sort { lhs, rhs in
+          return Self.localeNameOrder(lhs.contact, rhs.contact)
+        }
+      }
+
+      let combinedInvalid: [Contact]
+      if didPromoteLiveOverride {
+        let remainingIDs = Set(unresolvedInvalids.map(\.id))
+        let explicitIDs = Set(cachedExplicitInvalids.map(\.id))
+        combinedInvalid = sortedCombinedInvalids.filter { contact in
+          if explicitIDs.contains(contact.id) || remainingIDs.contains(contact.id) {
+            return true
+          } else {
+            return false
+          }
+        }
+      } else {
+        combinedInvalid = sortedCombinedInvalids
+      }
 
       var refreshedGroups = rawRefreshedGroups
       Self.applySavedDuplicateCustomizationsAndChecks(
@@ -3895,10 +3945,11 @@ final class ContactListViewModel {
     }
   }
 
+  @discardableResult
   private func applyLiveCountryOverridesAndChecks(
     to items: inout [CountryCodeItem],
     unresolvedInvalids: inout [Contact]
-  ) {
+  ) -> Bool {
     for index in items.indices {
       let itemID = items[index].id
       let rawPhone = items[index].contact.phoneNumber
@@ -3914,11 +3965,13 @@ final class ContactListViewModel {
       }
     }
 
+    var promotedAny = false
     var remainingInvalids: [Contact] = []
     for contact in unresolvedInvalids {
       if let manual = manualCountryOverridesByID[contact.id],
         manual.rawPhoneNumber == contact.phoneNumber
       {
+        promotedAny = true
         items.append(
           CountryCodeItem(
             contact: contact,
@@ -3935,6 +3988,7 @@ final class ContactListViewModel {
     }
 
     unresolvedInvalids = remainingInvalids
+    return promotedAny
   }
 
   private func reconcileSavedDuplicateCustomizations(with groups: [DuplicateGroup]) {
