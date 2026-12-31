@@ -495,7 +495,8 @@ final class ContactScanCache {
     defaultRegionCode: String,
     pinnedRegionCodes: [String] = [],
     profile: AddressBookCountryProfile = .empty,
-    seededPhoneContacts: [Contact] = []
+    seededPhoneContacts: [Contact] = [],
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) {
     self.defaultRegionCode = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     self.pinnedRegionCodes = pinnedRegionCodes
@@ -504,6 +505,27 @@ final class ContactScanCache {
       let contactID = contact.deviceContact.identifier
       if displayNameByContactID[contactID] == nil {
         displayNameByContactID[contactID] = contact.name
+      }
+
+      if contact.hasExplicitCountryCode && explicitPlusParseByPhoneID[contact.id] == nil {
+        if contact.hasValidPhoneNumber {
+          let parsed = contact.parsedPhoneNumber
+          explicitPlusParseByPhoneID[contact.id] = CachedExplicitPlusParse(
+            parsedIgnoreTypeTrue: parsed,
+            didComputeIgnoreTypeFalse: false,
+            parsedIgnoreTypeFalse: nil,
+            e164: phoneNumberUtility.format(parsed, toType: .e164),
+            international: contact.formatPhoneNumber()
+          )
+        } else {
+          explicitPlusParseByPhoneID[contact.id] = CachedExplicitPlusParse(
+            parsedIgnoreTypeTrue: nil,
+            didComputeIgnoreTypeFalse: false,
+            parsedIgnoreTypeFalse: nil,
+            e164: nil,
+            international: nil
+          )
+        }
       }
     }
   }

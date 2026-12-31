@@ -28148,6 +28148,88 @@ struct CleanupEnhancementsTests {
     viewModel.searchText = "link"
     #expect(viewModel.filteredContactsNeedingFormatting.count == 1)
   }
+
+  @Test
+  func contactScanCacheSeedsExplicitPlusParsesAndInvalidAnalyzerHandlesNonExplicitCandidates() throws {
+    let validPlusCard = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [
+        (label: CNLabelWork, value: "+1 (415) 555-0142"),
+        (label: CNLabelHome, value: "+1 000 123"),
+        (label: CNLabelOther, value: "415-555-0199"),
+      ]
+    )
+    let seededContacts = makePhoneContacts(from: validPlusCard)
+    let validPlus = try #require(seededContacts.first { $0.phoneNumber == "+1 (415) 555-0142" })
+    let invalidPlus = try #require(seededContacts.first { $0.phoneNumber == "+1 000 123" })
+    let bareNumber = try #require(seededContacts.first { $0.phoneNumber == "415-555-0199" })
+
+    let cache = ContactScanCache(
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      profile: .empty,
+      seededPhoneContacts: seededContacts
+    )
+
+    // Verify display name and valid explicit-plus parse were seeded cleanly.
+    #expect(cache.displayName(for: validPlusCard) == "Ada Lovelace")
+    let validEntry = cache.explicitPlusParse(
+      phoneID: validPlus.id,
+      sanitized: "+1 (415) 555-0142",
+      normalizedParseInput: "+1 (415) 555-0142",
+      safeRegion: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    #expect(validEntry.parsedIgnoreTypeTrue != nil)
+    #expect(validEntry.e164 == "+14155550142")
+    #expect(validEntry.international == "+1 415-555-0142")
+
+    // Verify invalid explicit-plus parse was seeded as nil so engines do not re-parse it.
+    let invalidEntry = cache.explicitPlusParse(
+      phoneID: invalidPlus.id,
+      sanitized: "+1 000 123",
+      normalizedParseInput: "+1 000 123",
+      safeRegion: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    #expect(invalidEntry.parsedIgnoreTypeTrue == nil)
+    #expect(invalidEntry.e164 == nil)
+    #expect(invalidEntry.international == nil)
+
+    // Verify non-explicit number was NOT pre-seeded as explicit-plus.
+    let bareEntry = cache.explicitPlusParse(
+      phoneID: bareNumber.id,
+      sanitized: "415-555-0199",
+      normalizedParseInput: "415-555-0199",
+      safeRegion: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    #expect(bareEntry.e164 == nil)
+
+    // Verify InvalidNumberAnalyzer still resolves both explicit-+ and non-+ candidate segments.
+    let multiCard = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [
+        (label: CNLabelWork, value: "+14155550111 / 415-555-0122"),
+      ]
+    )
+    let multiContact = try #require(makePhoneContacts(from: multiCard).first)
+    let analyzed = InvalidNumberAnalyzer.analyze(
+      contacts: [multiContact],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let item = try #require(analyzed.first)
+    guard case .splitNumbers(let splitNumbers) = item.repairAction else {
+      Issue.record("Expected splitNumbers repair action")
+      return
+    }
+
+    #expect(splitNumbers == ["+1 415-555-0111", "+1 415-555-0122"])
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

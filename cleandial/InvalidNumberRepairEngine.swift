@@ -1080,7 +1080,8 @@ enum InvalidNumberAnalyzer {
       deviceContact: deviceContact,
       devicePhoneNumber: labeled,
       defaultRegionCode: defaultRegionCode,
-      phoneNumberUtility: phoneNumberUtility
+      phoneNumberUtility: phoneNumberUtility,
+      parseNonExplicitNumbers: false
     )
 
     if candidateContact.hasExplicitCountryCode {

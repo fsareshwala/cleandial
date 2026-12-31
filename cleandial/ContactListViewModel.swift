@@ -3817,7 +3817,7 @@ final class ContactListViewModel {
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
           profile: profile,
-          seededPhoneContacts: cachedNonExplicit + cachedExplicitInvalids
+          seededPhoneContacts: cachedValid + cachedNonExplicit + cachedExplicitInvalids
         )
         var (newItems, unresolvedInvalids) = Self.resolveCountryCodeItems(
           from: cachedNonExplicit,
