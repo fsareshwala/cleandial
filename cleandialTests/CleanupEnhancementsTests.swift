@@ -28573,6 +28573,23 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func stripEmojiPresentationVariationSelectorsFastPathMatchesReference() {
+    #expect(stripEmojiPresentationVariationSelectors("") == "")
+    #expect(stripEmojiPresentationVariationSelectors("Ada Lovelace") == "Ada Lovelace")
+    #expect(stripEmojiPresentationVariationSelectors("José 日本語 🚀") == "José 日本語 🚀")
+    #expect(stripEmojiPresentationVariationSelectors("❤") == "❤")
+    #expect(stripEmojiPresentationVariationSelectors("❤️") == "❤")
+    #expect(stripEmojiPresentationVariationSelectors("❤\u{FE0E}") == "❤")
+    #expect(
+      stripEmojiPresentationVariationSelectors("Hi \u{2764}\u{FE0F} & \u{2600}\u{FE0E} ok!")
+        == "Hi \u{2764} & \u{2600} ok!"
+    )
+    #expect(
+      stripEmojiPresentationVariationSelectors("\u{FE0E}\u{FE0F}") == ""
+    )
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,

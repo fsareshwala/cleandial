@@ -8568,8 +8568,21 @@ private func canMatchAsAlphabeticPrefix(_ a: String, _ b: String) -> Bool {
   }
 }
 
-private func stripEmojiPresentationVariationSelectors(_ text: String) -> String {
+func stripEmojiPresentationVariationSelectors(_ text: String) -> String {
+  var needsStripping = false
+  for scalar in text.unicodeScalars {
+    if scalar.value == 0xFE0E || scalar.value == 0xFE0F {
+      needsStripping = true
+      break
+    }
+  }
+
+  guard needsStripping else {
+    return text
+  }
+
   var output = String.UnicodeScalarView()
+  output.reserveCapacity(text.unicodeScalars.count)
   for scalar in text.unicodeScalars {
     if scalar.value == 0xFE0E || scalar.value == 0xFE0F {
       continue
