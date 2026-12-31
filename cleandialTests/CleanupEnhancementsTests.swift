@@ -36647,4 +36647,131 @@ struct DeferredThumbnailFetchTests {
     #expect(namelessCard.recorder.violations.isEmpty)
     #expect(barePhoneCard.recorder.violations.isEmpty)
   }
+
+  @MainActor
+  @Test func duplicateAndIncompleteShareScanLocalThumbnailMemo() async throws {
+    let photoData1 = Data([0xFF, 0xD8, 0xFF, 0x11])
+    let photoData2 = Data([0xFF, 0xD8, 0xFF, 0x22])
+
+    let namelessDup1 = Self.makeSpyContact(
+      id: "nameless-dup-1",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let namelessDup2 = Self.makeSpyContact(
+      id: "nameless-dup-2",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let namelessSolo = Self.makeSpyContact(
+      id: "nameless-solo-1",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0188",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      .phonelessContact(namelessDup1.contact),
+      .phonelessContact(namelessDup2.contact),
+      .phonelessContact(namelessSolo.contact),
+    ]
+    // Intentionally omit nameless-dup-2 to verify missing IDs are not re-queried.
+    store.simulatedThumbnailsByID = [
+      "nameless-dup-1": photoData1,
+      "nameless-solo-1": photoData2,
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+
+    // DuplicateDetector queries the duplicate cluster first; IncompleteCardsEngine only queries
+    // the remaining unqueried solo card and reuses cached hits and missing IDs.
+    #expect(
+      store.thumbnailFetchRequests == [
+        Set(["nameless-dup-1", "nameless-dup-2"]),
+        Set(["nameless-solo-1"]),
+      ]
+    )
+
+    let expectedGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [namelessDup1.contact, namelessDup2.contact, namelessSolo.contact],
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        thumbnailDataProvider: { identifiers in
+          var result: [String: Data] = [:]
+          if identifiers.contains("nameless-dup-1") {
+            result["nameless-dup-1"] = photoData1
+          }
+
+          if identifiers.contains("nameless-solo-1") {
+            result["nameless-solo-1"] = photoData2
+          }
+
+          return result
+        }
+      ).first
+    )
+    let actualGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(viewModel.duplicateGroups.count == 1)
+    #expect(actualGroup.confirmationSignature == expectedGroup.confirmationSignature)
+
+    let expectedIncomplete = IncompleteCardsEngine.detectItems(
+      from: [namelessDup1.contact, namelessDup2.contact, namelessSolo.contact],
+      thumbnailDataProvider: { identifiers in
+        var result: [String: Data] = [:]
+        if identifiers.contains("nameless-dup-1") {
+          result["nameless-dup-1"] = photoData1
+        }
+
+        if identifiers.contains("nameless-solo-1") {
+          result["nameless-solo-1"] = photoData2
+        }
+
+        return result
+      }
+    )
+    let expectedSignaturesByID = Dictionary(
+      uniqueKeysWithValues: expectedIncomplete.map { item in
+        return (item.id, item.stateSignature)
+      }
+    )
+    #expect(viewModel.incompleteCardItems.count == 3)
+    for item in viewModel.incompleteCardItems {
+      #expect(item.stateSignature == expectedSignaturesByID[item.id])
+    }
+
+    // A second scan gets a fresh memo (never persisted across scans).
+    store.resetThumbnailFetchRequests()
+    await viewModel.getContacts()
+    #expect(
+      store.thumbnailFetchRequests == [
+        Set(["nameless-dup-1", "nameless-dup-2"]),
+        Set(["nameless-solo-1"]),
+      ]
+    )
+
+    #expect(namelessDup1.recorder.violations.isEmpty)
+    #expect(namelessDup2.recorder.violations.isEmpty)
+    #expect(namelessSolo.recorder.violations.isEmpty)
+  }
 }

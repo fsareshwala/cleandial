@@ -96,6 +96,38 @@ private final class FetchLoopSession: @unchecked Sendable {
   }
 }
 
+/// Scan-scoped memo shared strictly across sequential `DuplicateDetector` and
+/// `IncompleteCardsEngine` runs within a single detached resolution task.
+private final class ScanThumbnailMemo {
+  private let provider: (Set<String>) -> [String: Data]
+  private var cachedThumbnailsByID: [String: Data] = [:]
+  private var queriedThumbnailIDs: Set<String> = []
+
+  init(provider: @escaping (Set<String>) -> [String: Data]) {
+    self.provider = provider
+  }
+
+  func thumbnails(for identifiers: Set<String>) -> [String: Data] {
+    let unqueriedIDs = identifiers.subtracting(queriedThumbnailIDs)
+    if !unqueriedIDs.isEmpty {
+      let fetched = provider(unqueriedIDs)
+      queriedThumbnailIDs.formUnion(unqueriedIDs)
+      for (identifier, data) in fetched {
+        cachedThumbnailsByID[identifier] = data
+      }
+    }
+
+    var result: [String: Data] = [:]
+    for identifier in identifiers {
+      if let data = cachedThumbnailsByID[identifier] {
+        result[identifier] = data
+      }
+    }
+
+    return result
+  }
+}
+
 @MainActor
 @Observable
 final class ContactListViewModel {
@@ -3371,6 +3403,9 @@ final class ContactListViewModel {
           return nil
         }
 
+        let thumbnailMemo = ScanThumbnailMemo { identifiers in
+          return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+        }
         var groups = DuplicateDetector.detectGroups(
           from: uniqueDeviceContacts,
           defaultRegionCode: defaultRegion,
@@ -3378,7 +3413,7 @@ final class ContactListViewModel {
           countryProfile: builtProfile,
           scanCache: scanCache,
           thumbnailDataProvider: { identifiers in
-            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+            return thumbnailMemo.thumbnails(for: identifiers)
           }
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
@@ -3406,7 +3441,7 @@ final class ContactListViewModel {
         let rawIncomplete = IncompleteCardsEngine.detectItems(
           from: uniqueDeviceContacts,
           thumbnailDataProvider: { identifiers in
-            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+            return thumbnailMemo.thumbnails(for: identifiers)
           }
         )
         var incomplete = rawIncomplete
@@ -4116,6 +4151,9 @@ final class ContactListViewModel {
           return nil
         }
 
+        let thumbnailMemo = ScanThumbnailMemo { identifiers in
+          return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+        }
         var groups = DuplicateDetector.detectGroups(
           from: cachedDeviceContacts,
           defaultRegionCode: defaultRegion,
@@ -4123,7 +4161,7 @@ final class ContactListViewModel {
           countryProfile: profile,
           scanCache: scanCache,
           thumbnailDataProvider: { identifiers in
-            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+            return thumbnailMemo.thumbnails(for: identifiers)
           }
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
@@ -4151,7 +4189,7 @@ final class ContactListViewModel {
           rawIncomplete = IncompleteCardsEngine.detectItems(
             from: cachedDeviceContacts,
             thumbnailDataProvider: { identifiers in
-              return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+              return thumbnailMemo.thumbnails(for: identifiers)
             }
           )
         }
