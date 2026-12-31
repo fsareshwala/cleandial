@@ -1167,7 +1167,9 @@ struct ContactStoreService: ContactStoreProviding {
             request.predicate = predicate
             request.unifyResults = false
             try store.enumerateContacts(with: request) { contact, _ in
-              visit(contact.identifier)
+              autoreleasepool {
+                visit(contact.identifier)
+              }
             }
           },
           fallbackContainerIDForContact: { contactID in
