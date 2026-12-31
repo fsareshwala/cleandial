@@ -945,31 +945,40 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
-      var snapshots: [DeletedContactUndoSnapshot] = []
-      snapshots.reserveCapacity(contacts.count)
+      let photoFetchKeys: [any CNKeyDescriptor] = [
+        CNContactIdentifierKey as any CNKeyDescriptor,
+        CNContactImageDataKey as any CNKeyDescriptor,
+      ]
+      let cachedAllContainerIDs = try? store.containers(matching: nil).map(\.identifier)
 
-      let containerLookup = Self.resolveContainerIdentifiers(
-        for: contacts.map(\.identifier),
-        allContainerIdentifiers: {
-          return try store.containers(matching: nil).map(\.identifier)
-        },
-        enumerateContactIDsInContainer: { containerID, visit in
-          let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
-          let predicate = CNContact.predicateForContactsInContainer(withIdentifier: containerID)
-          let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
-          request.predicate = predicate
-          request.unifyResults = false
-          try store.enumerateContacts(with: request) { contact, _ in
-            visit(contact.identifier)
+      func lookupContainers(
+        for identifiers: [String]
+      ) -> (containerIDByContactID: [String: String], missingContactIDs: [String]) {
+        return Self.resolveContainerIdentifiers(
+          for: identifiers,
+          allContainerIdentifiers: {
+            return cachedAllContainerIDs ?? []
+          },
+          enumerateContactIDsInContainer: { containerID, visit in
+            let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+            let predicate = CNContact.predicateForContactsInContainer(withIdentifier: containerID)
+            let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+            request.predicate = predicate
+            request.unifyResults = false
+            try store.enumerateContacts(with: request) { contact, _ in
+              visit(contact.identifier)
+            }
+          },
+          fallbackContainerIDForContact: { contactID in
+            let containerPredicate = CNContainer.predicateForContainerOfContact(
+              withIdentifier: contactID
+            )
+            return try? store.containers(matching: containerPredicate).first?.identifier
           }
-        },
-        fallbackContainerIDForContact: { contactID in
-          let containerPredicate = CNContainer.predicateForContainerOfContact(
-            withIdentifier: contactID
-          )
-          return try? store.containers(matching: containerPredicate).first?.identifier
-        }
-      )
+        )
+      }
+
+      let containerLookup = lookupContainers(for: contacts.map(\.identifier))
       let containerIDByContactID = containerLookup.containerIDByContactID
       let missingIDSet = Set(containerLookup.missingContactIDs)
       var unifiedTargets: [CNContact] = []
@@ -987,69 +996,147 @@ struct ContactStoreService: ContactStoreProviding {
         in: store
       )
 
-      for contact in contacts {
-        autoreleasepool {
-          let containerID = containerIDByContactID[contact.identifier]
-          if containerID == nil {
-            let constituents = constituentsByUnifiedID[contact.identifier] ?? []
-            if !constituents.isEmpty {
-              for constituent in constituents {
-                let cPred = CNContainer.predicateForContainerOfContact(
-                  withIdentifier: constituent.identifier
-                )
-                let cContainerID = try? store.containers(matching: cPred).first?.identifier
-                let cGroupIDs = (groupsByContactID[constituent.identifier] ?? []).map(\.identifier)
-                let cImage: Data?
-                if constituent.isKeyAvailable(CNContactImageDataKey) {
-                  cImage = constituent.imageData
-                } else {
-                  cImage = nil
-                }
-
-                snapshots.append(
-                  DeletedContactUndoSnapshot(
-                    contact: constituent,
-                    imageData: cImage,
-                    containerIdentifier: cContainerID,
-                    groupIdentifiers: cGroupIDs,
-                    sourceTargetIdentifier: contact.identifier
-                  )
-                )
-              }
-
-              return
-            }
-          }
-
-          let groupIDs = (groupsByContactID[contact.identifier] ?? []).map(\.identifier)
-
-          var capturedImage: Data?
-          if contact.isKeyAvailable(CNContactImageDataKey) {
-            capturedImage = contact.imageData
-          } else if contact.isKeyAvailable(CNContactImageDataAvailableKey)
-            && contact.imageDataAvailable
+      var constituentContainerIDByContactID = containerIDByContactID
+      var unresolvedConstituentIDs: [String] = []
+      var seenConstituentIDs: Set<String> = []
+      for constituents in constituentsByUnifiedID.values {
+        for constituent in constituents {
+          if constituentContainerIDByContactID[constituent.identifier] == nil
+            && seenConstituentIDs.insert(constituent.identifier).inserted
           {
-            capturedImage = Self.fetchStoredContact(
-              withIdentifier: contact.identifier,
-              keysToFetch: photoKeys,
-              in: store
-            )?.imageData
+            unresolvedConstituentIDs.append(constituent.identifier)
           }
-
-          snapshots.append(
-            DeletedContactUndoSnapshot(
-              contact: contact,
-              imageData: capturedImage,
-              containerIdentifier: containerID,
-              groupIdentifiers: groupIDs,
-              sourceTargetIdentifier: contact.identifier
-            )
-          )
         }
       }
 
-      return snapshots
+      if !unresolvedConstituentIDs.isEmpty {
+        let constituentLookup = lookupContainers(for: unresolvedConstituentIDs)
+        for (contactID, containerID) in constituentLookup.containerIDByContactID {
+          constituentContainerIDByContactID[contactID] = containerID
+        }
+      }
+
+      return Self.buildDeletedSnapshots(
+        for: contacts,
+        groupsByContactID: groupsByContactID,
+        containerIDByContactID: containerIDByContactID,
+        constituentsByUnifiedID: constituentsByUnifiedID,
+        constituentContainerIDByContactID: constituentContainerIDByContactID,
+        fetchFullResolutionPhotos: { photoIDs in
+          return Self.fetchStoredContacts(
+            withIdentifiers: photoIDs,
+            keysToFetch: photoFetchKeys,
+            in: store
+          )
+        }
+      )
     }.value
+  }
+
+  /// Assembles deleted-contact undo snapshots while batching full-resolution photo fetches only
+  /// for contacts that lack `CNContactImageDataKey` yet report `imageDataAvailable == true`.
+  static func buildDeletedSnapshots(
+    for contacts: [CNContact],
+    groupsByContactID: [String: [CNGroup]] = [:],
+    containerIDByContactID: [String: String],
+    constituentsByUnifiedID: [String: [CNContact]] = [:],
+    constituentContainerIDByContactID: [String: String] = [:],
+    fetchFullResolutionPhotos: ([String]) -> [String: CNContact]
+  ) -> [DeletedContactUndoSnapshot] {
+    var contactIDsNeedingPhoto: [String] = []
+    var seenPhotoIDs: Set<String> = []
+
+    for contact in contacts {
+      let containerID = containerIDByContactID[contact.identifier]
+      if containerID == nil {
+        let constituents = constituentsByUnifiedID[contact.identifier] ?? []
+        if !constituents.isEmpty {
+          continue
+        }
+      }
+
+      if contact.isKeyAvailable(CNContactImageDataKey) {
+        continue
+      }
+
+      if contact.isKeyAvailable(CNContactImageDataAvailableKey) && contact.imageDataAvailable {
+        if seenPhotoIDs.insert(contact.identifier).inserted {
+          contactIDsNeedingPhoto.append(contact.identifier)
+        }
+      }
+    }
+
+    let photosByContactID: [String: CNContact]
+    if contactIDsNeedingPhoto.isEmpty {
+      photosByContactID = [:]
+    } else {
+      photosByContactID = fetchFullResolutionPhotos(contactIDsNeedingPhoto)
+    }
+
+    var snapshots: [DeletedContactUndoSnapshot] = []
+    snapshots.reserveCapacity(contacts.count)
+
+    for contact in contacts {
+      autoreleasepool {
+        let containerID = containerIDByContactID[contact.identifier]
+        if containerID == nil {
+          let constituents = constituentsByUnifiedID[contact.identifier] ?? []
+          if !constituents.isEmpty {
+            for constituent in constituents {
+              let cContainerID = constituentContainerIDByContactID[constituent.identifier]
+              let cGroupIDs = (groupsByContactID[constituent.identifier] ?? []).map(\.identifier)
+              let cImage: Data?
+              if constituent.isKeyAvailable(CNContactImageDataKey) {
+                cImage = constituent.imageData
+              } else {
+                cImage = nil
+              }
+
+              snapshots.append(
+                DeletedContactUndoSnapshot(
+                  contact: constituent,
+                  imageData: cImage,
+                  containerIdentifier: cContainerID,
+                  groupIdentifiers: cGroupIDs,
+                  sourceTargetIdentifier: contact.identifier
+                )
+              )
+            }
+
+            return
+          }
+        }
+
+        let groupIDs = (groupsByContactID[contact.identifier] ?? []).map(\.identifier)
+
+        var capturedImage: Data?
+        if contact.isKeyAvailable(CNContactImageDataKey) {
+          capturedImage = contact.imageData
+        } else if contact.isKeyAvailable(CNContactImageDataAvailableKey)
+          && contact.imageDataAvailable
+        {
+          if let fetchedContact = photosByContactID[contact.identifier],
+            fetchedContact.isKeyAvailable(CNContactImageDataKey)
+          {
+            capturedImage = fetchedContact.imageData
+          } else {
+            capturedImage = nil
+          }
+        }
+
+        snapshots.append(
+          DeletedContactUndoSnapshot(
+            contact: contact,
+            imageData: capturedImage,
+            containerIdentifier: containerID,
+            groupIdentifiers: groupIDs,
+            sourceTargetIdentifier: contact.identifier
+          )
+        )
+      }
+    }
+
+    return snapshots
   }
 
   private static let batchContainerLookupMinimumUniqueCount = 16

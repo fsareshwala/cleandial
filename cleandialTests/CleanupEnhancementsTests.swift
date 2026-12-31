@@ -32217,4 +32217,136 @@ struct DeferredThumbnailFetchTests {
     #expect(backend.restoredGroupsByDepartment["A"] == ["grp-a"])
     #expect(backend.restoredGroupsByDepartment["B"] == ["grp-b"])
   }
+
+  @Test("buildDeletedSnapshots batches full-resolution photo fetches and guards missing keys")
+  func buildDeletedSnapshotsBatchesPhotoFetches() {
+    let photoAlreadyLoaded = Data([0xFF, 0xD8, 0xFF, 0x01])
+    let photoFetchedA = Data([0x89, 0x50, 0x4E, 0x47, 0x02])
+    let photoFetchedUnified = Data([0x89, 0x50, 0x4E, 0x47, 0x03])
+    let photoConstituent = Data([0xFF, 0xD8, 0xFF, 0x04])
+
+    // Contact 1: imageData already loaded -> must NOT trigger batch fetch.
+    let loadedCard = makeTestCNContact(givenName: "Loaded", familyName: "Photo")
+    let loadedMutable = loadedCard.mutableCopy() as! CNMutableContact
+    loadedMutable.imageData = photoAlreadyLoaded
+
+    // Contact 2: imageData unfetched, imageDataAvailable == true -> MUST be batched.
+    let deferredA = Self.makeSpyContact(
+      id: "del-a",
+      givenName: "DeferredA",
+      familyName: "Photo",
+      phone: "+1 415-555-0201",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    // Contact 3: imageData unfetched, imageDataAvailable == false -> must NOT trigger batch fetch.
+    let photoless = Self.makeSpyContact(
+      id: "del-none",
+      givenName: "NoPhoto",
+      familyName: "Card",
+      phone: "+1 415-555-0202",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+
+    // Contact 4: missing container AND constituents exist -> constituent snapshot used, no batch photo fetch.
+    let unifiedWithConstituents = makeTestCNContact(givenName: "Unified", familyName: "Card")
+    let constituentCard = (makeTestCNContact(givenName: "Const", familyName: "Card").mutableCopy() as! CNMutableContact)
+    constituentCard.imageData = photoConstituent
+
+    // Contact 5: missing container, no constituents, imageDataAvailable == true -> batched.
+    let unifiedNoConstituents = Self.makeSpyContact(
+      id: "del-unified-solo",
+      givenName: "UnifiedSolo",
+      familyName: "Photo",
+      phone: "+1 415-555-0203",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    // Contact 6: imageData unfetched, imageDataAvailable == true, fetched object lacks imageData key -> nil.
+    let deferredMissingKey = Self.makeSpyContact(
+      id: "del-missing-key",
+      givenName: "MissingKey",
+      familyName: "Photo",
+      phone: "+1 415-555-0204",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    let fetchedWithPhotoA = CNMutableContact()
+    fetchedWithPhotoA.imageData = photoFetchedA
+    let fetchedWithPhotoUnified = CNMutableContact()
+    fetchedWithPhotoUnified.imageData = photoFetchedUnified
+    let fetchedWithoutImageKey = Self.makeSpyContact(
+      id: "del-missing-key",
+      givenName: "MissingKey",
+      familyName: "Photo",
+      phone: "+1 415-555-0204",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    var requestedPhotoBatches: [[String]] = []
+    let snapshots = ContactStoreService.buildDeletedSnapshots(
+      for: [
+        loadedMutable,
+        deferredA.contact,
+        photoless.contact,
+        unifiedWithConstituents,
+        unifiedNoConstituents.contact,
+        deferredMissingKey.contact,
+      ],
+      containerIDByContactID: [
+        loadedMutable.identifier: "icloud",
+        deferredA.contact.identifier: "icloud",
+        photoless.contact.identifier: "carddav",
+        deferredMissingKey.contact.identifier: "icloud",
+      ],
+      constituentsByUnifiedID: [
+        unifiedWithConstituents.identifier: [constituentCard],
+      ],
+      constituentContainerIDByContactID: [
+        constituentCard.identifier: "exchange",
+      ],
+      fetchFullResolutionPhotos: { ids in
+        requestedPhotoBatches.append(ids)
+        return [
+          deferredA.contact.identifier: fetchedWithPhotoA,
+          unifiedNoConstituents.contact.identifier: fetchedWithPhotoUnified,
+          deferredMissingKey.contact.identifier: fetchedWithoutImageKey.contact,
+        ]
+      }
+    )
+
+    #expect(
+      requestedPhotoBatches == [
+        [
+          deferredA.contact.identifier,
+          unifiedNoConstituents.contact.identifier,
+          deferredMissingKey.contact.identifier,
+        ]
+      ]
+    )
+    #expect(snapshots.count == 6)
+    #expect(snapshots[0].imageData == photoAlreadyLoaded)
+    #expect(snapshots[0].containerIdentifier == "icloud")
+    #expect(snapshots[1].imageData == photoFetchedA)
+    #expect(snapshots[1].containerIdentifier == "icloud")
+    #expect(snapshots[2].imageData == nil)
+    #expect(snapshots[2].containerIdentifier == "carddav")
+    #expect(snapshots[3].contact.identifier == constituentCard.identifier)
+    #expect(snapshots[3].imageData == photoConstituent)
+    #expect(snapshots[3].containerIdentifier == "exchange")
+    #expect(snapshots[3].sourceTargetIdentifier == unifiedWithConstituents.identifier)
+    #expect(snapshots[4].imageData == photoFetchedUnified)
+    #expect(snapshots[4].containerIdentifier == nil)
+    #expect(snapshots[5].imageData == nil)
+    #expect(deferredA.recorder.violations.isEmpty)
+    #expect(photoless.recorder.violations.isEmpty)
+    #expect(unifiedNoConstituents.recorder.violations.isEmpty)
+    #expect(deferredMissingKey.recorder.violations.isEmpty)
+    #expect(fetchedWithoutImageKey.recorder.violations.isEmpty)
+  }
 }
