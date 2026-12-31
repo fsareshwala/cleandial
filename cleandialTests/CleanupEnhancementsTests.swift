@@ -29375,6 +29375,37 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func sanitizeRawPhoneStringASCIIFastPathMatchesReference() {
+    let cases: [(input: String, expected: String)] = [
+      ("", ""),
+      (" ", ""),
+      ("   \t\n  ", ""),
+      ("+1 415-555-0100", "+1 415-555-0100"),
+      ("(415) 555-0100", "(415) 555-0100"),
+      ("+44 20 7946 0958 ext. 123", "+44 20 7946 0958 ext. 123"),
+      (" +1 415-555-0100", "+1 415-555-0100"),
+      ("+1 415-555-0100 ", "+1 415-555-0100"),
+      ("  +1 415-555-0100\n", "+1 415-555-0100"),
+      ("+1\t415-555-0100", "+1\t415-555-0100"),
+      ("+1\u{00A0}415\u{202F}555-0100", "+1 415 555-0100"),
+      ("\u{00A0}+1 415-555-0100\u{202F}", "+1 415-555-0100"),
+      ("\u{FF0B}\u{FF08}415\u{FF09} 555-0100", "+(415) 555-0100"),
+      ("\u{FF3B}+44\u{FF3D} 20 7946 0958", "[+44] 20 7946 0958"),
+      ("\u{202A}+1 415-555-0100\u{202C}", "+1 415-555-0100"),
+      ("\u{200E}+1\u{200B}415\u{200F}-555\u{FEFF}-0100\u{061C}", "+1415-555-0100"),
+      ("\u{200C}+1 415-555-0100\u{200D}", "+1 415-555-0100"),
+      ("＋١٤١٥٥٥٥٠١٠٠", "+14155550100"),
+      ("۰۹۱۲ ۳۴۵ ۶۷۸۹", "0912 345 6789"),
+      ("０９０－１２３４－５６７８", "090－1234－5678"),
+      ("+1 (415) 555–0100", "+1 (415) 555–0100"),
+    ]
+
+    for testCase in cases {
+      #expect(CountryCodeResolver.sanitizeRawPhoneString(testCase.input) == testCase.expected)
+    }
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,

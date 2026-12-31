@@ -992,6 +992,27 @@ enum CountryCodeResolver {
   }
 
   static func sanitizeRawPhoneString(_ raw: String) -> String {
+    if !raw.isEmpty {
+      let utf8 = raw.utf8
+      if let first = utf8.first,
+        let last = utf8.last,
+        first >= 0x21 && first <= 0x7E,
+        last >= 0x21 && last <= 0x7E
+      {
+        var isPrintableASCII = true
+        for byte in utf8 {
+          if byte < 0x20 || byte > 0x7E {
+            isPrintableASCII = false
+            break
+          }
+        }
+
+        if isPrintableASCII {
+          return raw
+        }
+      }
+    }
+
     var output = ""
     for scalar in raw.unicodeScalars {
       let v = scalar.value
