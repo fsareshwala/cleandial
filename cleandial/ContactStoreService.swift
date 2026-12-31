@@ -3573,12 +3573,14 @@ struct ContactStoreService: ContactStoreProviding {
 
     for group in allGroups {
       let predicate = CNContact.predicateForContactsInGroup(withIdentifier: group.identifier)
-      if let unifiedMembers = try? store.unifiedContacts(
-        matching: predicate,
-        keysToFetch: idOnlyKeys
-      ) {
-        for member in unifiedMembers {
-          recordGroup(group, for: member.identifier)
+      autoreleasepool {
+        if let unifiedMembers = try? store.unifiedContacts(
+          matching: predicate,
+          keysToFetch: idOnlyKeys
+        ) {
+          for member in unifiedMembers {
+            recordGroup(group, for: member.identifier)
+          }
         }
       }
 
