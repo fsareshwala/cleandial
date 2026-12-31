@@ -152,7 +152,17 @@ protocol ContactStoreProviding: Sendable {
   @discardableResult
   func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult
   @discardableResult
+  func saveFormattedContacts(
+    _ contacts: [Contact],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult
+  @discardableResult
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult
+  @discardableResult
+  func savePhoneNumberUpdates(
+    _ updates: [PhoneNumberUpdate],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult
   @discardableResult
   func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult
   @discardableResult
@@ -215,6 +225,22 @@ extension ContactStoreProviding {
     }
 
     return nil
+  }
+
+  @discardableResult
+  func saveFormattedContacts(
+    _ contacts: [Contact],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult {
+    return await saveFormattedContacts(contacts)
+  }
+
+  @discardableResult
+  func savePhoneNumberUpdates(
+    _ updates: [PhoneNumberUpdate],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult {
+    return await savePhoneNumberUpdates(updates)
   }
 
   @discardableResult
@@ -522,24 +548,43 @@ struct ContactStoreService: ContactStoreProviding {
 
   @discardableResult
   func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+    return await saveFormattedContacts(contacts, defaultRegionCode: nil)
+  }
+
+  @discardableResult
+  func saveFormattedContacts(
+    _ contacts: [Contact],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult {
     let updates = contacts.map { contact in
       PhoneNumberUpdate(
         contact: contact,
         replacementPhoneNumber: contact.formatPhoneNumber()
       )
     }
-    return await savePhoneNumberUpdates(updates)
+    return await savePhoneNumberUpdates(updates, defaultRegionCode: defaultRegionCode)
   }
 
   @discardableResult
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+    return await savePhoneNumberUpdates(updates, defaultRegionCode: nil)
+  }
+
+  @discardableResult
+  func savePhoneNumberUpdates(
+    _ updates: [PhoneNumberUpdate],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult {
     guard !updates.isEmpty else {
       return .empty
     }
 
     return await Task.detached {
       let store = CNContactStore()
-      let updatedContacts = Self.makeUpdatedContactsWithCounts(from: updates)
+      let updatedContacts = Self.makeUpdatedContactsWithCounts(
+        from: updates,
+        defaultRegionCode: defaultRegionCode
+      )
       var succeeded = 0
       var failed = 0
       var succeededIDs: Set<String> = []
@@ -1527,7 +1572,8 @@ struct ContactStoreService: ContactStoreProviding {
   // Group phone-number edits by CNContact.identifier so multi-number contacts apply all
   // replacements to one CNMutableContact instead of overwriting earlier saves from stale snapshots.
   static func makeUpdatedContacts(
-    from contacts: [Contact]
+    from contacts: [Contact],
+    defaultRegionCode: String? = nil
   ) -> [(name: String, mutableContact: CNMutableContact)] {
     let updates = contacts.map { contact in
       PhoneNumberUpdate(
@@ -1535,19 +1581,24 @@ struct ContactStoreService: ContactStoreProviding {
         replacementPhoneNumber: contact.formatPhoneNumber()
       )
     }
-    return makeUpdatedContacts(from: updates)
+    return makeUpdatedContacts(from: updates, defaultRegionCode: defaultRegionCode)
   }
 
   static func makeUpdatedContacts(
-    from updates: [PhoneNumberUpdate]
+    from updates: [PhoneNumberUpdate],
+    defaultRegionCode: String? = nil
   ) -> [(name: String, mutableContact: CNMutableContact)] {
-    return makeUpdatedContactsWithCounts(from: updates).map { entry in
+    return makeUpdatedContactsWithCounts(
+      from: updates,
+      defaultRegionCode: defaultRegionCode
+    ).map { entry in
       (name: entry.name, mutableContact: entry.mutableContact)
     }
   }
 
   private static func makeUpdatedContactsWithCounts(
-    from updates: [PhoneNumberUpdate]
+    from updates: [PhoneNumberUpdate],
+    defaultRegionCode: String? = nil
   ) -> [(name: String, mutableContact: CNMutableContact, appliedUpdateCount: Int)] {
     var contactOrder: [String] = []
     var groupedUpdates: [String: [PhoneNumberUpdate]] = [:]
@@ -1578,7 +1629,8 @@ struct ContactStoreService: ContactStoreProviding {
 
       let (mutableContact, appliedCount) = makeUpdatedContactWithCount(
         from: first.contact.deviceContact,
-        replacing: replacements
+        replacing: replacements,
+        defaultRegionCode: defaultRegionCode
       )
       guard let mutableContact else {
         continue
@@ -1599,24 +1651,32 @@ struct ContactStoreService: ContactStoreProviding {
   static func makeUpdatedContact(
     from deviceContact: CNContact,
     replacing originalPhoneNumber: CNLabeledValue<CNPhoneNumber>,
-    with formattedNumber: String
+    with formattedNumber: String,
+    defaultRegionCode: String? = nil
   ) -> CNMutableContact? {
     return makeUpdatedContact(
       from: deviceContact,
-      replacing: [(original: originalPhoneNumber, formatted: formattedNumber)]
+      replacing: [(original: originalPhoneNumber, formatted: formattedNumber)],
+      defaultRegionCode: defaultRegionCode
     )
   }
 
   static func makeUpdatedContact(
     from deviceContact: CNContact,
-    replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)]
+    replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)],
+    defaultRegionCode: String? = nil
   ) -> CNMutableContact? {
-    return makeUpdatedContactWithCount(from: deviceContact, replacing: replacements).mutableContact
+    return makeUpdatedContactWithCount(
+      from: deviceContact,
+      replacing: replacements,
+      defaultRegionCode: defaultRegionCode
+    ).mutableContact
   }
 
   private static func makeUpdatedContactWithCount(
     from deviceContact: CNContact,
-    replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)]
+    replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)],
+    defaultRegionCode: String? = nil
   ) -> (mutableContact: CNMutableContact?, appliedCount: Int) {
     guard !replacements.isEmpty else {
       return (nil, 0)
@@ -1652,7 +1712,8 @@ struct ContactStoreService: ContactStoreProviding {
     if appliedCount > 0 && mutableContact.phoneNumbers.count >= 2 {
       mutableContact.phoneNumbers = collapseTouchedExplicitPlusDuplicates(
         in: mutableContact.phoneNumbers,
-        touchedIndices: touchedIndices
+        touchedIndices: touchedIndices,
+        defaultRegionCode: defaultRegionCode
       )
     }
 
@@ -1670,9 +1731,15 @@ struct ContactStoreService: ContactStoreProviding {
   static func collapseTouchedExplicitPlusDuplicates(
     in phoneNumbers: [CNLabeledValue<CNPhoneNumber>],
     touchedIndices: Set<Int>,
+    defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> [CNLabeledValue<CNPhoneNumber>] {
-    let safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+    let safeRegion: String
+    if let defaultRegionCode {
+      safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    } else {
+      safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+    }
     var canonicalByIndex: [Int: (key: String, formatted: String)] = [:]
 
     for (index, entry) in phoneNumbers.enumerated() {

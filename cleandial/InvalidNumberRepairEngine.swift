@@ -176,6 +176,7 @@ enum InvalidNumberAnalyzer {
   /// Applies a non-ignore `InvalidRepairAction` to a copy of the item's `CNContact`.
   static func makeRepairedContact(
     for item: InvalidNumberItem,
+    defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> CNMutableContact? {
     guard let action = item.repairAction else {
@@ -212,6 +213,7 @@ enum InvalidNumberAnalyzer {
       mutable.phoneNumbers = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
         in: mutable.phoneNumbers,
         touchedIndices: [targetIndex],
+        defaultRegionCode: defaultRegionCode,
         phoneNumberUtility: phoneNumberUtility
       )
       return mutable
@@ -253,6 +255,7 @@ enum InvalidNumberAnalyzer {
       mutable.phoneNumbers = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
         in: mutable.phoneNumbers,
         touchedIndices: touchedIndices,
+        defaultRegionCode: defaultRegionCode,
         phoneNumberUtility: phoneNumberUtility
       )
       return mutable

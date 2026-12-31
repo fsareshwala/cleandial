@@ -106,7 +106,9 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   private(set) var savedModifiedBatches: [[CNMutableContact]] = []
   private(set) var deletedBatches: [[CNContact]] = []
   private(set) var savedFormattedBatches: [[Contact]] = []
+  private(set) var savedFormattedDefaultRegions: [String?] = []
   private(set) var savedPhoneUpdateBatches: [[PhoneNumberUpdate]] = []
+  private(set) var savedPhoneUpdateDefaultRegions: [String?] = []
   private(set) var mergedBatches: [[DuplicateMergeOperation]] = []
   private(set) var undoOperations: [ContactUndoOperation] = []
 
@@ -188,15 +190,31 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   }
 
   func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+    return await saveFormattedContacts(contacts, defaultRegionCode: nil)
+  }
+
+  func saveFormattedContacts(
+    _ contacts: [Contact],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult {
     return lock.withLock {
       savedFormattedBatches.append(contacts)
+      savedFormattedDefaultRegions.append(defaultRegionCode)
       return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
     }
   }
 
   func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+    return await savePhoneNumberUpdates(updates, defaultRegionCode: nil)
+  }
+
+  func savePhoneNumberUpdates(
+    _ updates: [PhoneNumberUpdate],
+    defaultRegionCode: String?
+  ) async -> SaveOperationResult {
     return lock.withLock {
       savedPhoneUpdateBatches.append(updates)
+      savedPhoneUpdateDefaultRegions.append(defaultRegionCode)
       return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
     }
   }
@@ -28751,6 +28769,207 @@ struct CleanupEnhancementsTests {
       ContactMerger.canonicalPostalAddressSelectionKey(pipeSplitAcrossSubfields)
         == "1:a|1:b|0:|0:|0:|0:|0:"
     )
+  }
+
+  @Test
+  @MainActor
+  func collapseTouchedExplicitPlusDuplicatesHonorsExplicitDefaultRegionCode() async throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    let rawA = "+1 310-1234"
+
+    let parsedCA = try #require(
+      try? utility.parse(rawA, withRegion: "CA", ignoreType: true)
+    )
+    let parsedBB = try #require(
+      try? utility.parse(rawA, withRegion: "BB", ignoreType: true)
+    )
+    let caValid = CountryCodeResolver.isValidExplicitPlusParse(
+      parsedCA,
+      forSanitized: rawA,
+      phoneNumberUtility: utility
+    )
+    let bbValid = CountryCodeResolver.isValidExplicitPlusParse(
+      parsedBB,
+      forSanitized: rawA,
+      phoneNumberUtility: utility
+    )
+    let e164CA = utility.format(parsedCA, toType: .e164)
+    let e164BB = utility.format(parsedBB, toType: .e164)
+    let rawB = e164BB
+    let shouldCollapseUnderCA = caValid && bbValid && e164CA == e164BB
+    let shouldCollapseUnderBB = bbValid
+
+    let phoneA = CNLabeledValue(
+      label: CNLabelWork,
+      value: CNPhoneNumber(stringValue: rawA)
+    )
+    let phoneB = CNLabeledValue(
+      label: CNLabelHome,
+      value: CNPhoneNumber(stringValue: rawB)
+    )
+
+    let collapsedCA = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
+      in: [phoneA, phoneB],
+      touchedIndices: [0],
+      defaultRegionCode: "CA",
+      phoneNumberUtility: utility
+    )
+    let collapsedBB = ContactStoreService.collapseTouchedExplicitPlusDuplicates(
+      in: [phoneA, phoneB],
+      touchedIndices: [0],
+      defaultRegionCode: "BB",
+      phoneNumberUtility: utility
+    )
+    if shouldCollapseUnderCA {
+      #expect(collapsedCA.count == 1)
+    } else {
+      #expect(collapsedCA.count == 2)
+    }
+
+    if shouldCollapseUnderBB {
+      #expect(collapsedBB.count == 1)
+    } else {
+      #expect(collapsedBB.count == 2)
+    }
+
+    // Verify makeUpdatedContact and makeRepairedContact thread defaultRegionCode identically.
+    let updateContact = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [
+        (label: CNLabelWork, value: rawA),
+        (label: CNLabelHome, value: "13101234"),
+      ]
+    )
+    let updateSecond = try #require(updateContact.phoneNumbers.last)
+
+    let updatedCA = try #require(
+      ContactStoreService.makeUpdatedContact(
+        from: updateContact,
+        replacing: updateSecond,
+        with: rawB,
+        defaultRegionCode: "CA"
+      )
+    )
+    let updatedBB = try #require(
+      ContactStoreService.makeUpdatedContact(
+        from: updateContact,
+        replacing: updateSecond,
+        with: rawB,
+        defaultRegionCode: "BB"
+      )
+    )
+    if shouldCollapseUnderCA {
+      #expect(updatedCA.phoneNumbers.count == 1)
+    } else {
+      #expect(updatedCA.phoneNumbers.count == 2)
+    }
+
+    if shouldCollapseUnderBB {
+      #expect(updatedBB.phoneNumbers.count == 1)
+    } else {
+      #expect(updatedBB.phoneNumbers.count == 2)
+    }
+
+    let twinContact = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [
+        (label: CNLabelWork, value: rawA),
+        (label: CNLabelHome, value: "Work: \(rawB)"),
+      ]
+    )
+    let twinLast = try #require(twinContact.phoneNumbers.last)
+    let repairItem = InvalidNumberItem(
+      id: "\(twinContact.identifier):\(twinLast.identifier)",
+      contact: Contact(
+        deviceContact: twinContact,
+        devicePhoneNumber: twinLast,
+        defaultRegionCode: "CA",
+        phoneNumberUtility: utility
+      ),
+      diagnosis: "Phone label in number field",
+      proposedPreview: rawB,
+      repairAction: .stripLabelAnnotation(formatted: rawB)
+    )
+    let repairedCA = try #require(
+      InvalidNumberAnalyzer.makeRepairedContact(
+        for: repairItem,
+        defaultRegionCode: "CA",
+        phoneNumberUtility: utility
+      )
+    )
+    let repairedBB = try #require(
+      InvalidNumberAnalyzer.makeRepairedContact(
+        for: repairItem,
+        defaultRegionCode: "BB",
+        phoneNumberUtility: utility
+      )
+    )
+    if shouldCollapseUnderCA {
+      #expect(repairedCA.phoneNumbers.count == 1)
+    } else {
+      #expect(repairedCA.phoneNumbers.count == 2)
+    }
+
+    if shouldCollapseUnderBB {
+      #expect(repairedBB.phoneNumbers.count == 1)
+    } else {
+      #expect(repairedBB.phoneNumbers.count == 2)
+    }
+
+    // Verify ContactListViewModel threads defaultCountryRegionCode to saveFormattedContacts and
+    // savePhoneNumberUpdates.
+    let suiteName = "cleandial.tests.defaultRegionCollapse.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("CA")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    let formatCard = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [(label: CNLabelWork, value: "+14155550199")]
+    )
+    let bareCard = makeTestCNContact(
+      givenName: "Alan",
+      familyName: "Turing",
+      phones: [(label: CNLabelWork, value: "416-555-0199")]
+    )
+    store.allRecords = [
+      .phoneEntry(
+        Contact(
+          deviceContact: formatCard,
+          devicePhoneNumber: try #require(formatCard.phoneNumbers.first),
+          defaultRegionCode: "CA",
+          phoneNumberUtility: utility
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: bareCard,
+          devicePhoneNumber: try #require(bareCard.phoneNumbers.first),
+          defaultRegionCode: "CA",
+          phoneNumberUtility: utility
+        )
+      ),
+    ]
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    await viewModel.saveContacts()
+    await viewModel.saveCountryCodes()
+
+    #expect(store.savedFormattedDefaultRegions == ["CA"])
+    #expect(store.savedPhoneUpdateDefaultRegions == ["CA"])
   }
 
   @Test

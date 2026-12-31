@@ -117,8 +117,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
   rows and `"Merge Preview"`), `ViewThatFits` proposed + strikethrough raw number, **default:
   checked**, or `checkmark.circle.fill` `EmptyStateRowView` ("All Numbers Formatted").
   `"Format N Numbers"` batches per `CNContact.identifier` via
-  `ContactStoreService.makeUpdatedContacts(from:)` (`CNLabeledValue.settingValue(_:)` on
-  `CNLabeledValue`), collapses same-card `+` E.164+ext duplicates (richer labels kept), alerts
+  `ContactStoreService.makeUpdatedContacts(from:defaultRegionCode:)` (`CNLabeledValue.settingValue(_:)` on
+  `CNLabeledValue`), collapses same-card `+` E.164+ext duplicates under the active
+  `defaultRegionCode` (richer labels kept), alerts
   `"Notice"` on read-only errors, records undo (`§13`).
 - **Rationale:** Per-card batching prevents sibling overwrites/twin E.164s.
 - **Files:** `CountryCodeInference.swift`.

@@ -2261,7 +2261,10 @@ final class ContactListViewModel {
       return
     }
 
-    guard let repairedMutable = InvalidNumberAnalyzer.makeRepairedContact(for: item) else {
+    guard let repairedMutable = InvalidNumberAnalyzer.makeRepairedContact(
+      for: item,
+      defaultRegionCode: defaultCountryRegionCode
+    ) else {
       return
     }
 
@@ -2578,7 +2581,10 @@ final class ContactListViewModel {
     }
 
     let originals = Self.uniqueDeviceContacts(from: contactsToFormat)
-    let result = await contactStore.saveFormattedContacts(contactsToFormat)
+    let result = await contactStore.saveFormattedContacts(
+      contactsToFormat,
+      defaultRegionCode: defaultCountryRegionCode
+    )
     if result.succeededCount > 0 {
       let recordedOriginals: [CNContact]
       if result.failedCount == 0 {
@@ -2638,7 +2644,10 @@ final class ContactListViewModel {
       )
     }
 
-    let result = await contactStore.savePhoneNumberUpdates(updates)
+    let result = await contactStore.savePhoneNumberUpdates(
+      updates,
+      defaultRegionCode: defaultCountryRegionCode
+    )
     if result.succeededCount > 0 {
       let recordedOriginals: [CNContact]
       if result.failedCount == 0 {
