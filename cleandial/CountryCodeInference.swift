@@ -788,6 +788,75 @@ enum CountryCodeResolver {
   /// Minimum score lead required over a competing active-pool E.164 interpretation to auto-check.
   private static let highConfidenceMargin = 25
 
+  private enum MobileLengthBound: Sendable {
+    case noMobile
+    case minNationalDigits(Int)
+    case unconstrained
+  }
+
+  /// Precomputed minimum valid mobile digit length per territory for the shared
+  /// `PhoneNumberUtility`, used to skip impossible out-of-pool mobile candidates.
+  private static let sharedMobileLengthBoundByRegion: [String: MobileLengthBound] = {
+    var map: [String: MobileLengthBound] = [:]
+    let utility = Contact.sharedPhoneNumberUtility
+    for option in CountryCatalog.allOptions {
+      map[option.regionCode] = computeMobileLengthBound(
+        for: option.regionCode,
+        phoneNumberUtility: utility
+      )
+    }
+
+    return map
+  }()
+
+  private static func computeMobileLengthBound(
+    for region: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> MobileLengthBound {
+    guard let metadata = phoneNumberUtility.metadata(for: region) else {
+      return .unconstrained
+    }
+
+    guard let mobile = metadata.mobile else {
+      return .noMobile
+    }
+
+    guard mobile.possibleLengths != nil else {
+      return .unconstrained
+    }
+
+    let rawNational = phoneNumberUtility.possiblePhoneNumberLengths(
+      forCountry: region,
+      phoneNumberType: .mobile,
+      lengthType: .national
+    )
+    let rawLocalOnly = phoneNumberUtility.possiblePhoneNumberLengths(
+      forCountry: region,
+      phoneNumberType: .mobile,
+      lengthType: .localOnly
+    )
+    let positiveNational = rawNational.filter { $0 > 0 }
+    let positiveLocalOnly = rawLocalOnly.filter { $0 > 0 }
+
+    if let minNational = positiveNational.min() {
+      if let minLocal = positiveLocalOnly.min(), minLocal < minNational {
+        return .minNationalDigits(minLocal)
+      }
+
+      return .minNationalDigits(minNational)
+    }
+
+    if let minLocal = positiveLocalOnly.min() {
+      return .minNationalDigits(minLocal)
+    }
+
+    if rawNational == [-1] {
+      return .noMobile
+    }
+
+    return .unconstrained
+  }
+
   /// Invisible Unicode bidi/directional and zero-width scalars often inserted by iOS Contacts/WhatsApp.
   private static let directionalFormatScalars: Set<UInt32> = [
     0x061C,
@@ -2206,8 +2275,9 @@ enum CountryCodeResolver {
 
     var outOfPoolCandidates: [CountryCodeCandidate] = []
     if allowsGlobalFallback && (poolCandidates.isEmpty || nonZeroZeroIDDMatch != nil) {
+      let candidateRegionSet = Set(candidateRegions)
       let fallbackRegions = CountryCatalog.allOptions.map(\.regionCode).filter {
-        !candidateRegions.contains($0)
+        !candidateRegionSet.contains($0)
       }
       outOfPoolCandidates = evaluateOutOfPoolMobileRegions(
         fallbackRegions,
@@ -4655,20 +4725,52 @@ enum CountryCodeResolver {
     return true
   }
 
-  private static func evaluateOutOfPoolMobileRegions(
+  static func evaluateOutOfPoolMobileRegions(
     _ regions: [String],
     sanitizedRaw: String,
     rawDigits: String,
     defaultRegionCode: String,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    preFilterByMobileLength: Bool = true
   ) -> [CountryCodeCandidate] {
     let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
     let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
     let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitizedRaw)
     let hasFormatting = rawGroups.count >= 2
+    let rawDigitCount = rawDigits.count
+    let useSharedMobileBounds: Bool
+    if phoneNumberUtility === Contact.sharedPhoneNumberUtility {
+      useSharedMobileBounds = true
+    } else {
+      useSharedMobileBounds = false
+    }
+
     var bestByE164: [String: CountryCodeCandidate] = [:]
 
     for region in regions {
+      if preFilterByMobileLength {
+        let bound: MobileLengthBound
+        if useSharedMobileBounds {
+          bound = sharedMobileLengthBoundByRegion[region] ?? .unconstrained
+        } else {
+          bound = computeMobileLengthBound(
+            for: region,
+            phoneNumberUtility: phoneNumberUtility
+          )
+        }
+
+        switch bound {
+        case .noMobile:
+          continue
+        case .minNationalDigits(let minLength):
+          if minLength > rawDigitCount {
+            continue
+          }
+        case .unconstrained:
+          break
+        }
+      }
+
       guard let option = CountryCatalog.option(for: region) else {
         continue
       }

@@ -29323,6 +29323,58 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func outOfPoolMobileRegionPreFilterMatchesUnfilteredReference() {
+    let utility = Contact.sharedPhoneNumberUtility
+    let allRegions = CountryCatalog.allOptions.map(\.regionCode)
+    let candidatePool: Set<String> = ["US", "CA"]
+    let fallbackRegions = allRegions.filter { !candidatePool.contains($0) }
+
+    let testInputs: [(raw: String, digits: String)] = [
+      ("07700 900123", "07700900123"),
+      ("0171 1234567", "01711234567"),
+      ("06 12 34 56 78", "0612345678"),
+      ("090-1234-5678", "09012345678"),
+      ("98765 43210", "9876543210"),
+      ("138 0013 8000", "13800138000"),
+      ("44 7700 900123", "447700900123"),
+      ("91 98765 43210", "919876543210"),
+      ("020 7946 0958", "02079460958"),
+      ("0412 345 678", "0412345678"),
+      ("012345678", "012345678"),
+      ("010 1234 5678", "01012345678"),
+      ("050 123 4567", "0501234567"),
+      ("0912 345 678", "0912345678"),
+      ("0812 3456 7890", "081234567890"),
+      ("071234567", "071234567"),
+      ("123456789", "123456789"),
+      ("08012345678", "08012345678"),
+    ]
+
+    for input in testInputs {
+      let filtered = CountryCodeResolver.evaluateOutOfPoolMobileRegions(
+        fallbackRegions,
+        sanitizedRaw: input.raw,
+        rawDigits: input.digits,
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility,
+        preFilterByMobileLength: true
+      )
+      let unfiltered = CountryCodeResolver.evaluateOutOfPoolMobileRegions(
+        fallbackRegions,
+        sanitizedRaw: input.raw,
+        rawDigits: input.digits,
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility,
+        preFilterByMobileLength: false
+      )
+      #expect(filtered.map(\.e164) == unfiltered.map(\.e164))
+      #expect(filtered.map(\.regionCode) == unfiltered.map(\.regionCode))
+      #expect(filtered.map(\.score) == unfiltered.map(\.score))
+      #expect(filtered.map(\.internationalPreview) == unfiltered.map(\.internationalPreview))
+    }
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,
