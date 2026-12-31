@@ -865,6 +865,7 @@ struct ContactStoreService: ContactStoreProviding {
       } else {
         groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
       }
+
       var succeeded = 0
       var failed = 0
       var succeededIDs: Set<String> = []
@@ -942,6 +943,7 @@ struct ContactStoreService: ContactStoreProviding {
       } else {
         groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
       }
+
       let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
       var snapshots: [DeletedContactUndoSnapshot] = []
       snapshots.reserveCapacity(contacts.count)
@@ -2043,6 +2045,7 @@ struct ContactStoreService: ContactStoreProviding {
     } else {
       safeRegion = CountryCatalog.normalizedDefaultRegionCode()
     }
+
     var canonicalByIndex: [Int: (key: String, formatted: String)] = [:]
 
     for (index, entry) in phoneNumbers.enumerated() {

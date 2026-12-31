@@ -2469,6 +2469,7 @@ enum CountryCodeResolver {
       } else {
         probeRegion = CountryCatalog.normalizedDefaultRegionCode()
       }
+
       guard
         let probeParsed = try? phoneNumberUtility.parse(
           normalizedPlus,
@@ -4047,6 +4048,7 @@ enum CountryCodeResolver {
     } else {
       resolvedHasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(parseInput)
     }
+
     let ccDigits = String(option.callingCode)
     let canTryEmbeddedCC =
       !rawDigits.hasPrefix("0")
