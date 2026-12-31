@@ -172,10 +172,11 @@ final class ContactListViewModel {
   private(set) var countryProfile: AddressBookCountryProfile = .empty
   private(set) var isLoading = false
   private(set) var isReevaluating = false
+  private(set) var isApplyingUndo = false
   private(set) var hasCompletedInitialLoad = false
 
   var isBusy: Bool {
-    if isLoading || isReevaluating {
+    if isLoading || isReevaluating || isApplyingUndo {
       return true
     } else {
       return false
@@ -1513,12 +1514,25 @@ final class ContactListViewModel {
   }
 
   func undoLastAction() async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
     guard let latest = undoStack.first else {
       return
+    }
+
+    isApplyingUndo = true
+    defer {
+      isApplyingUndo = false
     }
 
     let result = await contactStore.applyUndoOperation(latest.operation)

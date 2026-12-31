@@ -100,7 +100,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `defaultCountryRegionCode`, reuses per-card identity, and passes
   `parseNonExplicitNumbers: false` so explicit-`+` parses hit `ContactScanCache` on the first
   scan/reload and non-`+` numbers skip eager `Locale.current` parsing).
-  Tracks `isReevaluating` (`isBusy` / `isBusy = isLoading || isReevaluating`), bumps
+  Tracks `isReevaluating` and `isApplyingUndo` (`isBusy = isLoading || isReevaluating ||
+  isApplyingUndo`; `undoLastAction()` guards concurrent re-entrancy), bumps
   `reevaluationGeneration`, cancels `reevaluationTask`, sets `isLoading = true` on container
   switches, restores, detail dismiss/missing-detail, and foreground (`scenePhase == .active`,
   `queueReloadIfRunning: false`) refreshes; resumes cached re-evaluation until
