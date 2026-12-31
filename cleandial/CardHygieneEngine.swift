@@ -1770,13 +1770,61 @@ enum CardPolishEngine {
     }
   }
 
-  private static func collapseWhitespace(_ raw: String) -> String {
+  static func collapseWhitespace(_ raw: String) -> String {
+    if isAlreadyCollapsedWhitespace(raw) {
+      return raw
+    }
+
     let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(raw)
     let parts = stripped
       .split(whereSeparator: { $0.isWhitespace })
       .map { CountryCodeResolver.trimInvisibleAndWhitespace(String($0)) }
       .filter { !$0.isEmpty }
     return parts.joined(separator: " ")
+  }
+
+  private static func isAlreadyCollapsedWhitespace(_ raw: String) -> Bool {
+    if raw.isEmpty {
+      return true
+    }
+
+    var isAtStart = true
+    var previousWasSpace = false
+    var previousWasJoiner = false
+
+    for scalar in raw.unicodeScalars {
+      let value = scalar.value
+      if value == 0x20 {
+        if isAtStart || previousWasSpace || previousWasJoiner {
+          return false
+        }
+
+        previousWasSpace = true
+        previousWasJoiner = false
+      } else if value == 0x200C || value == 0x200D {
+        if isAtStart || previousWasSpace {
+          return false
+        }
+
+        previousWasSpace = false
+        previousWasJoiner = true
+      } else if CountryCodeResolver.isWhitespaceOrInvisibleFormatScalar(scalar)
+        || scalar.properties.isWhitespace
+      {
+        return false
+      } else {
+        previousWasSpace = false
+        previousWasJoiner = false
+      }
+
+      isAtStart = false
+    }
+
+    if previousWasSpace || previousWasJoiner {
+      return false
+    } else {
+      return true
+    }
   }
 
   private static func formatRawPersonPreview(given: String, middle: String, family: String) -> String {
@@ -1844,35 +1892,27 @@ enum IncompleteCardsEngine {
   }
 
   private static func classifyContact(_ contact: CNContact) -> IncompleteCardItem? {
-    let hasPersonName = hasAnyPersonName(contact)
-    let hasOrganization = hasAnyOrganizationInfo(contact)
-    let nonEmptyPhones = extractNonEmptyPhones(contact)
-    let nonEmptyEmails = extractNonEmptyEmails(contact)
-    let hasPostal = hasAnyNonEmptyPostalAddress(contact)
-    let hasOnlineProfile = hasAnyURLSocialOrIM(contact)
-    let hasPersonalMetadata = hasAnyBirthdayDateRelationOrPhoto(contact)
-
-    let hasAnyIdentity = hasPersonName || hasOrganization
-    let hasAnyReachability =
-      !nonEmptyPhones.isEmpty || !nonEmptyEmails.isEmpty || hasPostal || hasOnlineProfile
-
-    // 1. Completely blank ghost card (zero name, zero contact points, zero metadata).
-    if !hasAnyIdentity && !hasAnyReachability && !hasPersonalMetadata {
-      return IncompleteCardItem(
-        id: contact.identifier,
-        contact: contact,
-        kind: .blankGhost,
-        displayTitle: "Empty Contact Card",
-        detailSummary: "No name, phone, email, or details",
-        initials: "?",
-        avatarColorIndex: 0,
-        stateSignature: "ghost",
-        isChecked: true
-      )
+    let hasAnyIdentity = hasAnyPersonName(contact) || hasAnyOrganizationInfo(contact)
+    let hasPhoneOrEmail = hasAnyNonEmptyPhone(contact) || hasAnyNonEmptyEmail(contact)
+    let hasAnyReachability: Bool
+    if hasPhoneOrEmail {
+      hasAnyReachability = true
+    } else if hasAnyNonEmptyPostalAddress(contact) || hasAnyURLSocialOrIM(contact) {
+      hasAnyReachability = true
+    } else {
+      hasAnyReachability = false
     }
 
-    // 2. Nameless card (has phone/email/address, zero person or company name).
+    // Complete cards (both identity and reachability) exit immediately without scanning metadata
+    // or allocating phone/email arrays.
+    if hasAnyIdentity && hasAnyReachability {
+      return nil
+    }
+
+    // 1. Nameless card (has phone/email/address, zero person or company name).
     if !hasAnyIdentity && hasAnyReachability {
+      let nonEmptyPhones = extractNonEmptyPhones(contact)
+      let nonEmptyEmails = extractNonEmptyEmails(contact)
       let primaryPoint = nonEmptyPhones.first ?? nonEmptyEmails.first ?? "Unnamed Contact"
       var extraCount = (nonEmptyPhones.count + nonEmptyEmails.count) - 1
       if extraCount < 0 {
@@ -1905,9 +1945,26 @@ enum IncompleteCardsEngine {
       )
     }
 
+    let hasPersonalMetadata = hasAnyBirthdayDateRelationOrPhoto(contact)
+
+    // 2. Completely blank ghost card (zero name, zero contact points, zero metadata).
+    if !hasAnyIdentity && !hasPersonalMetadata {
+      return IncompleteCardItem(
+        id: contact.identifier,
+        contact: contact,
+        kind: .blankGhost,
+        displayTitle: "Empty Contact Card",
+        detailSummary: "No name, phone, email, or details",
+        initials: "?",
+        avatarColorIndex: 0,
+        stateSignature: "ghost",
+        isChecked: true
+      )
+    }
+
     // 3. Name-only unreachable placeholder (has name/org, zero phones/emails/addresses/URLs/IM/social,
     // and no birthday/anniversary/family relation metadata that users intentionally keep for Calendar).
-    if hasAnyIdentity && !hasAnyReachability && !hasPersonalMetadata {
+    if hasAnyIdentity && !hasPersonalMetadata {
       let title = CardPolishEngine.displayTitle(for: contact)
       let signature = makeUnreachableStateSignature(for: contact, displayTitle: title)
       return IncompleteCardItem(
@@ -2330,6 +2387,34 @@ enum IncompleteCardsEngine {
     } else {
       return false
     }
+  }
+
+  private static func hasAnyNonEmptyPhone(_ contact: CNContact) -> Bool {
+    guard contact.isKeyAvailable(CNContactPhoneNumbersKey) else {
+      return false
+    }
+
+    for entry in contact.phoneNumbers {
+      if !CountryCodeResolver.sanitizeRawPhoneString(entry.value.stringValue).isEmpty {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private static func hasAnyNonEmptyEmail(_ contact: CNContact) -> Bool {
+    guard contact.isKeyAvailable(CNContactEmailAddressesKey) else {
+      return false
+    }
+
+    for entry in contact.emailAddresses {
+      if !CountryCodeResolver.cleanEmailOrURLString(String(entry.value)).isEmpty {
+        return true
+      }
+    }
+
+    return false
   }
 
   private static func extractNonEmptyPhones(_ contact: CNContact) -> [String] {

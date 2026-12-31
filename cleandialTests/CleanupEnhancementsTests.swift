@@ -29015,6 +29015,49 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func collapseWhitespaceFastPathMatchesSlowPathAcrossWhitespaceJoinersAndInvisibleScalars() {
+    let cases: [(input: String, expected: String)] = [
+      ("", ""),
+      ("Ada", "Ada"),
+      ("Ada Lovelace", "Ada Lovelace"),
+      ("Ada Byron Lovelace", "Ada Byron Lovelace"),
+      ("  Ada", "Ada"),
+      ("Ada  ", "Ada"),
+      ("  Ada  Lovelace  ", "Ada Lovelace"),
+      ("Ada   Lovelace", "Ada Lovelace"),
+      ("   ", ""),
+      ("Ada\tLovelace", "Ada Lovelace"),
+      ("Ada\nLovelace", "Ada Lovelace"),
+      ("Ada\u{00A0}Lovelace", "Ada Lovelace"),
+      ("Ada\u{202F}Lovelace", "Ada Lovelace"),
+      ("می\u{200C}خواهم", "می\u{200C}خواهم"),
+      ("👩\u{200D}💻 Engineer", "👩\u{200D}💻 Engineer"),
+      ("\u{200C}Ada", "Ada"),
+      ("Ada\u{200D}", "Ada"),
+      ("\u{200C}", ""),
+      ("\u{200D}", ""),
+      ("Ada \u{200C} Lovelace", "Ada Lovelace"),
+      ("Ada\u{200C} Lovelace", "Ada Lovelace"),
+      ("Ada \u{200D}Lovelace", "Ada Lovelace"),
+      ("\u{200E}Ada\u{200F}", "Ada"),
+      ("Ada\u{200B}Lovelace", "AdaLovelace"),
+      ("Ada \u{FEFF} Lovelace", "Ada Lovelace"),
+      ("Ada\u{202A} \u{202C}Lovelace", "Ada Lovelace"),
+    ]
+
+    for testCase in cases {
+      let actual = CardPolishEngine.collapseWhitespace(testCase.input)
+      let reference = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(testCase.input)
+        .split(whereSeparator: { $0.isWhitespace })
+        .map { CountryCodeResolver.trimInvisibleAndWhitespace(String($0)) }
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+      #expect(actual == testCase.expected)
+      #expect(actual == reference)
+    }
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,

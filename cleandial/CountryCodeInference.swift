@@ -873,7 +873,7 @@ enum CountryCodeResolver {
     }
   }
 
-  private static func isWhitespaceOrInvisibleFormatScalar(_ scalar: UnicodeScalar) -> Bool {
+  static func isWhitespaceOrInvisibleFormatScalar(_ scalar: UnicodeScalar) -> Bool {
     if CharacterSet.whitespacesAndNewlines.contains(scalar) {
       return true
     }
