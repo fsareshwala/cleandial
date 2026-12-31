@@ -275,7 +275,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
 - **Customization & confirmation (`DuplicateGroupRowView` → `DuplicateGroupDetailSheet`
   `"Merge Preview"`, `DuplicateMergeCustomization`, `§3`):**
   - **Make Primary**, **Winning Photo** (source-indexed + checkmarks), phone/email/address toggles
-    (cleaned `selectionKey`s, UI + backend `>= 1` contact point safeguard, clean emails/URLs,
+    (cleaned, length-prefixed `selectionKey`s, UI + backend `>= 1` contact point safeguard, clean emails/URLs,
     winner/exclusion reconciliation via `MergedContactPreview`), **Reset** (`"Customized"` if
     `!isDefault`).
   - **Winning Name** (`selectableIdentityName(for:)`, `Contact.resolvedIdentityName` sans

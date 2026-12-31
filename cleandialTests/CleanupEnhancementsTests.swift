@@ -7832,8 +7832,8 @@ struct CleanupEnhancementsTests {
       aqOnlyAddr.copy() as! CNPostalAddress
     )
     #expect(pnSelectionKey != aqSelectionKey)
-    #expect(pnSelectionKey.hasSuffix("|PN"))
-    #expect(aqSelectionKey.hasSuffix("|AQ"))
+    #expect(pnSelectionKey.hasSuffix("|2:PN"))
+    #expect(aqSelectionKey.hasSuffix("|2:AQ"))
 
     let zzUKAddr = CNMutablePostalAddress()
     zzUKAddr.street = "221B Baker St"
@@ -7845,7 +7845,7 @@ struct CleanupEnhancementsTests {
     )
     #expect(
       ContactMerger.canonicalPostalAddressSelectionKey(zzUKAddr.copy() as! CNPostalAddress)
-        .hasSuffix("|GB")
+        .hasSuffix("|2:GB")
     )
   }
 
@@ -28734,6 +28734,23 @@ struct CleanupEnhancementsTests {
     let partialA = makeAddress(street: "1 Market St", postal: "94105")
     let partialB = makeAddress(street: "1 market st", postal: "94105")
     #expect(ContactMerger.addressesRepresentSameLocation(partialA, partialB))
+
+    // Embedded pipe delimiters must never collide across adjacent postal subfields.
+    let pipeInStreet = makeAddress(street: "a|b", subLocality: "")
+    let pipeSplitAcrossSubfields = makeAddress(street: "a", subLocality: "b")
+    #expect(ContactMerger.addressesRepresentSameLocation(pipeInStreet, pipeSplitAcrossSubfields) == false)
+    #expect(
+      ContactMerger.canonicalPostalAddressSelectionKey(pipeInStreet)
+        != ContactMerger.canonicalPostalAddressSelectionKey(pipeSplitAcrossSubfields)
+    )
+    #expect(
+      ContactMerger.canonicalPostalAddressSelectionKey(pipeInStreet)
+        == "3:a|b|0:|0:|0:|0:|0:|0:"
+    )
+    #expect(
+      ContactMerger.canonicalPostalAddressSelectionKey(pipeSplitAcrossSubfields)
+        == "1:a|1:b|0:|0:|0:|0:|0:"
+    )
   }
 
   @Test

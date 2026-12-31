@@ -8187,7 +8187,15 @@ enum ContactMerger {
       foldToken(address.postalCode),
       countrySlot,
     ]
-    return components.joined(separator: "|")
+    // Length-prefix each component (matching DuplicateGroup.encodeConfirmationAtom) because
+    // Character("|").isSymbol is true and foldToken preserves "|" inside subfield values.
+    var encodedComponents: [String] = []
+    encodedComponents.reserveCapacity(components.count)
+    for component in components {
+      encodedComponents.append("\(component.utf8.count):\(component)")
+    }
+
+    return encodedComponents.joined(separator: "|")
   }
 
   static func selectableIdentityName(for contact: CNContact) -> String? {
