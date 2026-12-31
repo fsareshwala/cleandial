@@ -3317,6 +3317,7 @@ final class ContactListViewModel {
         return Self.localeNameOrder(lhs.contact, rhs.contact)
       }
     }
+
     let rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
       customizations: duplicateCustomizationsByID,
       savedChecks: userDuplicateChecksByID,
