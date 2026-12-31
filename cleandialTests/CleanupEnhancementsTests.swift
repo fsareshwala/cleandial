@@ -37664,4 +37664,130 @@ struct OffThreadIgnoreDigestFilteringTests {
     #expect(namelessCard.recorder.violations.isEmpty)
     #expect(barePhoneCard.recorder.violations.isEmpty)
   }
+
+  @MainActor
+  @Test func normalizedDuplicateCustomizationKeepsOffThreadFilterUnlessModifiedMidFlight()
+    async throws
+  {
+    let card1 = DeferredThumbnailFetchTests.makeSpyContact(
+      id: "norm-dup-1",
+      givenName: "Clara",
+      familyName: "Oswald",
+      phone: "+1 415-555-0142",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let card2WithPhoto = DeferredThumbnailFetchTests.makeSpyContact(
+      id: "norm-dup-2",
+      givenName: "Clara",
+      familyName: "Oswald",
+      phone: "+1 415-555-0142",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let card2WithoutPhoto = DeferredThumbnailFetchTests.makeSpyContact(
+      id: "norm-dup-2",
+      givenName: "Clara",
+      familyName: "Oswald",
+      phone: "+1 415-555-0142",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+
+    let store = EnhancementMockStore()
+    store.containers = [
+      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 2),
+    ]
+    store.allRecords = [
+      .phonelessContact(card1.contact),
+      .phonelessContact(card2WithPhoto.contact),
+    ]
+    store.simulatedThumbnailsByID = [
+      "norm-dup-1": Data([0xFF, 0xD8, 0xFF, 0x10]),
+      "norm-dup-2": Data([0xFF, 0xD8, 0xFF, 0x20]),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+    let initialGroup = try #require(viewModel.duplicateGroups.first)
+    var photoCustomization = DuplicateMergeCustomization()
+    photoCustomization.preferredPhotoSourceID = "norm-dup-2"
+    viewModel.updateDuplicateGroupCustomization(photoCustomization, for: initialGroup.id)
+    let savedGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(savedGroup.customization.preferredPhotoSourceID == "norm-dup-2")
+
+    // 1. Remove card 2's photo so the worker normalizes preferredPhotoSourceID to nil.
+    // Because the saved customization was NOT modified mid-flight, MainActor skips rebuilding
+    // and preserves the worker's off-thread ignore-filter results.
+    store.allRecords = [
+      .phonelessContact(card1.contact),
+      .phonelessContact(card2WithoutPhoto.contact),
+    ]
+    store.simulatedThumbnailsByID = [
+      "norm-dup-1": Data([0xFF, 0xD8, 0xFF, 0x10]),
+    ]
+    await viewModel.getContacts()
+
+    #expect(viewModel.lastPublishUsedOffThreadIgnoreFilter == true)
+    let normalizedGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(normalizedGroup.customization.preferredPhotoSourceID == nil)
+
+    // 2. Confirm stale saved customization was reconciled (cleaned up) on MainActor.
+    // Modify customization mid-flight during reload: MainActor MUST rebuild and fall back.
+    let gateLock = NSLock()
+    var didPause = false
+    let enteredFetch = AsyncStream.makeStream(of: Void.self)
+    let releaseFetch = DispatchSemaphore(value: 0)
+    store.onFetchContainers = {
+      let shouldPause = gateLock.withLock { () -> Bool in
+        if didPause {
+          return false
+        }
+
+        didPause = true
+        return true
+      }
+
+      if shouldPause {
+        enteredFetch.continuation.yield(())
+        enteredFetch.continuation.finish()
+        _ = releaseFetch.wait(timeout: .now() + 5)
+      }
+    }
+
+    let reloadTask = Task {
+      await viewModel.getContacts()
+    }
+    var didEnterFetch = false
+    for await _ in enteredFetch.stream {
+      didEnterFetch = true
+      break
+    }
+
+    #expect(didEnterFetch == true)
+
+    var midFlightCustomization = DuplicateMergeCustomization()
+    midFlightCustomization.preferredSurvivorID = "norm-dup-2"
+    viewModel.updateDuplicateGroupCustomization(midFlightCustomization, for: normalizedGroup.id)
+    releaseFetch.signal()
+    await reloadTask.value
+    store.onFetchContainers = nil
+
+    #expect(viewModel.lastPublishUsedOffThreadIgnoreFilter == false)
+    let rebuiltGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(rebuiltGroup.customization.preferredSurvivorID == "norm-dup-2")
+    #expect(rebuiltGroup.mergeOperation.survivorIdentifier == "norm-dup-2")
+    #expect(card1.recorder.violations.isEmpty)
+    #expect(card2WithPhoto.recorder.violations.isEmpty)
+    #expect(card2WithoutPhoto.recorder.violations.isEmpty)
+  }
 }

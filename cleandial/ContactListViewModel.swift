@@ -3444,6 +3444,7 @@ final class ContactListViewModel {
 
     var resolved: BackgroundResolutionResult?
     var resolvedCountryConfiguration: EvaluatedCountryConfiguration?
+    var resolvedDuplicateCustomizations: [String: DuplicateMergeCustomization] = [:]
     let storeRef = contactStore
     let validSnapshot = stagedValidContacts
     var cachedContainers: [ContactAccountContainer]?
@@ -3665,6 +3666,7 @@ final class ContactListViewModel {
         defaultRegionCode: defaultRegion,
         pinnedRegionCodes: pinnedRegions
       )
+      resolvedDuplicateCustomizations = savedDuplicateCustomizations
       break
     }
 
@@ -3701,6 +3703,7 @@ final class ContactListViewModel {
 
     let rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
       customizations: duplicateCustomizationsByID,
+      alreadyAppliedCustomizations: resolvedDuplicateCustomizations,
       savedChecks: userDuplicateChecksByID,
       defaultRegionCode: defaultCountryRegionCode,
       pinnedRegionCodes: pinnedCountryRegionCodes,
@@ -3769,6 +3772,7 @@ final class ContactListViewModel {
       )
       Self.applySavedDuplicateCustomizationsAndChecks(
         customizations: duplicateCustomizationsByID,
+        alreadyAppliedCustomizations: resolvedDuplicateCustomizations,
         savedChecks: userDuplicateChecksByID,
         defaultRegionCode: defaultCountryRegionCode,
         pinnedRegionCodes: pinnedCountryRegionCodes,
@@ -4360,6 +4364,7 @@ final class ContactListViewModel {
       var refreshedGroups = rawRefreshedGroups
       let rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
         customizations: duplicateCustomizationsByID,
+        alreadyAppliedCustomizations: savedDuplicateCustomizations,
         savedChecks: userDuplicateChecksByID,
         defaultRegionCode: defaultRegion,
         pinnedRegionCodes: pinnedRegions,
@@ -4389,6 +4394,7 @@ final class ContactListViewModel {
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
           customizations: duplicateCustomizationsByID,
+          alreadyAppliedCustomizations: savedDuplicateCustomizations,
           savedChecks: userDuplicateChecksByID,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
@@ -4776,6 +4782,7 @@ final class ContactListViewModel {
   @discardableResult
   nonisolated private static func applySavedDuplicateCustomizationsAndChecks(
     customizations: [String: DuplicateMergeCustomization],
+    alreadyAppliedCustomizations: [String: DuplicateMergeCustomization]? = nil,
     savedChecks: [String: SavedDuplicateCheck],
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
@@ -4786,7 +4793,20 @@ final class ContactListViewModel {
     for index in groups.indices {
       let groupID = groups[index].id
       let desiredCustomization = customizations[groupID] ?? DuplicateMergeCustomization()
-      if groups[index].customization != desiredCustomization {
+      let didAlreadyApply: Bool
+      if let alreadyAppliedCustomizations {
+        let appliedCustomization =
+          alreadyAppliedCustomizations[groupID] ?? DuplicateMergeCustomization()
+        if appliedCustomization == desiredCustomization {
+          didAlreadyApply = true
+        } else {
+          didAlreadyApply = false
+        }
+      } else {
+        didAlreadyApply = false
+      }
+
+      if !didAlreadyApply && groups[index].customization != desiredCustomization {
         groups[index] = ContactMerger.rebuildDuplicateGroup(
           groups[index],
           with: desiredCustomization,
