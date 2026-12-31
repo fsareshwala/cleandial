@@ -2895,21 +2895,33 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     let allConstituentIDs = enumerateAllConstituentIDs()
+    var unifiedByID: [String: CNContact] = [:]
+    unifiedByID.reserveCapacity(unifiedContacts.count)
+    for unified in unifiedContacts {
+      if unifiedByID[unified.identifier] == nil {
+        unifiedByID[unified.identifier] = unified
+      }
+    }
+
     var constituentIDsByUnifiedID: [String: [String]] = [:]
     var uniqueMatchedIDs: [String] = []
     var seenMatchedIDs: Set<String> = []
 
     for candidateID in allConstituentIDs {
-      for unified in unifiedContacts {
-        if isUnifiedMatch(unified, candidateID) {
-          constituentIDsByUnifiedID[unified.identifier, default: []].append(candidateID)
-          if !seenMatchedIDs.contains(candidateID) {
-            seenMatchedIDs.insert(candidateID)
-            uniqueMatchedIDs.append(candidateID)
-          }
+      let matchedUnified: CNContact?
+      if let exactUnified = unifiedByID[candidateID] {
+        matchedUnified = exactUnified
+      } else {
+        matchedUnified = unifiedContacts.first(where: { unified in
+          return isUnifiedMatch(unified, candidateID)
+        })
+      }
 
-          // Unified contacts partition non-unified constituents disjointly in Contacts.framework.
-          break
+      if let unified = matchedUnified {
+        constituentIDsByUnifiedID[unified.identifier, default: []].append(candidateID)
+        if !seenMatchedIDs.contains(candidateID) {
+          seenMatchedIDs.insert(candidateID)
+          uniqueMatchedIDs.append(candidateID)
         }
       }
     }

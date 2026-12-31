@@ -33572,4 +33572,56 @@ struct DeferredThumbnailFetchTests {
       })
     )
   }
+
+  @Test("resolveConstituentsByUnifiedID resolves exact IDs in O(1) before probing unified links")
+  func resolveConstituentsByUnifiedIDIndexesExactMatches() {
+    let unifiedA = makeTestCNContact(givenName: "A")
+    let unifiedB = makeTestCNContact(givenName: "B")
+    let unifiedC = makeTestCNContact(givenName: "C")
+    let linkedForA = makeTestCNContact(givenName: "A-Linked")
+    let unmatched = makeTestCNContact(givenName: "Unmatched")
+
+    let byID: [String: CNContact] = [
+      unifiedC.identifier: unifiedC,
+      linkedForA.identifier: linkedForA,
+    ]
+    var probedPairs: [(String, String)] = []
+
+    let resolved = ContactStoreService.resolveConstituentsByUnifiedID(
+      forUnifiedContacts: [unifiedA, unifiedB, unifiedC],
+      keysToFetch: [],
+      isUnifiedMatch: { unified, candidateID in
+        probedPairs.append((unified.identifier, candidateID))
+        if candidateID == linkedForA.identifier && unified.identifier == unifiedA.identifier {
+          return true
+        } else {
+          return false
+        }
+      },
+      enumerateAllConstituentIDs: {
+        return [
+          unifiedC.identifier,
+          linkedForA.identifier,
+          unmatched.identifier,
+        ]
+      },
+      fetchConstituentsMatchingIDs: { ids, _ in
+        return ids.compactMap { byID[$0] }
+      }
+    )
+
+    // Exact match for unifiedC skips all isUnifiedMatch probes.
+    // linkedForA probes unifiedA and stops; unmatched probes all 3 unified contacts.
+    #expect(
+      probedPairs.map { "\($0.0)->\($0.1)" } == [
+        "\(unifiedA.identifier)->\(linkedForA.identifier)",
+        "\(unifiedA.identifier)->\(unmatched.identifier)",
+        "\(unifiedB.identifier)->\(unmatched.identifier)",
+        "\(unifiedC.identifier)->\(unmatched.identifier)",
+      ]
+    )
+    #expect(resolved[unifiedC.identifier]?.map(\.identifier) == [unifiedC.identifier])
+    #expect(resolved[unifiedA.identifier]?.map(\.identifier) == [linkedForA.identifier])
+    #expect(resolved[unifiedB.identifier] == nil)
+  }
 }
