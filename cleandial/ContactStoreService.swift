@@ -1196,6 +1196,7 @@ struct ContactStoreService: ContactStoreProviding {
       let constituentsByUnifiedID = Self.fetchConstituentsByUnifiedID(
         forUnifiedContacts: unifiedTargets,
         keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
+        chunkSize: Self.donorPhotoPrefetchChunkSize,
         in: store
       )
 
@@ -3521,6 +3522,7 @@ struct ContactStoreService: ContactStoreProviding {
   private static func fetchConstituentsByUnifiedID(
     forUnifiedContacts unifiedContacts: [CNContact],
     keysToFetch: [any CNKeyDescriptor],
+    chunkSize: Int = saveBatchChunkSize,
     in store: CNContactStore
   ) -> [String: [CNContact]] {
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
@@ -3543,6 +3545,7 @@ struct ContactStoreService: ContactStoreProviding {
         return fetchConstituentsInChunks(
           matchingIDs: matchedIDs,
           keysToFetch: keys,
+          chunkSize: chunkSize,
           fetchChunk: { chunkIDs, chunkKeys in
             let targetedRequest = CNContactFetchRequest(keysToFetch: chunkKeys)
             targetedRequest.unifyResults = false
