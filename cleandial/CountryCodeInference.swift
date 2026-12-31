@@ -463,6 +463,35 @@ struct CountryCodeItem: Identifiable, Sendable {
 // MARK: - Seven-Signal Global Country Code Resolver
 
 enum CountryCodeResolver {
+  private struct RegexCacheKey: Hashable {
+    let pattern: String
+    let optionsRawValue: UInt
+  }
+
+  private static let regexCacheLock = NSLock()
+  private static var regexCache: [RegexCacheKey: NSRegularExpression] = [:]
+
+  /// Thread-safe cached lookup for compiled `NSRegularExpression` instances keyed by exact
+  /// `(pattern, options.rawValue)`.
+  static func cachedRegex(
+    pattern: String,
+    options: NSRegularExpression.Options = []
+  ) -> NSRegularExpression? {
+    let key = RegexCacheKey(pattern: pattern, optionsRawValue: options.rawValue)
+    return regexCacheLock.withLock {
+      if let cached = regexCache[key] {
+        return cached
+      }
+
+      guard let compiled = try? NSRegularExpression(pattern: pattern, options: options) else {
+        return nil
+      }
+
+      regexCache[key] = compiled
+      return compiled
+    }
+  }
+
   /// Minimum score lead required over a competing active-pool E.164 interpretation to auto-check.
   private static let highConfidenceMargin = 25
 
@@ -1166,7 +1195,7 @@ enum CountryCodeResolver {
             continue
           }
 
-          if let anchoredRegex = try? NSRegularExpression(pattern: "^(?:\(pattern))") {
+          if let anchoredRegex = cachedRegex(pattern: "^(?:\(pattern))") {
             let nsRange = NSRange(
               rawBodyDigits.startIndex..<rawBodyDigits.endIndex,
               in: rawBodyDigits
@@ -1858,6 +1887,117 @@ enum CountryCodeResolver {
     return buildResolution(from: Array(deduplicatedFallback.prefix(4)), forceNeedsReview: true)
   }
 
+  private struct PreparedOverrideInput {
+    let sanitized: String
+    let isExplicitPlus: Bool
+    let normalizedPlus: String?
+    let explicitPlusCallingCode: UInt64?
+    let splitBody: String
+    let extensionSuffix: String
+    let parseInput: String
+    let expectedExtension: String
+    let rawDigits: String
+    let rawGroups: [Int]
+    let hasLeadingBracketedGroup: Bool
+    let nonZeroZeroIDDCandidates: [(prefix: String, isOwnedByDefaultRegion: Bool)]
+  }
+
+  private static func prepareOverrideInput(
+    for contact: Contact,
+    defaultRegionCode: String?,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> PreparedOverrideInput? {
+    let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
+    guard !sanitized.isEmpty && !hasUnsupportedPhoneCharacters(in: sanitized) else {
+      return nil
+    }
+
+    if hasExplicitPlusPrefix(sanitized) {
+      let normalizedPlus = normalizeExtensionForParsing(
+        sanitized,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      guard normalizedPlus.hasPrefix("+") else {
+        return nil
+      }
+
+      let probeRegion: String
+      if let defaultRegionCode {
+        probeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+      } else {
+        probeRegion = CountryCatalog.normalizedDefaultRegionCode()
+      }
+      guard
+        let probeParsed = try? phoneNumberUtility.parse(
+          normalizedPlus,
+          withRegion: probeRegion,
+          ignoreType: true
+        )
+      else {
+        return nil
+      }
+
+      return PreparedOverrideInput(
+        sanitized: sanitized,
+        isExplicitPlus: true,
+        normalizedPlus: normalizedPlus,
+        explicitPlusCallingCode: probeParsed.countryCode,
+        splitBody: "",
+        extensionSuffix: "",
+        parseInput: "",
+        expectedExtension: "",
+        rawDigits: "",
+        rawGroups: [],
+        hasLeadingBracketedGroup: false,
+        nonZeroZeroIDDCandidates: []
+      )
+    }
+
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    let extensionSuffix: String
+    if let ext = split.extensionDigits, !ext.isEmpty {
+      extensionSuffix = " ext. \(ext)"
+    } else {
+      extensionSuffix = ""
+    }
+
+    let parseInput = split.body + extensionSuffix
+    let expectedExtension = split.extensionDigits ?? ""
+    let rawDigits = extractASCIIPhoneDigits(from: split.body)
+    let rawGroups = extractDigitGroupLengths(from: split.body)
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(split.body)
+    let nonZeroZeroIDDCandidates: [(prefix: String, isOwnedByDefaultRegion: Bool)]
+    if !hasLeadingBracketedGroup
+      && rawDigits.count >= 9
+      && (!rawDigits.hasPrefix("00") || rawDigits.hasPrefix("000"))
+    {
+      nonZeroZeroIDDCandidates = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+        rawDigits: rawDigits,
+        rawGroups: rawGroups,
+        minPostIDDDigits: 7,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    } else {
+      nonZeroZeroIDDCandidates = []
+    }
+
+    return PreparedOverrideInput(
+      sanitized: sanitized,
+      isExplicitPlus: false,
+      normalizedPlus: nil,
+      explicitPlusCallingCode: nil,
+      splitBody: split.body,
+      extensionSuffix: extensionSuffix,
+      parseInput: parseInput,
+      expectedExtension: expectedExtension,
+      rawDigits: rawDigits,
+      rawGroups: rawGroups,
+      hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      nonZeroZeroIDDCandidates: nonZeroZeroIDDCandidates
+    )
+  }
+
   /// Creates a manual override candidate when the user picks a specific country in the UI.
   static func makeOverrideCandidate(
     for contact: Contact,
@@ -1870,18 +2010,37 @@ enum CountryCodeResolver {
       return nil
     }
 
-    let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
-    guard !sanitized.isEmpty && !hasUnsupportedPhoneCharacters(in: sanitized) else {
+    guard
+      let prepared = prepareOverrideInput(
+        for: contact,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    else {
       return nil
     }
 
-    if hasExplicitPlusPrefix(sanitized) {
-      let normalizedPlus = normalizeExtensionForParsing(
-        sanitized,
-        phoneNumberUtility: phoneNumberUtility
-      )
+    return makeOverrideCandidate(
+      using: prepared,
+      option: option,
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility
+    )
+  }
+
+  private static func makeOverrideCandidate(
+    using prepared: PreparedOverrideInput,
+    option: CountryOption,
+    defaultRegionCode: String?,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> CountryCodeCandidate? {
+    let upper = option.regionCode
+
+    if prepared.isExplicitPlus {
       guard
-        normalizedPlus.hasPrefix("+"),
+        let explicitCallingCode = prepared.explicitPlusCallingCode,
+        explicitCallingCode == option.callingCode,
+        let normalizedPlus = prepared.normalizedPlus,
         let plusParsed = try? phoneNumberUtility.parse(
           normalizedPlus,
           withRegion: upper,
@@ -1890,7 +2049,7 @@ enum CountryCodeResolver {
         plusParsed.countryCode == option.callingCode,
         isValidExplicitPlusParse(
           plusParsed,
-          forSanitized: sanitized,
+          forSanitized: prepared.sanitized,
           phoneNumberUtility: phoneNumberUtility
         ),
         numberBelongsToTerritory(
@@ -1913,19 +2072,13 @@ enum CountryCodeResolver {
       )
     }
 
-    let split = splitPhoneBodyAndExtension(from: sanitized)
-    let extensionSuffix: String
-    if let ext = split.extensionDigits, !ext.isEmpty {
-      extensionSuffix = " ext. \(ext)"
-    } else {
-      extensionSuffix = ""
-    }
-
-    let parseInput = split.body + extensionSuffix
-    let expectedExtension = split.extensionDigits ?? ""
-    let rawDigits = extractASCIIPhoneDigits(from: split.body)
-    let rawGroups = extractDigitGroupLengths(from: split.body)
-    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(split.body)
+    let splitBody = prepared.splitBody
+    let extensionSuffix = prepared.extensionSuffix
+    let parseInput = prepared.parseInput
+    let expectedExtension = prepared.expectedExtension
+    let rawDigits = prepared.rawDigits
+    let rawGroups = prepared.rawGroups
+    let hasLeadingBracketedGroup = prepared.hasLeadingBracketedGroup
     if let strictParsed = parseForTerritoryOrAlignedEmbeddedCC(
       parseInput: parseInput,
       rawDigits: rawDigits,
@@ -1944,7 +2097,7 @@ enum CountryCodeResolver {
       isStrictOverrideParseGroupAligned(
         strictParsed,
         option: option,
-        rawInput: split.body,
+        rawInput: splitBody,
         rawDigits: rawDigits,
         rawGroups: rawGroups,
         phoneNumberUtility: phoneNumberUtility
@@ -1959,7 +2112,7 @@ enum CountryCodeResolver {
           from: rawDigits,
           for: strictParsed,
           parseRegionCode: upper,
-          rawBody: split.body,
+          rawBody: splitBody,
           phoneNumberUtility: phoneNumberUtility
         ),
         isInternationallyFormattable(
@@ -2058,14 +2211,7 @@ enum CountryCodeResolver {
         }
       }
     } else if !hasLeadingBracketedGroup && rawDigits.count >= 9 {
-      let iddCandidates = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
-        rawDigits: rawDigits,
-        rawGroups: rawGroups,
-        minPostIDDDigits: 7,
-        defaultRegionCode: defaultRegionCode,
-        phoneNumberUtility: phoneNumberUtility
-      )
-      for iddCandidate in iddCandidates {
+      for iddCandidate in prepared.nonZeroZeroIDDCandidates {
         let withoutIDD = String(rawDigits.dropFirst(iddCandidate.prefix.count))
         guard withoutIDD.count >= 7 && withoutIDD.count <= 15 && !withoutIDD.hasPrefix("0") else {
           continue
@@ -2161,11 +2307,25 @@ enum CountryCodeResolver {
     defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Set<String> {
+    guard
+      let prepared = prepareOverrideInput(
+        for: contact,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    else {
+      return []
+    }
+
     var compatible: Set<String> = []
     for option in CountryCatalog.allOptions {
+      if prepared.isExplicitPlus && option.callingCode != prepared.explicitPlusCallingCode {
+        continue
+      }
+
       if makeOverrideCandidate(
-        for: contact,
-        regionCode: option.regionCode,
+        using: prepared,
+        option: option,
         defaultRegionCode: defaultRegionCode,
         phoneNumberUtility: phoneNumberUtility
       ) != nil {
@@ -2236,7 +2396,7 @@ enum CountryCodeResolver {
   }
 
   private static func matchesEntirePattern(_ pattern: String, in text: String) -> Bool {
-    guard let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$") else {
+    guard let regex = cachedRegex(pattern: "^(?:\(pattern))$") else {
       return false
     }
 
@@ -2704,7 +2864,7 @@ enum CountryCodeResolver {
 
     var defaultLongIDDLength: Int?
     if let defaultPattern, !defaultPattern.isEmpty,
-      let regex = try? NSRegularExpression(pattern: "^(?:\(defaultPattern))")
+      let regex = cachedRegex(pattern: "^(?:\(defaultPattern))")
     {
       let range = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
       if let match = regex.firstMatch(in: rawDigits, options: [], range: range),
@@ -2866,7 +3026,7 @@ enum CountryCodeResolver {
 
     var compiledRegexes: [NSRegularExpression] = []
     for pattern in uniquePatterns {
-      if let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$") {
+      if let regex = cachedRegex(pattern: "^(?:\(pattern))$") {
         compiledRegexes.append(regex)
       }
     }
@@ -3405,7 +3565,7 @@ enum CountryCodeResolver {
 
     let prefixPattern = "^(?:\(possibleNationalPrefix))"
     guard
-      let regex = try? NSRegularExpression(
+      let regex = cachedRegex(
         pattern: prefixPattern,
         options: [.caseInsensitive]
       )

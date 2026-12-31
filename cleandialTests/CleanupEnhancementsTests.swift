@@ -26261,6 +26261,91 @@ struct CleanupEnhancementsTests {
     }
   }
 
+  @Test func regexCacheAndHoistedOverrideCompatibilityPreserveSemanticsAndThreadSafety() async {
+    let first = try! #require(CountryCodeResolver.cachedRegex(pattern: "^(?:abc|def)$"))
+    let second = try! #require(CountryCodeResolver.cachedRegex(pattern: "^(?:abc|def)$"))
+    let caseInsensitive = try! #require(
+      CountryCodeResolver.cachedRegex(pattern: "^(?:abc|def)$", options: [.caseInsensitive])
+    )
+    let differentPattern = try! #require(CountryCodeResolver.cachedRegex(pattern: "^(?:abc)$"))
+
+    #expect(first === second)
+    #expect(first !== caseInsensitive)
+    #expect(first !== differentPattern)
+    #expect(CountryCodeResolver.cachedRegex(pattern: "^(?:[invalid") == nil)
+
+    await withTaskGroup(of: Bool.self) { group in
+      for _ in 0..<40 {
+        group.addTask {
+          guard
+            let cachedA = CountryCodeResolver.cachedRegex(pattern: "^(?:abc|def)$"),
+            let cachedB = CountryCodeResolver.cachedRegex(
+              pattern: "^(?:abc|def)$",
+              options: [.caseInsensitive]
+            )
+          else {
+            return false
+          }
+
+          if cachedA === first && cachedB === caseInsensitive {
+            return true
+          } else {
+            return false
+          }
+        }
+      }
+
+      for await matched in group {
+        #expect(matched)
+      }
+    }
+
+    func makeOverrideContact(phone: String, defaultRegionCode: String) -> Contact {
+      let card = makeTestCNContact(
+        givenName: "Test",
+        familyName: "User",
+        phones: [(label: CNLabelPhoneNumberMobile, value: phone)]
+      )
+      return Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: defaultRegionCode
+      )
+    }
+
+    let plusUS = makeOverrideContact(phone: "+1 415-555-0100", defaultRegionCode: "US")
+    let plusUSRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+      for: plusUS,
+      defaultRegionCode: "US"
+    )
+    #expect(plusUSRegions.contains("US"))
+    #expect(!plusUSRegions.contains("GB"))
+
+    let plusGB = makeOverrideContact(phone: "+44 20 7946 0958", defaultRegionCode: "US")
+    let plusGBRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+      for: plusGB,
+      defaultRegionCode: "US"
+    )
+    #expect(plusGBRegions.contains("GB"))
+    #expect(!plusGBRegions.contains("US"))
+
+    let invalidPlus = makeOverrideContact(phone: "+0 123 456 7890", defaultRegionCode: "US")
+    #expect(
+      CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: invalidPlus,
+        defaultRegionCode: "US"
+      ).isEmpty
+    )
+
+    let bareWithExt = makeOverrideContact(phone: "415-555-0100 ext. 42", defaultRegionCode: "US")
+    let bareRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+      for: bareWithExt,
+      defaultRegionCode: "US"
+    )
+    #expect(bareRegions.contains("US"))
+    #expect(!bareRegions.contains("JP"))
+  }
+
   @MainActor
   @Test
   func defaultRegionCodeOwnedIDDOverridesAndCompatibleRegionsWorkEndToEnd() async throws {
