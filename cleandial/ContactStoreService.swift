@@ -1842,6 +1842,9 @@ struct ContactStoreService: ContactStoreProviding {
             seenMatchedIDs.insert(candidateID)
             uniqueMatchedIDs.append(candidateID)
           }
+
+          // Unified contacts partition non-unified constituents disjointly in Contacts.framework.
+          break
         }
       }
     }

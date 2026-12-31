@@ -28397,6 +28397,77 @@ struct CleanupEnhancementsTests {
     )
     #expect(mixedKanaGroups.count == 1)
   }
+
+  @Test
+  func sharedSHA256HexLookupAndConstituentResolutionShortCircuitPreserveExactOutput() throws {
+    let sample = Data("clean-dial-sha256-parity".utf8)
+    let digest = SHA256.hash(data: sample)
+    let expectedHex = digest.map { String(format: "%02x", $0) }.joined()
+    let fastHex = IgnoredSuggestionsStore.hexString(from: digest)
+    #expect(fastHex == expectedHex)
+    #expect(fastHex.count == 64)
+
+    // Verify IncompleteCardsEngine stateSignature embeds the exact 64-char hex digest for photos.
+    let photoData = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    let photoHex = SHA256.hash(data: photoData).map { String(format: "%02x", $0) }.joined()
+    let namelessPhotoCard = CNMutableContact()
+    namelessPhotoCard.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+14155550155")),
+    ]
+    namelessPhotoCard.imageData = photoData
+    let incompleteItems = IncompleteCardsEngine.detectItems(
+      from: [namelessPhotoCard.copy() as! CNContact]
+    )
+    let namelessItem = try #require(incompleteItems.first)
+    #expect(namelessItem.stateSignature.contains(photoHex))
+
+    // Verify resolveConstituentsByUnifiedID short-circuits inner loop on first match.
+    let unifiedA = makeTestCNContact(givenName: "A")
+    let unifiedB = makeTestCNContact(givenName: "B")
+    let unifiedC = makeTestCNContact(givenName: "C")
+    let constituentA1 = makeTestCNContact(givenName: "A1")
+    let constituentB1 = makeTestCNContact(givenName: "B1")
+    let constituentUnmatched = makeTestCNContact(givenName: "Other")
+
+    let ownership: [String: String] = [
+      constituentA1.identifier: unifiedA.identifier,
+      constituentB1.identifier: unifiedB.identifier,
+    ]
+    let byID: [String: CNContact] = [
+      constituentA1.identifier: constituentA1,
+      constituentB1.identifier: constituentB1,
+    ]
+
+    var probeCount = 0
+    let resolved = ContactStoreService.resolveConstituentsByUnifiedID(
+      forUnifiedContacts: [unifiedA, unifiedB, unifiedC],
+      keysToFetch: [],
+      isUnifiedMatch: { unified, candidateID in
+        probeCount += 1
+        if ownership[candidateID] == unified.identifier {
+          return true
+        } else {
+          return false
+        }
+      },
+      enumerateAllConstituentIDs: {
+        return [
+          constituentA1.identifier,
+          constituentB1.identifier,
+          constituentUnmatched.identifier,
+        ]
+      },
+      fetchConstituentsMatchingIDs: { ids, _ in
+        return ids.compactMap { byID[$0] }
+      }
+    )
+
+    // A1 matches on probe 1 (skips B, C); B1 matches on probe 2 (skips C); unmatched probes 3.
+    #expect(probeCount == 6)
+    #expect(resolved[unifiedA.identifier]?.map(\.identifier) == [constituentA1.identifier])
+    #expect(resolved[unifiedB.identifier]?.map(\.identifier) == [constituentB1.identifier])
+    #expect(resolved[unifiedC.identifier] == nil)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

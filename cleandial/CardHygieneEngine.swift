@@ -1929,14 +1929,7 @@ enum IncompleteCardsEngine {
   }
 
   private static func sha256Hex(for data: Data) -> String {
-    let digest = SHA256.hash(data: data)
-    var hex = ""
-    hex.reserveCapacity(64)
-    for byte in digest {
-      hex += String(format: "%02x", byte)
-    }
-
-    return hex
+    return IgnoredSuggestionsStore.hexString(from: SHA256.hash(data: data))
   }
 
   private static func serializeBirthdayComponents(_ components: DateComponents) -> String {

@@ -30,21 +30,24 @@ struct IgnoredSuggestionsStore: @unchecked Sendable {
 
   private static let hexLookupTable: [UInt8] = Array("0123456789abcdef".utf8)
 
+  static func hexString(from digest: SHA256.Digest) -> String {
+    var hexBytes = [UInt8]()
+    hexBytes.reserveCapacity(64)
+    for byte in digest {
+      hexBytes.append(hexLookupTable[Int(byte >> 4)])
+      hexBytes.append(hexLookupTable[Int(byte & 0x0F)])
+    }
+
+    return String(decoding: hexBytes, as: UTF8.self)
+  }
+
   static func makeDigest(
     category: CleanupCategory,
     targetID: String,
     signature: String
   ) -> String {
     let payload = "cleandial.ignore.v1|\(category.rawValue)|\(targetID)|\(signature)"
-    let hash = SHA256.hash(data: Data(payload.utf8))
-    var hexBytes = [UInt8]()
-    hexBytes.reserveCapacity(64)
-    for byte in hash {
-      hexBytes.append(hexLookupTable[Int(byte >> 4)])
-      hexBytes.append(hexLookupTable[Int(byte & 0x0F)])
-    }
-
-    return String(decoding: hexBytes, as: UTF8.self)
+    return hexString(from: SHA256.hash(data: Data(payload.utf8)))
   }
 
   func loadDigests() -> Set<String> {
