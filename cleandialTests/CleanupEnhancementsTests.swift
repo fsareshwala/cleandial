@@ -36110,4 +36110,62 @@ struct DeferredThumbnailFetchTests {
     #expect(chunkSizes == [ContactStoreService.donorPhotoPrefetchChunkSize, 5])
     #expect(recorder.violations.isEmpty)
   }
+
+  @MainActor
+  @Test func applyInvalidRepairResolvesCachedUncachedAndMissingItemsDirectly() async throws {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+
+    let cachedCard = makeTestCNContact(
+      givenName: "Cached",
+      familyName: "Repair",
+      phones: [(label: CNLabelWork, value: "202-555-0111 / 202-555-0112")]
+    )
+    let cachedContacts = makePhoneContacts(from: cachedCard)
+    store.allRecords = cachedContacts.map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    // 1. Missing itemID performs no saves.
+    await viewModel.applyInvalidRepair(for: "missing-contact:missing-phone")
+    #expect(store.savedModifiedBatches.isEmpty)
+
+    // 2. Cached entry populated by getContacts() repairs cleanly.
+    let cachedItemID = try #require(cachedContacts.first?.id)
+    await viewModel.applyInvalidRepair(for: cachedItemID)
+    #expect(store.savedModifiedBatches.count == 1)
+    #expect(
+      store.savedModifiedBatches[0][0].phoneNumbers.map(\.value.stringValue) == [
+        "+1 202-555-0111",
+        "+1 202-555-0112",
+      ]
+    )
+
+    // 3. Uncached entry (not in precomputedInvalidItemsByID) falls back to analyzeSingle using
+    // the active defaultCountryRegionCode and repairs identically.
+    let uncachedCard = makeTestCNContact(
+      givenName: "Uncached",
+      familyName: "Repair",
+      phones: [(label: CNLabelWork, value: "202-555-0133 / 202-555-0134")]
+    )
+    let uncachedContact = try #require(makePhoneContacts(from: uncachedCard).first)
+    viewModel.invalidContacts = [uncachedContact]
+    await viewModel.applyInvalidRepair(for: uncachedContact.id)
+    #expect(store.savedModifiedBatches.count == 2)
+    #expect(
+      store.savedModifiedBatches[1][0].phoneNumbers.map(\.value.stringValue) == [
+        "+1 202-555-0133",
+        "+1 202-555-0134",
+      ]
+    )
+  }
 }

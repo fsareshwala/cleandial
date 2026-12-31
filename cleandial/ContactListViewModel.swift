@@ -909,20 +909,24 @@ final class ContactListViewModel {
 
   // MARK: - Derived Invalid Number Smart Repair State
 
+  private func invalidNumberItem(for contact: Contact) -> InvalidNumberItem {
+    if let cached = precomputedInvalidItemsByID[contact.id],
+      cached.contact.phoneNumber == contact.phoneNumber
+    {
+      return cached
+    }
+
+    return InvalidNumberAnalyzer.analyzeSingle(
+      contact: contact,
+      defaultRegionCode: defaultCountryRegionCode,
+      pinnedRegionCodes: pinnedCountryRegionCodes,
+      countryProfile: countryProfile
+    )
+  }
+
   var invalidNumberItems: [InvalidNumberItem] {
     return invalidContacts.map { contact in
-      if let cached = precomputedInvalidItemsByID[contact.id],
-        cached.contact.phoneNumber == contact.phoneNumber
-      {
-        return cached
-      }
-
-      return InvalidNumberAnalyzer.analyzeSingle(
-        contact: contact,
-        defaultRegionCode: defaultCountryRegionCode,
-        pinnedRegionCodes: pinnedCountryRegionCodes,
-        countryProfile: countryProfile
-      )
+      return invalidNumberItem(for: contact)
     }
   }
 
@@ -2397,9 +2401,12 @@ final class ContactListViewModel {
       return
     }
 
-    guard let item = invalidNumberItems.first(where: { $0.id == itemID }),
-      let action = item.repairAction
-    else {
+    guard let contact = invalidContacts.first(where: { $0.id == itemID }) else {
+      return
+    }
+
+    let item = invalidNumberItem(for: contact)
+    guard let action = item.repairAction else {
       return
     }
 
