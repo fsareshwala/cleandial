@@ -137,6 +137,46 @@ private final class ScanThumbnailMemo {
   func snapshot() -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
     return (cachedThumbnailsByID, queriedThumbnailIDs)
   }
+
+  /// Returns thumbnail bytes and queried IDs pruned to identifiers in `duplicateGroups` so
+  /// nameless-only thumbnails (whose signatures are cached in `allIncompleteItemsCache`) and
+  /// cards that dropped out of `duplicateGroups` are released immediately.
+  func snapshot(
+    keepingDuplicateGroups duplicateGroups: [DuplicateGroup]
+  ) -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
+    guard !cachedThumbnailsByID.isEmpty || !queriedThumbnailIDs.isEmpty else {
+      return ([:], [])
+    }
+
+    var retainedIDs: Set<String> = []
+    for group in duplicateGroups {
+      for contact in group.sourceContacts {
+        retainedIDs.insert(contact.identifier)
+      }
+    }
+
+    guard !retainedIDs.isEmpty else {
+      return ([:], [])
+    }
+
+    let hasStaleQueriedID = !queriedThumbnailIDs.isSubset(of: retainedIDs)
+    let hasStaleThumbnailKey = cachedThumbnailsByID.keys.contains { identifier in
+      if retainedIDs.contains(identifier) {
+        return false
+      } else {
+        return true
+      }
+    }
+    guard hasStaleQueriedID || hasStaleThumbnailKey else {
+      return (cachedThumbnailsByID, queriedThumbnailIDs)
+    }
+
+    let prunedThumbnails = cachedThumbnailsByID.filter { entry in
+      return retainedIDs.contains(entry.key)
+    }
+    let prunedQueriedIDs = queriedThumbnailIDs.intersection(retainedIDs)
+    return (prunedThumbnails, prunedQueriedIDs)
+  }
 }
 
 @MainActor
@@ -483,9 +523,9 @@ final class ContactListViewModel {
   @ObservationIgnored
   private var allIncompleteItemsCache: [IncompleteCardItem]?
   @ObservationIgnored
-  private var cachedScanThumbnailsByID: [String: Data] = [:]
+  private(set) var cachedScanThumbnailsByID: [String: Data] = [:]
   @ObservationIgnored
-  private var cachedQueriedThumbnailIDs: Set<String> = []
+  private(set) var cachedQueriedThumbnailIDs: Set<String> = []
   @ObservationIgnored
   private(set) var lastPublishUsedOffThreadIgnoreFilter = false
 
@@ -3530,7 +3570,7 @@ final class ContactListViewModel {
           incompleteItems: incomplete
         )
 
-        let thumbnailSnapshot = thumbnailMemo.snapshot()
+        let thumbnailSnapshot = thumbnailMemo.snapshot(keepingDuplicateGroups: groups)
         return BackgroundResolutionResult(
           profile: builtProfile,
           sortedValidContacts: sortedValid,
@@ -4184,7 +4224,7 @@ final class ContactListViewModel {
           incompleteItems: incomplete
         )
 
-        let thumbnailSnapshot = thumbnailMemo.snapshot()
+        let thumbnailSnapshot = thumbnailMemo.snapshot(keepingDuplicateGroups: groups)
         return (
           newItems,
           unresolvedInvalids,

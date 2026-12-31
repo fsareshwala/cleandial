@@ -36921,6 +36921,182 @@ struct DeferredThumbnailFetchTests {
     #expect(dup2.recorder.violations.isEmpty)
     #expect(barePhoneCard.recorder.violations.isEmpty)
   }
+
+  @MainActor
+  @Test func scanThumbnailCachePrunesNamelessAndDroppedDuplicateCards() async throws {
+    let steadyPhoto = Data([0xFF, 0xD8, 0xFF, 0x10])
+    let droppedPhoto = Data([0xFF, 0xD8, 0xFF, 0x20])
+    let namelessPhoto = Data([0xFF, 0xD8, 0xFF, 0x30])
+    let ignoredDupPhoto = Data([0xFF, 0xD8, 0xFF, 0x40])
+
+    let steadyDup1 = Self.makeSpyContact(
+      id: "prune-steady-1",
+      givenName: "Sam",
+      familyName: "Lee",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let steadyDup2 = Self.makeSpyContact(
+      id: "prune-steady-2",
+      givenName: "Sam",
+      familyName: "Lee",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let ignoredDup1 = Self.makeSpyContact(
+      id: "prune-ignored-1",
+      givenName: "Maya",
+      familyName: "Patel",
+      phone: "+1 415-555-0177",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let ignoredDup2 = Self.makeSpyContact(
+      id: "prune-ignored-2",
+      givenName: "Maya",
+      familyName: "Patel",
+      phone: "+1 415-555-0177",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let gbBareDup = Self.makeSpyContact(
+      id: "prune-gb-bare",
+      givenName: "Alice",
+      familyName: "One",
+      phone: "020 7946 0958",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let gbExplicitDup = Self.makeSpyContact(
+      id: "prune-gb-explicit",
+      givenName: "Bob",
+      familyName: "Two",
+      phone: "+44 20 7946 0958",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let namelessSolo = Self.makeSpyContact(
+      id: "prune-nameless-solo",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0188",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      .phonelessContact(steadyDup1.contact),
+      .phonelessContact(steadyDup2.contact),
+      .phonelessContact(ignoredDup1.contact),
+      .phonelessContact(ignoredDup2.contact),
+      .phonelessContact(gbBareDup.contact),
+      .phonelessContact(gbExplicitDup.contact),
+      .phonelessContact(namelessSolo.contact),
+    ]
+    // Omit steady-2 and gb-explicit to verify missing queried IDs stay scoped to active groups.
+    store.simulatedThumbnailsByID = [
+      "prune-steady-1": steadyPhoto,
+      "prune-ignored-1": ignoredDupPhoto,
+      "prune-gb-bare": droppedPhoto,
+      "prune-nameless-solo": namelessPhoto,
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("GB")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    // Seed an ignored duplicate group before the initial scan so pruning sees raw vs visible.
+    let ignoredGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [ignoredDup1.contact, ignoredDup2.contact],
+        defaultRegionCode: "GB",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      ).first
+    )
+    viewModel.ignoreDuplicateGroup(ignoredGroup)
+
+    // 1. Initial GB scan fetches duplicate groups + nameless solo card, then prunes nameless-only.
+    await viewModel.getContacts()
+    #expect(viewModel.duplicateGroups.count == 2)
+    #expect(viewModel.incompleteCardItems.count == 1)
+
+    let expectedNameless = try #require(
+      IncompleteCardsEngine.detectItems(
+        from: [namelessSolo.contact],
+        thumbnailDataProvider: { identifiers in
+          if identifiers.contains("prune-nameless-solo") {
+            return ["prune-nameless-solo": namelessPhoto]
+          }
+
+          return [:]
+        }
+      ).first
+    )
+    #expect(viewModel.incompleteCardItems[0].stateSignature == expectedNameless.stateSignature)
+
+    #expect(viewModel.cachedScanThumbnailsByID["prune-steady-1"] == steadyPhoto)
+    #expect(viewModel.cachedScanThumbnailsByID["prune-ignored-1"] == ignoredDupPhoto)
+    #expect(viewModel.cachedScanThumbnailsByID["prune-gb-bare"] == droppedPhoto)
+    #expect(viewModel.cachedScanThumbnailsByID["prune-nameless-solo"] == nil)
+    #expect(
+      viewModel.cachedQueriedThumbnailIDs == Set([
+        "prune-steady-1",
+        "prune-steady-2",
+        "prune-ignored-1",
+        "prune-ignored-2",
+        "prune-gb-bare",
+        "prune-gb-explicit",
+      ])
+    )
+
+    // 2. Switching to US drops the GB duplicate group and prunes its entries while reusing
+    // cached entries for both the visible steady group and the temporarily ignored group.
+    store.resetThumbnailFetchRequests()
+    viewModel.setDefaultCountryRegionCode("US")
+    let didFinishUS = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishUS == true)
+    #expect(store.thumbnailFetchRequests.isEmpty)
+    #expect(viewModel.duplicateGroups.count == 1)
+
+    #expect(viewModel.cachedScanThumbnailsByID["prune-steady-1"] == steadyPhoto)
+    #expect(viewModel.cachedScanThumbnailsByID["prune-ignored-1"] == ignoredDupPhoto)
+    #expect(viewModel.cachedScanThumbnailsByID["prune-gb-bare"] == nil)
+    #expect(viewModel.cachedScanThumbnailsByID["prune-nameless-solo"] == nil)
+    #expect(
+      viewModel.cachedQueriedThumbnailIDs == Set([
+        "prune-steady-1",
+        "prune-steady-2",
+        "prune-ignored-1",
+        "prune-ignored-2",
+      ])
+    )
+
+    // 3. Restoring GB re-fetches only the previously dropped GB pair, never the retained groups.
+    store.resetThumbnailFetchRequests()
+    viewModel.setDefaultCountryRegionCode("GB")
+    let didFinishGBAgain = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishGBAgain == true)
+    #expect(store.thumbnailFetchRequests == [Set(["prune-gb-bare", "prune-gb-explicit"])])
+    #expect(viewModel.cachedScanThumbnailsByID["prune-gb-bare"] == droppedPhoto)
+
+    #expect(steadyDup1.recorder.violations.isEmpty)
+    #expect(steadyDup2.recorder.violations.isEmpty)
+    #expect(ignoredDup1.recorder.violations.isEmpty)
+    #expect(ignoredDup2.recorder.violations.isEmpty)
+    #expect(gbBareDup.recorder.violations.isEmpty)
+    #expect(gbExplicitDup.recorder.violations.isEmpty)
+    #expect(namelessSolo.recorder.violations.isEmpty)
+  }
 }
 
 @Suite("Off-Thread Ignore Digest Filtering")
