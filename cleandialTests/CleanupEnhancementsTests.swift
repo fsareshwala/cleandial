@@ -33822,6 +33822,169 @@ struct DeferredThumbnailFetchTests {
     )
   }
 
+  @Test("revertMerges symmetrically invalidates cached unified entries when live constituent returns false")
+  func revertMergesSymmetricallyInvalidatesUnifiedPrefetchEntries() {
+    final class SymmetricAliasUndoBackend: UndoStoreBackend {
+      var contactsByQueryID: [String: CNContact] = [:]
+      var singleFetchIDs: [String] = []
+      var batchFetchCalls: [(ids: [String], isIDOnly: Bool)] = []
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        singleFetchIDs.append(identifier)
+        return contactsByQueryID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        let stringKeys = keysToFetch.compactMap { $0 as? String }
+        let isIDOnly = stringKeys == [CNContactIdentifierKey]
+        batchFetchCalls.append((ids: identifiers, isIDOnly: isIDOnly))
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = contactsByQueryID[identifier] {
+            results[identifier] = contact
+          }
+        }
+
+        return results
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        return "recreated-\(UUID().uuidString)"
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {}
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        var minted: [String] = []
+        for _ in additions {
+          minted.append("recreated-\(UUID().uuidString)")
+        }
+
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let makeSpy: (String, Set<String>) -> CNMutableContact = { id, linkedIDs in
+      let recorder = PartialKeyViolationRecorder()
+      var backing = PartialKeyContactBacking()
+      backing.givenName = "Grace"
+      backing.familyName = "Hopper"
+      backing.contactType = .person
+      let keys: Set<String> = [
+        CNContactIdentifierKey,
+        CNContactTypeKey,
+        CNContactGivenNameKey,
+        CNContactFamilyNameKey,
+      ]
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: keys,
+        backing: backing,
+        recorder: recorder,
+        unifiedWithIdentifiers: linkedIDs
+      )
+    }
+
+    // Non-unified constituent C1 returns false for isUnifiedWithContact("U1") / ("U2"),
+    // while cached unified contacts U1 and U2 return true for "C1".
+    let constituentC1 = makeSpy("C1", Set())
+    let unifiedU1 = makeSpy("U1", Set(["C1", "C2"]))
+    let unifiedU2 = makeSpy("U2", Set(["C1", "C3"]))
+    let separateSurvivor = makeSpy("SEP", Set())
+    let absorbedAlias = makeTestCNContact(givenName: "Absorbed", familyName: "Unified")
+
+    #expect(!constituentC1.isUnifiedWithContact(withIdentifier: "U1"))
+    #expect(unifiedU1.isUnifiedWithContact(withIdentifier: "C1"))
+    #expect(!constituentC1.isUnifiedWithContact(withIdentifier: "U2"))
+    #expect(unifiedU2.isUnifiedWithContact(withIdentifier: "C1"))
+
+    let merge1 = MergeGroupUndoSnapshot(
+      originalSurvivor: makeTestCNContact(givenName: "Grace", familyName: "One"),
+      survivorTargetIdentifier: "C1",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: []
+    )
+    let merge2 = MergeGroupUndoSnapshot(
+      originalSurvivor: makeTestCNContact(givenName: "Grace", familyName: "Two"),
+      survivorTargetIdentifier: "U1",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: []
+    )
+    let merge3 = MergeGroupUndoSnapshot(
+      originalSurvivor: separateSurvivor,
+      survivorTargetIdentifier: "SEP",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedAlias,
+          activeContactIdentifier: "U2",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+
+    let backend = SymmetricAliasUndoBackend()
+    backend.contactsByQueryID["C1"] = constituentC1
+    backend.contactsByQueryID["U1"] = unifiedU1
+    backend.contactsByQueryID["U2"] = unifiedU2
+    backend.contactsByQueryID["SEP"] = separateSurvivor
+
+    let result = ContactStoreService.revertMerges([merge1, merge2, merge3], in: backend)
+    #expect(result.succeededCount == 3)
+    #expect(result.failedCount == 0)
+    // U1 must be invalidated by symmetric check and fetched live for merge2.
+    #expect(backend.singleFetchIDs == ["U1"])
+    // U2 must be invalidated by symmetric check and re-fetched by ID for merge3.
+    #expect(
+      backend.batchFetchCalls.filter { call in
+        return call.isIDOnly && call.ids.contains("U2")
+      }.count == 2
+    )
+  }
+
   @MainActor
   @Test("executeDuplicateMergeGroups skips malformed groups missing survivor from sourceContacts")
   func executeDuplicateMergeGroupsSkipsMalformedGroups() async {

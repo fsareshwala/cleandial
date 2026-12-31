@@ -1865,13 +1865,44 @@ struct ContactStoreService: ContactStoreProviding {
     mutatedIDs.insert(survivorTargetIdentifier)
     mutatedIDs.insert(originalSurvivorIdentifier)
 
+    let hasDistinctTargetID = survivorTargetIdentifier != liveIdentifier
+    let hasDistinctOriginalID = originalSurvivorIdentifier != liveIdentifier
+      && originalSurvivorIdentifier != survivorTargetIdentifier
+
+    func matchesAliasedEntry(key: String, contact: CNContact) -> Bool {
+      if key == liveIdentifier || contact.identifier == liveIdentifier {
+        return true
+      }
+
+      if liveSurvivor.isUnifiedWithContact(withIdentifier: key) {
+        return true
+      }
+
+      if contact.isUnifiedWithContact(withIdentifier: liveIdentifier) {
+        return true
+      }
+
+      if hasDistinctTargetID
+        && contact.isUnifiedWithContact(withIdentifier: survivorTargetIdentifier)
+      {
+        return true
+      }
+
+      if hasDistinctOriginalID
+        && contact.isUnifiedWithContact(withIdentifier: originalSurvivorIdentifier)
+      {
+        return true
+      }
+
+      return false
+    }
+
     // When a survivor is unified with constituent IDs, mutating it fetched under one ID makes
     // prefetched entries keyed by its unified ID or sibling constituent IDs stale.
+    // Check both directions because CNContact.isUnifiedWithContact is not always symmetric
+    // between constituent and synthetic unified identifiers.
     let invalidatedSurvivorKeys = prefetchedSurvivors.compactMap { key, contact -> String? in
-      if key == liveIdentifier
-        || contact.identifier == liveIdentifier
-        || liveSurvivor.isUnifiedWithContact(withIdentifier: key)
-      {
+      if matchesAliasedEntry(key: key, contact: contact) {
         return key
       } else {
         return nil
@@ -1884,10 +1915,7 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     let invalidatedExistingKeys = prefetchedExisting.compactMap { key, contact -> String? in
-      if key == liveIdentifier
-        || contact.identifier == liveIdentifier
-        || liveSurvivor.isUnifiedWithContact(withIdentifier: key)
-      {
+      if matchesAliasedEntry(key: key, contact: contact) {
         return key
       } else {
         return nil
