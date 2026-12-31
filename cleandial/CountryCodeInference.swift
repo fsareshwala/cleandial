@@ -460,6 +460,217 @@ struct CountryCodeItem: Identifiable, Sendable {
   }
 }
 
+// MARK: - Ephemeral Scan-Scoped Evaluation Cache
+
+/// Ephemeral, scan-scoped in-memory cache shared sequentially across `CountryCodeResolver`,
+/// `DuplicateDetector`, and `CardPolishEngine` within a single detached evaluation pass.
+/// Zero disk persistence; discarded when the worker finishes.
+final class ContactScanCache {
+  struct CachedContactHints {
+    let siblingRegions: Set<String>
+    let postalRegions: Set<String>
+    let emailTLDByRegion: [String: String]
+    let emailRegions: Set<String>
+    let scriptRegions: Set<String>
+    let combinedHintRegions: Set<String>
+  }
+
+  struct CachedExplicitPlusParse {
+    let parsedIgnoreTypeTrue: PhoneNumber?
+    var didComputeIgnoreTypeFalse: Bool = false
+    var parsedIgnoreTypeFalse: PhoneNumber?
+    let e164: String?
+    let international: String?
+  }
+
+  let defaultRegionCode: String
+  let pinnedRegionCodes: [String]
+  let profile: AddressBookCountryProfile
+  private var displayNameByContactID: [String: String] = [:]
+  private var contactHintsByContactID: [String: CachedContactHints] = [:]
+  private var explicitPlusParseByPhoneID: [String: CachedExplicitPlusParse] = [:]
+  private var resolutionByPhoneID: [String: CountryCodeResolution?] = [:]
+
+  init(
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String] = [],
+    profile: AddressBookCountryProfile = .empty,
+    seededPhoneContacts: [Contact] = []
+  ) {
+    self.defaultRegionCode = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    self.pinnedRegionCodes = pinnedRegionCodes
+    self.profile = profile
+    for contact in seededPhoneContacts {
+      let contactID = contact.deviceContact.identifier
+      if displayNameByContactID[contactID] == nil {
+        displayNameByContactID[contactID] = contact.name
+      }
+    }
+  }
+
+  func matches(
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String]
+  ) -> Bool {
+    if self.defaultRegionCode == CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+      && self.pinnedRegionCodes == pinnedRegionCodes
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  func displayName(for deviceContact: CNContact) -> String {
+    let contactID = deviceContact.identifier
+    if let cached = displayNameByContactID[contactID] {
+      return cached
+    }
+
+    let resolved = Contact.resolvedIdentityName(for: deviceContact) ?? "Unknown name"
+    displayNameByContactID[contactID] = resolved
+    return resolved
+  }
+
+  func contactHints(
+    for deviceContact: CNContact,
+    contactName: String? = nil
+  ) -> CachedContactHints {
+    let contactID = deviceContact.identifier
+    if let cached = contactHintsByContactID[contactID] {
+      return cached
+    }
+
+    let name = contactName ?? displayName(for: deviceContact)
+    let siblingRegions = profile.siblingRegionsByContactID[contactID] ?? []
+    let postalRegions =
+      profile.postalRegionsByContactID[contactID]
+      ?? AddressBookCountryProfile.extractPostalRegions(from: deviceContact)
+    let emailTLDByRegion = AddressBookCountryProfile.extractEmailTLDByRegion(
+      from: deviceContact
+    )
+    let emailRegions = Set(emailTLDByRegion.keys)
+    let scriptRegions = AddressBookCountryProfile.extractScriptRegions(
+      from: name,
+      deviceContact: deviceContact
+    )
+
+    var combined: Set<String> = []
+    combined.formUnion(siblingRegions)
+    combined.formUnion(postalRegions)
+    combined.formUnion(emailRegions)
+    combined.formUnion(scriptRegions)
+
+    let entry = CachedContactHints(
+      siblingRegions: siblingRegions,
+      postalRegions: postalRegions,
+      emailTLDByRegion: emailTLDByRegion,
+      emailRegions: emailRegions,
+      scriptRegions: scriptRegions,
+      combinedHintRegions: combined
+    )
+    contactHintsByContactID[contactID] = entry
+    return entry
+  }
+
+  func explicitPlusParse(
+    phoneID: String,
+    sanitized: String,
+    normalizedParseInput: String,
+    safeRegion: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> CachedExplicitPlusParse {
+    if let cached = explicitPlusParseByPhoneID[phoneID] {
+      return cached
+    }
+
+    let parsed: PhoneNumber?
+    let e164: String?
+    let international: String?
+    if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+      let candidate = try? phoneNumberUtility.parse(
+        normalizedParseInput,
+        withRegion: safeRegion,
+        ignoreType: true
+      ),
+      CountryCodeResolver.isValidExplicitPlusParse(
+        candidate,
+        forSanitized: sanitized,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    {
+      parsed = candidate
+      e164 = phoneNumberUtility.format(candidate, toType: .e164)
+      international = phoneNumberUtility.format(candidate, toType: .international)
+    } else {
+      parsed = nil
+      e164 = nil
+      international = nil
+    }
+
+    let entry = CachedExplicitPlusParse(
+      parsedIgnoreTypeTrue: parsed,
+      didComputeIgnoreTypeFalse: false,
+      parsedIgnoreTypeFalse: nil,
+      e164: e164,
+      international: international
+    )
+    explicitPlusParseByPhoneID[phoneID] = entry
+    return entry
+  }
+
+  func typedExplicitPlusParse(
+    phoneID: String,
+    sanitized: String,
+    normalizedParseInput: String,
+    safeRegion: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> PhoneNumber? {
+    var entry = explicitPlusParse(
+      phoneID: phoneID,
+      sanitized: sanitized,
+      normalizedParseInput: normalizedParseInput,
+      safeRegion: safeRegion,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    guard let untypedParsed = entry.parsedIgnoreTypeTrue else {
+      return nil
+    }
+
+    if entry.didComputeIgnoreTypeFalse {
+      return entry.parsedIgnoreTypeFalse ?? untypedParsed
+    }
+
+    entry.didComputeIgnoreTypeFalse = true
+    if let typedParsed = try? phoneNumberUtility.parse(
+      normalizedParseInput,
+      withRegion: safeRegion,
+      ignoreType: false
+    ),
+      CountryCodeResolver.isValidExplicitPlusParse(
+        typedParsed,
+        forSanitized: sanitized,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    {
+      entry.parsedIgnoreTypeFalse = typedParsed
+    } else {
+      entry.parsedIgnoreTypeFalse = nil
+    }
+
+    explicitPlusParseByPhoneID[phoneID] = entry
+    return entry.parsedIgnoreTypeFalse ?? untypedParsed
+  }
+
+  func cachedResolution(for phoneID: String) -> CountryCodeResolution?? {
+    return resolutionByPhoneID[phoneID]
+  }
+
+  func storeResolution(_ resolution: CountryCodeResolution?, for phoneID: String) {
+    resolutionByPhoneID[phoneID] = resolution
+  }
+}
+
 // MARK: - Seven-Signal Global Country Code Resolver
 
 enum CountryCodeResolver {
@@ -1568,8 +1779,16 @@ enum CountryCodeResolver {
   static func extractContactHintRegions(
     for deviceContact: CNContact,
     contactName: String,
-    profile: AddressBookCountryProfile = .empty
+    profile: AddressBookCountryProfile = .empty,
+    scanCache: ContactScanCache? = nil
   ) -> Set<String> {
+    if let scanCache {
+      return scanCache.contactHints(
+        for: deviceContact,
+        contactName: contactName
+      ).combinedHintRegions
+    }
+
     let contactID = deviceContact.identifier
     let siblingRegions = profile.siblingRegionsByContactID[contactID] ?? []
     let postalRegions =
@@ -1595,7 +1814,41 @@ enum CountryCodeResolver {
     defaultRegionCode: String,
     pinnedRegionCodes: [String] = [],
     profile: AddressBookCountryProfile = .empty,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    scanCache: ContactScanCache? = nil
+  ) -> CountryCodeResolution? {
+    let activeCache: ContactScanCache?
+    if let scanCache,
+      scanCache.matches(defaultRegionCode: defaultRegionCode, pinnedRegionCodes: pinnedRegionCodes)
+    {
+      activeCache = scanCache
+    } else {
+      activeCache = nil
+    }
+
+    if let activeCache, let cached = activeCache.cachedResolution(for: contact.id) {
+      return cached
+    }
+
+    let result = resolveUncached(
+      for: contact,
+      defaultRegionCode: defaultRegionCode,
+      pinnedRegionCodes: pinnedRegionCodes,
+      profile: profile,
+      phoneNumberUtility: phoneNumberUtility,
+      scanCache: activeCache
+    )
+    activeCache?.storeResolution(result, for: contact.id)
+    return result
+  }
+
+  private static func resolveUncached(
+    for contact: Contact,
+    defaultRegionCode: String,
+    pinnedRegionCodes: [String],
+    profile: AddressBookCountryProfile,
+    phoneNumberUtility: PhoneNumberUtility,
+    scanCache: ContactScanCache?
   ) -> CountryCodeResolution? {
     let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
     guard !sanitized.isEmpty && !hasExplicitPlusPrefix(sanitized) else {
@@ -1628,25 +1881,44 @@ enum CountryCodeResolver {
     let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(splitInput.body)
 
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
-    let contactID = contact.deviceContact.identifier
-    let siblingRegions = profile.siblingRegionsByContactID[contactID] ?? []
-    let postalRegions =
-      profile.postalRegionsByContactID[contactID]
-      ?? AddressBookCountryProfile.extractPostalRegions(from: contact.deviceContact)
-    let emailTLDByRegion = AddressBookCountryProfile.extractEmailTLDByRegion(
-      from: contact.deviceContact
-    )
-    let emailRegions = Set(emailTLDByRegion.keys)
-    let scriptRegions = AddressBookCountryProfile.extractScriptRegions(
-      from: contact.name,
-      deviceContact: contact.deviceContact
-    )
-
-    var contactHints: Set<String> = []
-    contactHints.formUnion(siblingRegions)
-    contactHints.formUnion(postalRegions)
-    contactHints.formUnion(emailRegions)
-    contactHints.formUnion(scriptRegions)
+    let siblingRegions: Set<String>
+    let postalRegions: Set<String>
+    let emailTLDByRegion: [String: String]
+    let emailRegions: Set<String>
+    let scriptRegions: Set<String>
+    let contactHints: Set<String>
+    if let scanCache {
+      let cachedHints = scanCache.contactHints(
+        for: contact.deviceContact,
+        contactName: contact.name
+      )
+      siblingRegions = cachedHints.siblingRegions
+      postalRegions = cachedHints.postalRegions
+      emailTLDByRegion = cachedHints.emailTLDByRegion
+      emailRegions = cachedHints.emailRegions
+      scriptRegions = cachedHints.scriptRegions
+      contactHints = cachedHints.combinedHintRegions
+    } else {
+      let contactID = contact.deviceContact.identifier
+      siblingRegions = profile.siblingRegionsByContactID[contactID] ?? []
+      postalRegions =
+        profile.postalRegionsByContactID[contactID]
+        ?? AddressBookCountryProfile.extractPostalRegions(from: contact.deviceContact)
+      emailTLDByRegion = AddressBookCountryProfile.extractEmailTLDByRegion(
+        from: contact.deviceContact
+      )
+      emailRegions = Set(emailTLDByRegion.keys)
+      scriptRegions = AddressBookCountryProfile.extractScriptRegions(
+        from: contact.name,
+        deviceContact: contact.deviceContact
+      )
+      var hints: Set<String> = []
+      hints.formUnion(siblingRegions)
+      hints.formUnion(postalRegions)
+      hints.formUnion(emailRegions)
+      hints.formUnion(scriptRegions)
+      contactHints = hints
+    }
 
     let candidateRegions = profile.candidateRegionPool(
       defaultRegionCode: normalizedDefault,

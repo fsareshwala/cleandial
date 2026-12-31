@@ -639,7 +639,8 @@ enum DuplicateDetector {
     defaultRegionCode: String = PhoneNumberUtility.defaultRegionCode(),
     pinnedRegionCodes: [String] = [],
     countryProfile: AddressBookCountryProfile = .empty,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    scanCache: ContactScanCache? = nil
   ) -> [DuplicateGroup] {
     // 1. Deduplicate CNContact references by identifier (since multi-number contacts stream N rows).
     var uniqueContacts: [CNContact] = []
@@ -657,6 +658,15 @@ enum DuplicateDetector {
 
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
 
+    let activeCache: ContactScanCache?
+    if let scanCache,
+      scanCache.matches(defaultRegionCode: normalizedDefault, pinnedRegionCodes: pinnedRegionCodes)
+    {
+      activeCache = scanCache
+    } else {
+      activeCache = nil
+    }
+
     // 2. Build O(n) fingerprints and inverted-index hash buckets.
     let fingerprints = uniqueContacts.map { contact in
       makeFingerprint(
@@ -664,7 +674,8 @@ enum DuplicateDetector {
         defaultRegionCode: normalizedDefault,
         pinnedRegionCodes: pinnedRegionCodes,
         countryProfile: countryProfile,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: activeCache
       )
     }
 
@@ -977,7 +988,8 @@ enum DuplicateDetector {
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    scanCache: ContactScanCache? = nil
   ) -> ContactFingerprint {
     let prefix = foldToken(safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix })
     let rawGiven = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
@@ -1087,7 +1099,8 @@ enum DuplicateDetector {
           defaultRegionCode: defaultRegionCode,
           pinnedRegionCodes: pinnedRegionCodes,
           countryProfile: countryProfile,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          scanCache: scanCache
         )
         if let record = keys.record {
           phones.append(record)
@@ -1143,7 +1156,8 @@ enum DuplicateDetector {
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    scanCache: ContactScanCache? = nil
   ) -> (record: NormalizedPhoneRecord?, bucketKeys: Set<String>) {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(rawPhone)
     guard !sanitized.isEmpty else {
@@ -1153,60 +1167,111 @@ enum DuplicateDetector {
     let splitExt = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
     let explicitExt = splitExt.extensionDigits ?? ""
     let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    let phoneID = "\(deviceContact.identifier):\(labeledPhone.identifier)"
     var buckets: Set<String> = []
 
-    if CountryCodeResolver.hasExplicitPlusPrefix(sanitized),
-      !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
-      let parsed = try? phoneNumberUtility.parse(
-        CountryCodeResolver.normalizeExtensionForParsing(
+    if CountryCodeResolver.hasExplicitPlusPrefix(sanitized) {
+      let cachedParsed: PhoneNumber?
+      let cachedE164: String?
+      if let scanCache {
+        let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(
           sanitized,
           phoneNumberUtility: phoneNumberUtility
+        )
+        let entry = scanCache.explicitPlusParse(
+          phoneID: phoneID,
+          sanitized: sanitized,
+          normalizedParseInput: normalizedInput,
+          safeRegion: safeRegion,
+          phoneNumberUtility: phoneNumberUtility
+        )
+        cachedParsed = entry.parsedIgnoreTypeTrue
+        cachedE164 = entry.e164
+      } else if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+        let parsed = try? phoneNumberUtility.parse(
+          CountryCodeResolver.normalizeExtensionForParsing(
+            sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          ),
+          withRegion: safeRegion,
+          ignoreType: true
         ),
-        withRegion: safeRegion,
-        ignoreType: true
-      ),
-      CountryCodeResolver.isValidExplicitPlusParse(
-        parsed,
-        forSanitized: sanitized,
-        phoneNumberUtility: phoneNumberUtility
-      )
-    {
-      let e164 = phoneNumberUtility.format(parsed, toType: .e164)
-      let ext = parsed.numberExtension ?? explicitExt
-      buckets.insert("e164:\(e164)")
-      let national = parsed.adjustedNationalNumber()
-      let nationalOpt: String?
-      if national.count >= 8 {
-        buckets.insert("nat:\(national)")
-        nationalOpt = national
+        CountryCodeResolver.isValidExplicitPlusParse(
+          parsed,
+          forSanitized: sanitized,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      {
+        cachedParsed = parsed
+        cachedE164 = phoneNumberUtility.format(parsed, toType: .e164)
       } else {
-        nationalOpt = nil
+        cachedParsed = nil
+        cachedE164 = nil
       }
 
-      let record = NormalizedPhoneRecord(
-        dedupKey: "\(e164)#ext:\(ext)",
-        e164Base: e164,
-        candidateE164s: [e164],
-        nationalDigits: nationalOpt,
-        extensionDigits: ext,
-        hasExplicitPlus: true
-      )
-      return (record, buckets)
+      if let parsed = cachedParsed, let e164 = cachedE164 {
+        let ext = parsed.numberExtension ?? explicitExt
+        buckets.insert("e164:\(e164)")
+        let national = parsed.adjustedNationalNumber()
+        let nationalOpt: String?
+        if national.count >= 8 {
+          buckets.insert("nat:\(national)")
+          nationalOpt = national
+        } else {
+          nationalOpt = nil
+        }
+
+        let record = NormalizedPhoneRecord(
+          dedupKey: "\(e164)#ext:\(ext)",
+          e164Base: e164,
+          candidateE164s: [e164],
+          nationalDigits: nationalOpt,
+          extensionDigits: ext,
+          hasExplicitPlus: true
+        )
+        return (record, buckets)
+      }
     }
 
-    let tempContact = Contact(
-      deviceContact: deviceContact,
-      devicePhoneNumber: labeledPhone,
-      defaultRegionCode: defaultRegionCode,
-      phoneNumberUtility: phoneNumberUtility
-    )
-    if let resolution = CountryCodeResolver.resolve(
-      for: tempContact,
-      defaultRegionCode: defaultRegionCode,
-      pinnedRegionCodes: pinnedRegionCodes,
-      profile: countryProfile,
-      phoneNumberUtility: phoneNumberUtility
-    ) {
+    let resolvedResult: CountryCodeResolution?
+    let cachedName: String?
+    if let scanCache, let hit = scanCache.cachedResolution(for: phoneID) {
+      resolvedResult = hit
+      cachedName = scanCache.displayName(for: deviceContact)
+    } else {
+      let identity: Contact.PrecomputedIdentity?
+      if let scanCache {
+        let resolvedName = scanCache.displayName(for: deviceContact)
+        cachedName = resolvedName
+        identity = Contact.PrecomputedIdentity(
+          name: resolvedName,
+          initials: "",
+          avatarColorIndex: 0
+        )
+      } else {
+        cachedName = nil
+        identity = nil
+      }
+
+      let tempContact = Contact(
+        deviceContact: deviceContact,
+        devicePhoneNumber: labeledPhone,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility,
+        precomputedIdentity: identity,
+        parseNonExplicitNumbers: false
+      )
+      resolvedResult = CountryCodeResolver.resolve(
+        for: tempContact,
+        defaultRegionCode: defaultRegionCode,
+        pinnedRegionCodes: pinnedRegionCodes,
+        profile: countryProfile,
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: scanCache
+      )
+    }
+
+    if let resolution = resolvedResult {
       let parsed = resolution.selectedCandidate.parsedPhoneNumber
       let e164 = resolution.selectedCandidate.e164
       let ext = parsed.numberExtension ?? explicitExt
@@ -1237,10 +1302,13 @@ enum DuplicateDetector {
       }
 
       let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: splitExt.body)
+      let nameForHints =
+        cachedName ?? Contact.resolvedIdentityName(for: deviceContact) ?? "Unknown name"
       let contactHints = CountryCodeResolver.extractContactHintRegions(
         for: deviceContact,
-        contactName: tempContact.name,
-        profile: countryProfile
+        contactName: nameForHints,
+        profile: countryProfile,
+        scanCache: scanCache
       )
       let matchingRegions = Set(resolution.candidates.map(\.regionCode))
       let isLocalOnly = CountryCodeResolver.isLocalOnlyLengthMissingAreaCode(

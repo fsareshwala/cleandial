@@ -427,6 +427,12 @@ struct ContactStoreService: ContactStoreProviding {
               if contact.phoneNumbers.isEmpty {
                 continuation.yield(.phonelessContact(contact))
               } else {
+                let resolvedName = Contact.resolvedIdentityName(for: contact) ?? "Unknown name"
+                let identity = Contact.PrecomputedIdentity(
+                  name: resolvedName,
+                  initials: Contact.makeInitials(from: resolvedName),
+                  avatarColorIndex: Contact.makeAvatarColorIndex(for: resolvedName)
+                )
                 for phoneNumber in contact.phoneNumbers {
                   if flag.isCancelled || Task.isCancelled {
                     stop.pointee = true
@@ -435,7 +441,9 @@ struct ContactStoreService: ContactStoreProviding {
 
                   let newContact = Contact(
                     deviceContact: contact,
-                    devicePhoneNumber: phoneNumber
+                    devicePhoneNumber: phoneNumber,
+                    precomputedIdentity: identity,
+                    parseNonExplicitNumbers: false
                   )
                   continuation.yield(.phoneEntry(newContact))
                 }

@@ -91,8 +91,12 @@ and `CountryCatalog.swift`; section **Files** list additions.
   non-`+` on parenthesized/bracketed leading groups), and DTMF/vanity/text.
 - `ContactListViewModel.getContacts()` uses `.task` (`loadInitialContactsIfNeeded()`) for
   progressive 50-item initial streaming and atomic swaps via `FetchLoopSession` on reloads
-  (`fetchContainers()`, `AddressBookCountryProfile`, `countryCodeItems` `§9`, `invalidContacts`
-  `§5`, `duplicateGroups` `§10`, `cardPolishItems` `§11`, `incompleteCardItems` `§12` off-thread).
+  (`fetchContainers()`, `AddressBookCountryProfile`, ephemeral scan-scoped `ContactScanCache`
+  sharing per-card display names/hints and per-phone explicit-`+` parses and
+  `CountryCodeResolution` results across `countryCodeItems` `§9`, `duplicateGroups` `§10`, and
+  `cardPolishItems` `§11`, `invalidContacts` `§5`, `incompleteCardItems` `§12` off-thread;
+  `fetchContactRecords()` reuses per-card identity and passes `parseNonExplicitNumbers: false` so
+  non-`+` numbers skip eager `Locale.current` parsing).
   Tracks `isReevaluating` (`isBusy` / `isBusy = isLoading || isReevaluating`), bumps
   `reevaluationGeneration`, cancels `reevaluationTask`, sets `isLoading = true` on container
   switches, restores, detail dismiss/missing-detail, and foreground (`scenePhase == .active`,

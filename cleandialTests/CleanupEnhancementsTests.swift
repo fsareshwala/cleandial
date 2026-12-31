@@ -27393,6 +27393,197 @@ struct CleanupEnhancementsTests {
     #expect(foreignResult.imageData == foreignPhotoData)
     #expect(recorder.violations.isEmpty)
   }
+
+  @Test func scanScopedCacheMatchesUncachedOutputsAcrossAllEngines() {
+    let utility = PhoneNumberUtility()
+    let mixedCardA = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "CacheTest",
+      phones: [
+        (label: CNLabelWork, value: "+14155550199"),
+        (label: CNLabelOther, value: "+1 415 555 0199"),
+        (label: CNLabelHome, value: "415-555-0188"),
+        (label: "VOICE", value: "+44 7911 123456"),
+      ],
+      emails: [(label: CNLabelWork, value: "alice@example.co.uk")],
+      streets: ["10 Downing St"]
+    )
+    let mixedCardB = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "CacheTest",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "415-555-0188"),
+        (label: CNLabelOther, value: "07911 123456"),
+      ],
+      emails: [(label: CNLabelWork, value: "alice@example.co.uk")]
+    )
+    let invalidCard = makeTestCNContact(
+      givenName: "Bad",
+      familyName: "Number",
+      phones: [(label: CNLabelHome, value: "123")]
+    )
+
+    let allCNContacts = [mixedCardA, mixedCardB, invalidCard]
+    let allPhoneEntries = allCNContacts.flatMap { card in
+      card.phoneNumbers.map { labeled in
+        let resolvedName = Contact.resolvedIdentityName(for: card) ?? "Unknown name"
+        let identity = Contact.PrecomputedIdentity(
+          name: resolvedName,
+          initials: Contact.makeInitials(from: resolvedName),
+          avatarColorIndex: Contact.makeAvatarColorIndex(for: resolvedName)
+        )
+        return Contact(
+          deviceContact: card,
+          devicePhoneNumber: labeled,
+          phoneNumberUtility: utility,
+          precomputedIdentity: identity,
+          parseNonExplicitNumbers: false
+        )
+      }
+    }
+
+    // Verify skipped non-plus parsing preserves identity and explicit-plus flag while deferring
+    // non-plus parsing; direct Contact.init retains full parsing behavior.
+    let bareStreamed = allPhoneEntries.first { $0.phoneNumber == "415-555-0188" }
+    #expect(bareStreamed != nil)
+    if let bareStreamed {
+      #expect(bareStreamed.hasExplicitCountryCode == false)
+      #expect(bareStreamed.hasValidPhoneNumber == false)
+      #expect(bareStreamed.name == "Alice CacheTest")
+      let directBare = Contact(
+        deviceContact: bareStreamed.deviceContact,
+        devicePhoneNumber: bareStreamed.devicePhoneNumber,
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      #expect(directBare.hasValidPhoneNumber == true)
+    }
+
+    let profile = AddressBookCountryProfile.build(
+      from: allPhoneEntries,
+      additionalDeviceContacts: allCNContacts
+    )
+    let scanCache = ContactScanCache(
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["GB"],
+      profile: profile,
+      seededPhoneContacts: allPhoneEntries
+    )
+
+    // 1. CountryCodeResolver parity (including cached nil for invalid short numbers).
+    for entry in allPhoneEntries where !entry.hasExplicitCountryCode {
+      let uncached = CountryCodeResolver.resolve(
+        for: entry,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["GB"],
+        profile: profile,
+        phoneNumberUtility: utility
+      )
+      let cachedFirst = CountryCodeResolver.resolve(
+        for: entry,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["GB"],
+        profile: profile,
+        phoneNumberUtility: utility,
+        scanCache: scanCache
+      )
+      let cachedSecond = CountryCodeResolver.resolve(
+        for: entry,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["GB"],
+        profile: profile,
+        phoneNumberUtility: utility,
+        scanCache: scanCache
+      )
+      #expect(cachedFirst?.selectedCandidate.e164 == uncached?.selectedCandidate.e164)
+      #expect(cachedFirst?.confidence == uncached?.confidence)
+      #expect(cachedFirst?.candidates.count == uncached?.candidates.count)
+      #expect(cachedSecond?.selectedCandidate.e164 == uncached?.selectedCandidate.e164)
+      #expect(cachedSecond?.confidence == uncached?.confidence)
+
+      let uncachedHints = CountryCodeResolver.extractContactHintRegions(
+        for: entry.deviceContact,
+        contactName: entry.name,
+        profile: profile
+      )
+      let cachedHints = CountryCodeResolver.extractContactHintRegions(
+        for: entry.deviceContact,
+        contactName: entry.name,
+        profile: profile,
+        scanCache: scanCache
+      )
+      #expect(cachedHints == uncachedHints)
+    }
+
+    // 2. DuplicateDetector parity.
+    let uncachedGroups = DuplicateDetector.detectGroups(
+      from: allCNContacts,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["GB"],
+      countryProfile: profile,
+      phoneNumberUtility: utility
+    )
+    let cachedGroups = DuplicateDetector.detectGroups(
+      from: allCNContacts,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["GB"],
+      countryProfile: profile,
+      phoneNumberUtility: utility,
+      scanCache: scanCache
+    )
+    #expect(cachedGroups.map(\.id) == uncachedGroups.map(\.id))
+    #expect(cachedGroups.map(\.confirmationSignature) == uncachedGroups.map(\.confirmationSignature))
+    #expect(cachedGroups.map(\.reason) == uncachedGroups.map(\.reason))
+    #expect(cachedGroups.map(\.confidence) == uncachedGroups.map(\.confidence))
+
+    // 3. CardPolishEngine parity (including typed explicit-plus label upgrade on "VOICE" and rich labels).
+    let uncachedPolish = CardPolishEngine.detectItems(
+      from: allCNContacts,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["GB"],
+      countryProfile: profile,
+      phoneNumberUtility: utility
+    )
+    let cachedPolish = CardPolishEngine.detectItems(
+      from: allCNContacts,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["GB"],
+      countryProfile: profile,
+      phoneNumberUtility: utility,
+      scanCache: scanCache
+    )
+    #expect(cachedPolish.map(\.id) == uncachedPolish.map(\.id))
+    #expect(cachedPolish.map(\.changeSignature) == uncachedPolish.map(\.changeSignature))
+    #expect(cachedPolish.map(\.confidence) == uncachedPolish.map(\.confidence))
+    for (cachedItem, uncachedItem) in zip(cachedPolish, uncachedPolish) {
+      #expect(
+        cachedItem.updatedMutableContact.phoneNumbers.map { $0.label ?? "" }
+          == uncachedItem.updatedMutableContact.phoneNumbers.map { $0.label ?? "" }
+      )
+      #expect(
+        cachedItem.updatedMutableContact.phoneNumbers.map(\.value.stringValue)
+          == uncachedItem.updatedMutableContact.phoneNumbers.map(\.value.stringValue)
+      )
+    }
+
+    // 4. Verify mismatched region configuration bypasses stale cache entries safely.
+    let mismatchedCheck = CountryCodeResolver.resolve(
+      for: allPhoneEntries[2],
+      defaultRegionCode: "GB",
+      pinnedRegionCodes: [],
+      profile: profile,
+      phoneNumberUtility: utility,
+      scanCache: scanCache
+    )
+    let mismatchedUncached = CountryCodeResolver.resolve(
+      for: allPhoneEntries[2],
+      defaultRegionCode: "GB",
+      pinnedRegionCodes: [],
+      profile: profile,
+      phoneNumberUtility: utility
+    )
+    #expect(mismatchedCheck?.selectedCandidate.e164 == mismatchedUncached?.selectedCandidate.e164)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

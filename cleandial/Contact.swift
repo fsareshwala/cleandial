@@ -3,6 +3,12 @@ import Foundation
 import PhoneNumberKit
 
 struct Contact: Identifiable, @unchecked Sendable {
+  struct PrecomputedIdentity: Sendable {
+    let name: String
+    let initials: String
+    let avatarColorIndex: Int
+  }
+
   static let sharedPhoneNumberUtility = PhoneNumberUtility()
   static let avatarPaletteCount = 8
 
@@ -31,7 +37,9 @@ struct Contact: Identifiable, @unchecked Sendable {
     devicePhoneNumber: CNLabeledValue<CNPhoneNumber>,
     isChecked: Bool = true,
     defaultRegionCode: String? = nil,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    precomputedIdentity: PrecomputedIdentity? = nil,
+    parseNonExplicitNumbers: Bool = true
   ) {
     self.id = "\(deviceContact.identifier):\(devicePhoneNumber.identifier)"
     self.deviceContact = deviceContact
@@ -39,11 +47,16 @@ struct Contact: Identifiable, @unchecked Sendable {
     self.isChecked = isChecked
     self.phoneNumberUtility = phoneNumberUtility
 
-    let resolvedName = Self.resolvedIdentityName(for: deviceContact) ?? "Unknown name"
-
-    self.name = resolvedName
-    self.initials = Self.makeInitials(from: resolvedName)
-    self.avatarColorIndex = Self.makeAvatarColorIndex(for: resolvedName)
+    if let precomputedIdentity {
+      self.name = precomputedIdentity.name
+      self.initials = precomputedIdentity.initials
+      self.avatarColorIndex = precomputedIdentity.avatarColorIndex
+    } else {
+      let resolvedName = Self.resolvedIdentityName(for: deviceContact) ?? "Unknown name"
+      self.name = resolvedName
+      self.initials = Self.makeInitials(from: resolvedName)
+      self.avatarColorIndex = Self.makeAvatarColorIndex(for: resolvedName)
+    }
 
     self.phoneNumberLabel = CountryCodeResolver.sanitizedLocalizedLabel(devicePhoneNumber.label)
 
@@ -56,6 +69,7 @@ struct Contact: Identifiable, @unchecked Sendable {
     let parsed: PhoneNumber
     if sanitizedPhoneNumber.isEmpty
       || CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitizedPhoneNumber)
+      || (!hasExplicitPlus && !parseNonExplicitNumbers)
     {
       parsed = PhoneNumber.notPhoneNumber()
     } else {

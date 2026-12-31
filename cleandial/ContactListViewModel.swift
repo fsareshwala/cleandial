@@ -2553,13 +2553,20 @@ final class ContactListViewModel {
           from: allStreamedPhoneContacts,
           additionalDeviceContacts: uniqueDeviceContacts
         )
+        let scanCache = ContactScanCache(
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          profile: builtProfile,
+          seededPhoneContacts: allStreamedPhoneContacts
+        )
         let (items, invalids) = Self.resolveCountryCodeItems(
           from: pendingNonExplicit,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
           profile: builtProfile,
           manualOverridesByID: savedOverrides,
-          userChecksByID: savedCountryChecks
+          userChecksByID: savedCountryChecks,
+          scanCache: scanCache
         )
 
         if Task.isCancelled {
@@ -2570,7 +2577,8 @@ final class ContactListViewModel {
           from: uniqueDeviceContacts,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
-          countryProfile: builtProfile
+          countryProfile: builtProfile,
+          scanCache: scanCache
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
           customizations: savedDuplicateCustomizations,
@@ -2589,7 +2597,8 @@ final class ContactListViewModel {
           from: uniqueDeviceContacts,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
-          countryProfile: builtProfile
+          countryProfile: builtProfile,
+          scanCache: scanCache
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
 
@@ -3134,13 +3143,20 @@ final class ContactListViewModel {
           return nil
         }
 
+        let scanCache = ContactScanCache(
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          profile: profile,
+          seededPhoneContacts: cachedNonExplicit + cachedExplicitInvalids
+        )
         let (newItems, unresolvedInvalids) = Self.resolveCountryCodeItems(
           from: cachedNonExplicit,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
           profile: profile,
           manualOverridesByID: savedOverrides,
-          userChecksByID: savedCountryChecks
+          userChecksByID: savedCountryChecks,
+          scanCache: scanCache
         )
 
         if Task.isCancelled {
@@ -3151,7 +3167,8 @@ final class ContactListViewModel {
           from: cachedDeviceContacts,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
-          countryProfile: profile
+          countryProfile: profile,
+          scanCache: scanCache
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
           customizations: savedDuplicateCustomizations,
@@ -3166,7 +3183,8 @@ final class ContactListViewModel {
           from: cachedDeviceContacts,
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
-          countryProfile: profile
+          countryProfile: profile,
+          scanCache: scanCache
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
 
@@ -3340,7 +3358,8 @@ final class ContactListViewModel {
     pinnedRegionCodes: [String],
     profile: AddressBookCountryProfile,
     manualOverridesByID: [String: SavedCountryOverride],
-    userChecksByID: [String: SavedPhoneCheck]
+    userChecksByID: [String: SavedPhoneCheck],
+    scanCache: ContactScanCache? = nil
   ) -> (items: [CountryCodeItem], unresolvedInvalids: [Contact]) {
     var items: [CountryCodeItem] = []
     var invalids: [Contact] = []
@@ -3350,7 +3369,8 @@ final class ContactListViewModel {
         for: contact,
         defaultRegionCode: defaultRegionCode,
         pinnedRegionCodes: pinnedRegionCodes,
-        profile: profile
+        profile: profile,
+        scanCache: scanCache
       )
 
       if let manual = manualOverridesByID[contact.id],

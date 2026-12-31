@@ -139,9 +139,19 @@ enum CardPolishEngine {
     defaultRegionCode: String = PhoneNumberUtility.defaultRegionCode(),
     pinnedRegionCodes: [String] = [],
     countryProfile: AddressBookCountryProfile = .empty,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    scanCache: ContactScanCache? = nil
   ) -> [CardPolishItem] {
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    let activeCache: ContactScanCache?
+    if let scanCache,
+      scanCache.matches(defaultRegionCode: normalizedDefault, pinnedRegionCodes: pinnedRegionCodes)
+    {
+      activeCache = scanCache
+    } else {
+      activeCache = nil
+    }
+
     var items: [CardPolishItem] = []
 
     for contact in contacts {
@@ -150,7 +160,8 @@ enum CardPolishEngine {
         defaultRegionCode: normalizedDefault,
         pinnedRegionCodes: pinnedRegionCodes,
         countryProfile: countryProfile,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: activeCache
       ) {
         items.append(item)
       }
@@ -173,7 +184,8 @@ enum CardPolishEngine {
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    scanCache: ContactScanCache?
   ) -> CardPolishItem? {
     guard let mutable = contact.mutableCopy() as? CNMutableContact else {
       return nil
@@ -192,7 +204,8 @@ enum CardPolishEngine {
         defaultRegionCode: defaultRegionCode,
         pinnedRegionCodes: pinnedRegionCodes,
         countryProfile: countryProfile,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: scanCache
       )
       if phoneOutcome.didChange {
         mutable.phoneNumbers = phoneOutcome.updatedPhones
@@ -276,6 +289,9 @@ enum CardPolishEngine {
     let parsed: PhoneNumber?
     let hasExplicitPlus: Bool
     let formattedInternational: String?
+    let phoneID: String?
+    let explicitPlusSanitized: String?
+    let explicitPlusNormalizedInput: String?
   }
 
   private static func polishPhoneNumbers(
@@ -283,7 +299,8 @@ enum CardPolishEngine {
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    scanCache: ContactScanCache?
   ) -> (updatedPhones: [CNLabeledValue<CNPhoneNumber>], changes: [CardPolishChange], didChange: Bool) {
     let originals = contact.phoneNumbers
     let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
@@ -302,7 +319,8 @@ enum CardPolishEngine {
         defaultRegionCode: defaultRegionCode,
         pinnedRegionCodes: pinnedRegionCodes,
         countryProfile: countryProfile,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: scanCache
       )
     }
 
@@ -403,9 +421,42 @@ enum CardPolishEngine {
         continue
       }
 
+      let effectiveParsed: PhoneNumber?
+      if labelUsesPhoneNumberType(entry.label),
+        let sanitized = info.explicitPlusSanitized,
+        let normalizedInput = info.explicitPlusNormalizedInput,
+        let phoneID = info.phoneID
+      {
+        if let scanCache {
+          effectiveParsed = scanCache.typedExplicitPlusParse(
+            phoneID: phoneID,
+            sanitized: sanitized,
+            normalizedParseInput: normalizedInput,
+            safeRegion: safeRegion,
+            phoneNumberUtility: phoneNumberUtility
+          )
+        } else if let typedParsed = try? phoneNumberUtility.parse(
+          normalizedInput,
+          withRegion: safeRegion,
+          ignoreType: false
+        ),
+          CountryCodeResolver.isValidExplicitPlusParse(
+            typedParsed,
+            forSanitized: sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          )
+        {
+          effectiveParsed = typedParsed
+        } else {
+          effectiveParsed = info.parsed
+        }
+      } else {
+        effectiveParsed = info.parsed
+      }
+
       if let upgradedLabel = suggestedUpgradedPhoneLabel(
         currentRawLabel: entry.label,
-        parsed: info.parsed,
+        parsed: effectiveParsed,
         isOrganizationCard: isOrgCard
       ),
         upgradedLabel != entry.label
@@ -467,6 +518,17 @@ enum CardPolishEngine {
     return (keptPhones, changes, didChange)
   }
 
+  private static func labelUsesPhoneNumberType(_ rawLabel: String?) -> Bool {
+    let trimmed = CountryCodeResolver.cleanEmailOrURLString(rawLabel ?? "")
+    if trimmed.isEmpty || trimmed == CNLabelOther {
+      return true
+    }
+
+    let upper = trimmed.uppercased()
+    let typeDependentLabels: Set<String> = ["OTHER", "VOICE", "TEL", "PREF"]
+    return typeDependentLabels.contains(upper)
+  }
+
   private static func analyzeCardPhone(
     entry: CNLabeledValue<CNPhoneNumber>,
     on contact: CNContact,
@@ -474,7 +536,8 @@ enum CardPolishEngine {
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    scanCache: ContactScanCache?
   ) -> CanonicalCardPhone {
     let raw = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.stringValue)
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
@@ -484,75 +547,107 @@ enum CardPolishEngine {
         dedupKey: nil,
         parsed: nil,
         hasExplicitPlus: false,
-        formattedInternational: nil
+        formattedInternational: nil,
+        phoneID: nil,
+        explicitPlusSanitized: nil,
+        explicitPlusNormalizedInput: nil
       )
     }
 
     let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
     let explicitExt = split.extensionDigits ?? ""
+    let phoneID = "\(contact.identifier):\(entry.identifier)"
 
     let normalizedParseInput = CountryCodeResolver.normalizeExtensionForParsing(
       sanitized,
       phoneNumberUtility: phoneNumberUtility
     )
     let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized)
-    if hasExplicitPlus,
-      !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
-      let parsed = try? phoneNumberUtility.parse(
-        normalizedParseInput,
-        withRegion: safeRegion,
-        ignoreType: true
-      ),
-      CountryCodeResolver.isValidExplicitPlusParse(
-        parsed,
-        forSanitized: sanitized,
-        phoneNumberUtility: phoneNumberUtility
-      )
-    {
-      let effectiveParsed: PhoneNumber
-      if let typedParsed = try? phoneNumberUtility.parse(
-        normalizedParseInput,
-        withRegion: safeRegion,
-        ignoreType: false
-      ),
+    if hasExplicitPlus {
+      let cachedParsed: PhoneNumber?
+      let cachedE164: String?
+      let cachedIntl: String?
+      if let scanCache {
+        let cached = scanCache.explicitPlusParse(
+          phoneID: phoneID,
+          sanitized: sanitized,
+          normalizedParseInput: normalizedParseInput,
+          safeRegion: safeRegion,
+          phoneNumberUtility: phoneNumberUtility
+        )
+        cachedParsed = cached.parsedIgnoreTypeTrue
+        cachedE164 = cached.e164
+        cachedIntl = cached.international
+      } else if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+        let parsed = try? phoneNumberUtility.parse(
+          normalizedParseInput,
+          withRegion: safeRegion,
+          ignoreType: true
+        ),
         CountryCodeResolver.isValidExplicitPlusParse(
-          typedParsed,
+          parsed,
           forSanitized: sanitized,
           phoneNumberUtility: phoneNumberUtility
         )
       {
-        effectiveParsed = typedParsed
+        cachedParsed = parsed
+        cachedE164 = phoneNumberUtility.format(parsed, toType: .e164)
+        cachedIntl = phoneNumberUtility.format(parsed, toType: .international)
       } else {
-        effectiveParsed = parsed
+        cachedParsed = nil
+        cachedE164 = nil
+        cachedIntl = nil
       }
 
-      let e164 = phoneNumberUtility.format(parsed, toType: .e164)
-      let intl = phoneNumberUtility.format(parsed, toType: .international)
-      let ext = parsed.numberExtension ?? explicitExt
-      return CanonicalCardPhone(
-        isBlank: false,
-        dedupKey: "\(e164)#ext:\(ext)",
-        parsed: effectiveParsed,
-        hasExplicitPlus: true,
-        formattedInternational: intl
+      if let parsed = cachedParsed, let e164 = cachedE164, let intl = cachedIntl {
+        let ext = parsed.numberExtension ?? explicitExt
+        return CanonicalCardPhone(
+          isBlank: false,
+          dedupKey: "\(e164)#ext:\(ext)",
+          parsed: parsed,
+          hasExplicitPlus: true,
+          formattedInternational: intl,
+          phoneID: phoneID,
+          explicitPlusSanitized: sanitized,
+          explicitPlusNormalizedInput: normalizedParseInput
+        )
+      }
+    }
+
+    let resolvedResult: CountryCodeResolution?
+    if let scanCache, let hit = scanCache.cachedResolution(for: phoneID) {
+      resolvedResult = hit
+    } else {
+      let identity: Contact.PrecomputedIdentity?
+      if let scanCache {
+        identity = Contact.PrecomputedIdentity(
+          name: scanCache.displayName(for: contact),
+          initials: "",
+          avatarColorIndex: 0
+        )
+      } else {
+        identity = nil
+      }
+
+      let tempContact = Contact(
+        deviceContact: contact,
+        devicePhoneNumber: entry,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility,
+        precomputedIdentity: identity,
+        parseNonExplicitNumbers: false
+      )
+      resolvedResult = CountryCodeResolver.resolve(
+        for: tempContact,
+        defaultRegionCode: defaultRegionCode,
+        pinnedRegionCodes: pinnedRegionCodes,
+        profile: countryProfile,
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: scanCache
       )
     }
 
-    let tempContact = Contact(
-      deviceContact: contact,
-      devicePhoneNumber: entry,
-      defaultRegionCode: defaultRegionCode,
-      phoneNumberUtility: phoneNumberUtility
-    )
-    if let resolution = CountryCodeResolver.resolve(
-      for: tempContact,
-      defaultRegionCode: defaultRegionCode,
-      pinnedRegionCodes: pinnedRegionCodes,
-      profile: countryProfile,
-      phoneNumberUtility: phoneNumberUtility
-    ),
-      resolution.confidence == .high
-    {
+    if let resolution = resolvedResult, resolution.confidence == .high {
       let parsed = resolution.selectedCandidate.parsedPhoneNumber
       let ext = parsed.numberExtension ?? explicitExt
       return CanonicalCardPhone(
@@ -560,7 +655,10 @@ enum CardPolishEngine {
         dedupKey: "\(resolution.selectedCandidate.e164)#ext:\(ext)",
         parsed: parsed,
         hasExplicitPlus: false,
-        formattedInternational: resolution.selectedCandidate.internationalPreview
+        formattedInternational: resolution.selectedCandidate.internationalPreview,
+        phoneID: nil,
+        explicitPlusSanitized: nil,
+        explicitPlusNormalizedInput: nil
       )
     }
 
@@ -569,7 +667,10 @@ enum CardPolishEngine {
       dedupKey: nil,
       parsed: nil,
       hasExplicitPlus: hasExplicitPlus,
-      formattedInternational: nil
+      formattedInternational: nil,
+      phoneID: nil,
+      explicitPlusSanitized: nil,
+      explicitPlusNormalizedInput: nil
     )
   }
 
