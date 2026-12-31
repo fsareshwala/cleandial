@@ -8598,6 +8598,37 @@ private func isEmojiOrSymbolTokenCharacter(_ ch: Character) -> Bool {
   return false
 }
 
+private let tokenFoldingPOSIXLocale = Locale(identifier: "en_US_POSIX")
+
+private func appendFoldedTokenCharacter(
+  _ ch: Character,
+  currentToken: inout String,
+  tokens: inout [String]
+) {
+  if let ascii = ch.asciiValue {
+    if ascii >= 65 && ascii <= 90 {
+      currentToken.append(Character(UnicodeScalar(ascii + 32)))
+    } else {
+      currentToken.append(ch)
+    }
+
+    return
+  }
+
+  let folded = String(ch).folding(
+    options: [.diacriticInsensitive, .caseInsensitive],
+    locale: tokenFoldingPOSIXLocale
+  )
+  for sub in folded {
+    if sub.isLetter || sub.isNumber || isEmojiOrSymbolTokenCharacter(sub) {
+      currentToken.append(sub)
+    } else if !currentToken.isEmpty {
+      tokens.append(currentToken)
+      currentToken = ""
+    }
+  }
+}
+
 private func extractFoldedPrimaryTokens(fromNormalizedVisible text: String) -> [String] {
   var tokens: [String] = []
   var currentToken = ""
@@ -8606,18 +8637,7 @@ private func extractFoldedPrimaryTokens(fromNormalizedVisible text: String) -> [
     if isEmojiOrSymbolTokenCharacter(ch) {
       currentToken += String(ch).lowercased()
     } else if ch.isLetter || ch.isNumber {
-      let folded = String(ch).folding(
-        options: [.diacriticInsensitive, .caseInsensitive],
-        locale: Locale(identifier: "en_US_POSIX")
-      )
-      for sub in folded {
-        if sub.isLetter || sub.isNumber || isEmojiOrSymbolTokenCharacter(sub) {
-          currentToken.append(sub)
-        } else if !currentToken.isEmpty {
-          tokens.append(currentToken)
-          currentToken = ""
-        }
-      }
+      appendFoldedTokenCharacter(ch, currentToken: &currentToken, tokens: &tokens)
     } else if !currentToken.isEmpty {
       tokens.append(currentToken)
       currentToken = ""
@@ -8665,18 +8685,7 @@ private func foldPhoneticToken(_ raw: String) -> String {
         if containsKanaUnicodeScalar(String(ch)) {
           currentToken.append(ch)
         } else {
-          let folded = String(ch).folding(
-            options: [.diacriticInsensitive, .caseInsensitive],
-            locale: Locale(identifier: "en_US_POSIX")
-          )
-          for sub in folded {
-            if sub.isLetter || sub.isNumber || isEmojiOrSymbolTokenCharacter(sub) {
-              currentToken.append(sub)
-            } else if !currentToken.isEmpty {
-              tokens.append(currentToken)
-              currentToken = ""
-            }
-          }
+          appendFoldedTokenCharacter(ch, currentToken: &currentToken, tokens: &tokens)
         }
       } else if !currentToken.isEmpty {
         tokens.append(currentToken)

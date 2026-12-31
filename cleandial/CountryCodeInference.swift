@@ -767,7 +767,20 @@ enum CountryCodeResolver {
   /// Strips non-joiner invisible Unicode directional and zero-width format scalars anywhere in
   /// `raw` while preserving `U+200C` (ZWNJ) and `U+200D` (ZWJ) joiners inside scripts or emoji.
   static func stripNonJoinerInvisibleFormatScalars(_ raw: String) -> String {
+    var hasScalarToStrip = false
+    for scalar in raw.unicodeScalars {
+      if isNonJoinerInvisibleFormatScalar(scalar) {
+        hasScalarToStrip = true
+        break
+      }
+    }
+
+    guard hasScalarToStrip else {
+      return raw
+    }
+
     var output = ""
+    output.unicodeScalars.reserveCapacity(raw.unicodeScalars.count)
     for scalar in raw.unicodeScalars {
       if isNonJoinerInvisibleFormatScalar(scalar) {
         continue
@@ -826,7 +839,7 @@ enum CountryCodeResolver {
 
   static func isNonJoinerInvisibleFormatScalar(_ scalar: UnicodeScalar) -> Bool {
     let value = scalar.value
-    if value == 0x200C || value == 0x200D {
+    if value < 0x061C || value == 0x200C || value == 0x200D {
       return false
     }
 

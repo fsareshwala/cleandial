@@ -28299,6 +28299,104 @@ struct CleanupEnhancementsTests {
     #expect(item.updatedMutableContact.familyName == "Tesla")
     #expect(item.updatedMutableContact.emailAddresses.first?.value as String? == "nikola@example.com")
   }
+
+  @Test
+  func fastPathsPreserveInvisibleScalarStrippingAndUnicodeTokenFoldingParity() {
+    // 1. stripNonJoinerInvisibleFormatScalars fast paths (no-op, below 0x061C, joiners, bidi).
+    #expect(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars("Alice Smith 123")
+        == "Alice Smith 123"
+    )
+    #expect(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars("José Müller")
+        == "José Müller"
+    )
+    #expect(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars("A\u{200C}B\u{200D}C")
+        == "A\u{200C}B\u{200D}C"
+    )
+    #expect(
+      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(
+        "\u{061C}Al\u{200B}ice\u{200E} \u{2066}Smith\u{2069}\u{FEFF}"
+      ) == "Alice Smith"
+    )
+
+    // 2. Duplicate token folding parity across ASCII, Latin diacritics, Kana/dakuten, emoji/VS,
+    // and invisible format scalars.
+    let asciiA = makeTestCNContact(givenName: "ALICE", familyName: "SMITH 42")
+    let asciiB = makeTestCNContact(givenName: "alice\u{200B}", familyName: "smith 42\u{200E}")
+    let asciiGroups = DuplicateDetector.detectGroups(
+      from: [asciiA, asciiB],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(asciiGroups.count == 1)
+
+    let latinA = makeTestCNContact(givenName: "José", familyName: "Müller")
+    let latinB = makeTestCNContact(givenName: "Jose", familyName: "Muller")
+    let latinGroups = DuplicateDetector.detectGroups(
+      from: [latinA, latinB],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(latinGroups.count == 1)
+
+    let emojiA = makeTestCNContact(givenName: "Elena", familyName: "Star \u{2764}\u{FE0F}")
+    let emojiB = makeTestCNContact(givenName: "Elena", familyName: "Star \u{2764}")
+    let emojiGroups = DuplicateDetector.detectGroups(
+      from: [emojiA, emojiB],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(emojiGroups.count == 1)
+
+    // Hiragana / Katakana phonetic match (with mixed Latin ASCII/diacritic), while distinct
+    // dakuten stays separate.
+    let kanaA = CNMutableContact()
+    kanaA.phoneticGivenName = "たろう"
+    kanaA.phoneticFamilyName = "やまだ"
+    let kanaB = CNMutableContact()
+    kanaB.phoneticGivenName = "タロウ"
+    kanaB.phoneticFamilyName = "ヤマダ"
+    let kanaGroups = DuplicateDetector.detectGroups(
+      from: [kanaA.copy() as! CNContact, kanaB.copy() as! CNContact],
+      defaultRegionCode: "JP",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(kanaGroups.count == 1)
+
+    let dakutenA = CNMutableContact()
+    dakutenA.phoneticGivenName = "はな"
+    dakutenA.phoneticFamilyName = "さとう"
+    let dakutenB = CNMutableContact()
+    dakutenB.phoneticGivenName = "ばな"
+    dakutenB.phoneticFamilyName = "さとう"
+    let dakutenGroups = DuplicateDetector.detectGroups(
+      from: [dakutenA.copy() as! CNContact, dakutenB.copy() as! CNContact],
+      defaultRegionCode: "JP",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(dakutenGroups.isEmpty)
+
+    let mixedKanaA = CNMutableContact()
+    mixedKanaA.phoneticGivenName = "ヤマダ"
+    mixedKanaA.phoneticFamilyName = "José"
+    let mixedKanaB = CNMutableContact()
+    mixedKanaB.phoneticGivenName = "やまだ"
+    mixedKanaB.phoneticFamilyName = "JOSE"
+    let mixedKanaGroups = DuplicateDetector.detectGroups(
+      from: [mixedKanaA.copy() as! CNContact, mixedKanaB.copy() as! CNContact],
+      defaultRegionCode: "JP",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(mixedKanaGroups.count == 1)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
