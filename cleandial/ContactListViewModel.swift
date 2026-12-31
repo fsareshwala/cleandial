@@ -1544,40 +1544,50 @@ final class ContactListViewModel {
       }
     }
 
-    if result.failedCount == 0 {
-      let shouldPopEntry: Bool
-      if result.succeededCount > 0 {
-        shouldPopEntry = true
-      } else if result.missingTargetCount > 0 {
-        shouldPopEntry = true
+    if let latestIndex = undoStack.firstIndex(where: { entry in
+      return entry.id == latest.id
+    }) {
+      if result.failedCount == 0 {
+        let shouldPopEntry: Bool
+        if result.succeededCount > 0 {
+          shouldPopEntry = true
+        } else if result.missingTargetCount > 0 {
+          shouldPopEntry = true
+        } else if !result.succeededIdentifiers.isEmpty {
+          if let remainingEntry = undoStack[latestIndex].pruningCompletedIdentifiers(
+            result.succeededIdentifiers
+          ) {
+            undoStack[latestIndex] = remainingEntry
+            shouldPopEntry = false
+          } else {
+            shouldPopEntry = true
+          }
+        } else if latest.operation.isEmpty {
+          shouldPopEntry = true
+        } else {
+          shouldPopEntry = false
+        }
+
+        if shouldPopEntry {
+          undoStack.remove(at: latestIndex)
+          if undoStack.isEmpty || latestIndex == 0 {
+            latestUndoBannerTitle = nil
+          }
+        }
       } else if !result.succeededIdentifiers.isEmpty {
-        if let remainingEntry = undoStack[0].pruningCompletedIdentifiers(
+        if let remainingEntry = undoStack[latestIndex].pruningCompletedIdentifiers(
           result.succeededIdentifiers
         ) {
-          undoStack[0] = remainingEntry
-          shouldPopEntry = false
+          undoStack[latestIndex] = remainingEntry
         } else {
-          shouldPopEntry = true
+          undoStack.remove(at: latestIndex)
+          if undoStack.isEmpty || latestIndex == 0 {
+            latestUndoBannerTitle = nil
+          }
         }
-      } else if latest.operation.isEmpty {
-        shouldPopEntry = true
-      } else {
-        shouldPopEntry = false
       }
-
-      if shouldPopEntry {
-        undoStack.removeFirst()
-        latestUndoBannerTitle = nil
-      }
-    } else if !result.succeededIdentifiers.isEmpty {
-      if let remainingEntry = undoStack[0].pruningCompletedIdentifiers(
-        result.succeededIdentifiers
-      ) {
-        undoStack[0] = remainingEntry
-      } else {
-        undoStack.removeFirst()
-        latestUndoBannerTitle = nil
-      }
+    } else if undoStack.isEmpty {
+      latestUndoBannerTitle = nil
     }
 
     if result.failedCount > 0 {
@@ -2750,6 +2760,10 @@ final class ContactListViewModel {
   }
 
   func triggerForegroundContactsRefresh() {
+    guard !isApplyingUndo else {
+      return
+    }
+
     startBackgroundFetch(
       queueReloadIfRunning: false,
       preservePendingCountryFlag: true

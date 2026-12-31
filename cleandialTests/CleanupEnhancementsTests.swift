@@ -34117,4 +34117,314 @@ struct DeferredThumbnailFetchTests {
     #expect(!viewModel.isApplyingUndo)
     #expect(!viewModel.isBusy)
   }
+
+  @Test("undoLastAction relocates entry by id when stack clears or prepends while suspended")
+  @MainActor
+  func undoLastActionRelocatesEntryByIDAfterSuspension() async {
+    final class ConfigurableSuspendingUndoStore: ContactStoreProviding, @unchecked Sendable {
+      private let lock = NSLock()
+      var records: [StreamedContactRecord] = []
+      var authStatus: CNAuthorizationStatus = .authorized
+      var applyUndoCallCount = 0
+      var nextResult: SaveOperationResult = SaveOperationResult(succeededCount: 1, failedCount: 0)
+      private var undoStartedContinuation: CheckedContinuation<Void, Never>?
+      private var resumeUndoContinuation: CheckedContinuation<Void, Never>?
+      private var hasBeenReleased = false
+
+      func resetSuspension(nextResult: SaveOperationResult) {
+        lock.withLock {
+          self.nextResult = nextResult
+          self.hasBeenReleased = false
+          self.undoStartedContinuation = nil
+          self.resumeUndoContinuation = nil
+          self.applyUndoCallCount = 0
+        }
+      }
+
+      func authorizationStatus() -> CNAuthorizationStatus {
+        return lock.withLock {
+          return authStatus
+        }
+      }
+
+      func setAuthorizationStatus(_ status: CNAuthorizationStatus) {
+        lock.withLock {
+          authStatus = status
+        }
+      }
+
+      func requestAccess() async throws -> Bool {
+        return true
+      }
+
+      func fetchContacts() -> AsyncStream<Contact> {
+        return AsyncStream { continuation in
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        let snapshot = lock.withLock {
+          return records
+        }
+        return AsyncStream { continuation in
+          for record in snapshot {
+            continuation.yield(record)
+          }
+
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?,
+        defaultRegionCode: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        return fetchContactRecords(inContainer: containerIdentifier)
+      }
+
+      func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
+        return fallback
+      }
+
+      func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+        return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+      }
+
+      func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+        return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
+      }
+
+      func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+        return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+      }
+
+      func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+        return SaveOperationResult(
+          succeededCount: contacts.count,
+          failedCount: 0,
+          succeededIdentifiers: Set(contacts.map(\.identifier))
+        )
+      }
+
+      func mergeDuplicateGroups(
+        _ operations: [DuplicateMergeOperation]
+      ) async -> SaveOperationResult {
+        return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+      }
+
+      func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
+        return nil
+      }
+
+      func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+        return contacts.map { contact in
+          return DeletedContactUndoSnapshot(
+            contact: contact,
+            imageData: nil,
+            containerIdentifier: nil,
+            groupIdentifiers: []
+          )
+        }
+      }
+
+      func fetchGroupIdentifiers(
+        forContactIdentifiers identifiers: Set<String>
+      ) async -> [String: Set<String>] {
+        return [:]
+      }
+
+      func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+        return nil
+      }
+
+      func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+        return [:]
+      }
+
+      func waitUntilUndoStarts() async {
+        await withCheckedContinuation { continuation in
+          let alreadyStarted = lock.withLock { () -> Bool in
+            if applyUndoCallCount > 0 {
+              return true
+            } else {
+              undoStartedContinuation = continuation
+              return false
+            }
+          }
+
+          if alreadyStarted {
+            continuation.resume()
+          }
+        }
+      }
+
+      func releaseSuspendedUndo() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          hasBeenReleased = true
+          let pending = resumeUndoContinuation
+          resumeUndoContinuation = nil
+          return pending
+        }
+        continuation?.resume()
+      }
+
+      func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+        let shouldSuspend = lock.withLock { () -> Bool in
+          applyUndoCallCount += 1
+          let waiter = undoStartedContinuation
+          undoStartedContinuation = nil
+          waiter?.resume()
+          if !hasBeenReleased {
+            return true
+          } else {
+            return false
+          }
+        }
+
+        if shouldSuspend {
+          await withCheckedContinuation { continuation in
+            let shouldResumeImmediately = lock.withLock { () -> Bool in
+              if hasBeenReleased {
+                return true
+              } else {
+                resumeUndoContinuation = continuation
+                return false
+              }
+            }
+
+            if shouldResumeImmediately {
+              continuation.resume()
+            }
+          }
+        }
+
+        return lock.withLock {
+          return nextResult
+        }
+      }
+    }
+
+    // 1a. Clearing undoStack while suspended (success path) does not crash.
+    let store = ConfigurableSuspendingUndoStore()
+    let defaults1 = makeIsolatedDefaults()
+    let viewModel1 = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults1),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults1),
+      loadOnInit: false
+    )
+
+    let ghostA = makeTestCNContact()
+    store.records = [.phonelessContact(ghostA)]
+    await viewModel1.getContacts()
+    await viewModel1.removeSelectedIncompleteCards()
+    #expect(viewModel1.undoStack.count == 1)
+
+    store.resetSuspension(nextResult: SaveOperationResult(succeededCount: 1, failedCount: 0))
+    let clearSuccessTask = Task { @MainActor in
+      await viewModel1.undoLastAction()
+    }
+    await store.waitUntilUndoStarts()
+
+    store.setAuthorizationStatus(.denied)
+    // triggerForegroundContactsRefresh skips while isApplyingUndo is true.
+    viewModel1.triggerForegroundContactsRefresh()
+    #expect(viewModel1.undoStack.count == 1)
+
+    // External fetch while suspended clears undoStack.
+    await viewModel1.getContacts()
+    #expect(viewModel1.undoStack.isEmpty)
+
+    store.releaseSuspendedUndo()
+    await clearSuccessTask.value
+
+    #expect(viewModel1.undoStack.isEmpty)
+    #expect(viewModel1.latestUndoBannerTitle == nil)
+    #expect(!viewModel1.isApplyingUndo)
+
+    // 1b. Clearing undoStack while suspended (partial-failure path) does not crash.
+    let defaults2 = makeIsolatedDefaults()
+    let viewModel2 = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults2),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults2),
+      loadOnInit: false
+    )
+
+    let ghostB1 = makeTestCNContact()
+    let ghostB2 = makeTestCNContact()
+    store.setAuthorizationStatus(.authorized)
+    store.records = [.phonelessContact(ghostB1), .phonelessContact(ghostB2)]
+    await viewModel2.getContacts()
+    await viewModel2.removeSelectedIncompleteCards()
+    #expect(viewModel2.undoStack.count == 1)
+
+    store.resetSuspension(
+      nextResult: SaveOperationResult(
+        succeededCount: 1,
+        failedCount: 1,
+        succeededIdentifiers: Set([ghostB1.identifier])
+      )
+    )
+    let clearPartialTask = Task { @MainActor in
+      await viewModel2.undoLastAction()
+    }
+    await store.waitUntilUndoStarts()
+
+    store.setAuthorizationStatus(.denied)
+    await viewModel2.getContacts()
+    #expect(viewModel2.undoStack.isEmpty)
+
+    store.releaseSuspendedUndo()
+    await clearPartialTask.value
+
+    #expect(viewModel2.undoStack.isEmpty)
+    #expect(viewModel2.latestUndoBannerTitle == nil)
+    #expect(viewModel2.operationErrorMessage != nil)
+    #expect(!viewModel2.isApplyingUndo)
+
+    // 2. Prepending a new entry while suspended removes the original latest.id, not index 0.
+    let defaults3 = makeIsolatedDefaults()
+    let viewModel3 = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults3),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults3),
+      loadOnInit: false
+    )
+
+    let ghostC1 = makeTestCNContact()
+    let ghostC2 = makeTestCNContact()
+    store.setAuthorizationStatus(.authorized)
+    store.records = [.phonelessContact(ghostC1)]
+    await viewModel3.getContacts()
+    await viewModel3.removeSelectedIncompleteCards()
+    let originalEntryID = viewModel3.undoStack[0].id
+
+    store.records = [.phonelessContact(ghostC2)]
+    await viewModel3.getContacts()
+    #expect(viewModel3.undoStack.count == 1)
+
+    store.resetSuspension(nextResult: SaveOperationResult(succeededCount: 1, failedCount: 0))
+    let prependTask = Task { @MainActor in
+      await viewModel3.undoLastAction()
+    }
+    await store.waitUntilUndoStarts()
+
+    await viewModel3.removeSelectedIncompleteCards()
+    #expect(viewModel3.undoStack.count == 2)
+    let prependedEntryID = viewModel3.undoStack[0].id
+    let prependedBannerTitle = viewModel3.latestUndoBannerTitle
+    #expect(prependedEntryID != originalEntryID)
+
+    store.releaseSuspendedUndo()
+    await prependTask.value
+
+    #expect(viewModel3.undoStack.count == 1)
+    #expect(viewModel3.undoStack[0].id == prependedEntryID)
+    #expect(viewModel3.latestUndoBannerTitle == prependedBannerTitle)
+    #expect(!viewModel3.isApplyingUndo)
+  }
 }
