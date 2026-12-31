@@ -94,6 +94,8 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var simulatedUndoResult: SaveOperationResult?
   var customUndoHandler: ((ContactUndoOperation) -> SaveOperationResult)?
   var customDeletedSnapshotsByID: [String: (containerID: String?, groupIDs: [String])] = [:]
+  var customDeletedSnapshotBatchHandler: (([CNContact]) -> [DeletedContactUndoSnapshot])?
+  private(set) var capturedDeletedSnapshotBatches: [[String]] = []
   private(set) var savedModifiedBatches: [[CNMutableContact]] = []
   private(set) var deletedBatches: [[CNContact]] = []
   private(set) var savedFormattedBatches: [[Contact]] = []
@@ -226,6 +228,11 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
 
   func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
     return lock.withLock {
+      capturedDeletedSnapshotBatches.append(contacts.map(\.identifier))
+      if let customDeletedSnapshotBatchHandler {
+        return customDeletedSnapshotBatchHandler(contacts)
+      }
+
       return contacts.map { contact in
         let custom = customDeletedSnapshotsByID[contact.identifier]
         let imageData: Data?
@@ -27131,6 +27138,260 @@ struct CleanupEnhancementsTests {
         )
       }
     }
+  }
+
+  @MainActor
+  @Test func batchedDeletedSnapshotCaptureAndSelfPhotoFastPathPreserveUndoSemantics() async {
+    let group1Primary = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "BatchOne",
+      phones: [(label: CNLabelWork, value: "+14155550111")],
+      emails: [(label: CNLabelWork, value: "alice.batch1@example.com")],
+      hasPhoto: true
+    )
+    let group1AbsorbedA = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "BatchOne",
+      phones: [(label: CNLabelHome, value: "+14155550112")],
+      emails: [
+        (label: CNLabelWork, value: "alice.batch1@example.com"),
+        (label: CNLabelHome, value: "alice.alt@example.com"),
+      ]
+    )
+    let group1AbsorbedB = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "BatchOne",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550113")],
+      emails: [(label: CNLabelWork, value: "alice.batch1@example.com")]
+    )
+
+    let group2Primary = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "BatchTwo",
+      phones: [
+        (label: CNLabelWork, value: "+14155550221"),
+        (label: CNLabelPhoneNumberMobile, value: "+14155550223"),
+      ],
+      emails: [
+        (label: CNLabelWork, value: "bob.batch2@example.com"),
+        (label: CNLabelHome, value: "bob.home@example.com"),
+      ],
+      streets: ["123 Market St", "456 Mission St"],
+      birthdayMonthDay: (month: 6, day: 15)
+    )
+    let group2Absorbed = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "BatchTwo",
+      phones: [(label: CNLabelHome, value: "+14155550222")],
+      emails: [(label: CNLabelWork, value: "bob.batch2@example.com")],
+      hasPhoto: true
+    )
+
+    let mockStore = EnhancementMockStore()
+    let allContacts = [
+      group1Primary,
+      group1AbsorbedA,
+      group1AbsorbedB,
+      group2Primary,
+      group2Absorbed,
+    ]
+    mockStore.allRecords = allContacts.flatMap { contact in
+      makePhoneContacts(from: contact).map { StreamedContactRecord.phoneEntry($0) }
+    }
+
+    // Expand group1AbsorbedA into two constituent snapshots sharing sourceTargetIdentifier.
+    let constituentOne = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "BatchOne",
+      phones: [(label: CNLabelHome, value: "+14155550112")]
+    )
+    let constituentTwo = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "BatchOne",
+      phones: [(label: CNLabelOther, value: "+14155550114")]
+    )
+    mockStore.customDeletedSnapshotBatchHandler = { contacts in
+      var output: [DeletedContactUndoSnapshot] = []
+      for contact in contacts {
+        if contact.identifier == group1AbsorbedA.identifier {
+          output.append(
+            DeletedContactUndoSnapshot(
+              contact: constituentOne,
+              imageData: nil,
+              containerIdentifier: "icloud",
+              groupIdentifiers: ["grp-1"],
+              sourceTargetIdentifier: contact.identifier
+            )
+          )
+          output.append(
+            DeletedContactUndoSnapshot(
+              contact: constituentTwo,
+              imageData: nil,
+              containerIdentifier: "local",
+              groupIdentifiers: ["grp-2"],
+              sourceTargetIdentifier: contact.identifier
+            )
+          )
+        } else {
+          output.append(
+            DeletedContactUndoSnapshot(
+              contact: contact,
+              imageData: nil,
+              containerIdentifier: "icloud",
+              groupIdentifiers: [],
+              sourceTargetIdentifier: contact.identifier
+            )
+          )
+        }
+      }
+
+      return output
+    }
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      preferences: prefs,
+      ignoredStore: ignoredStore
+    )
+
+    await viewModel.getContacts()
+    let initialReady = await viewModel.awaitPendingEvaluations()
+    #expect(initialReady)
+    #expect(viewModel.duplicateGroups.count == 2)
+
+    await viewModel.mergeSelectedDuplicates()
+    let postMergeReady = await viewModel.awaitPendingEvaluations()
+    #expect(postMergeReady)
+
+    // All absorbed contacts across both groups must be captured in a single batch call.
+    #expect(mockStore.capturedDeletedSnapshotBatches.count == 1)
+    let capturedIDs = mockStore.capturedDeletedSnapshotBatches[0]
+    let expectedAbsorbedIDs = Set([
+      group1AbsorbedA.identifier,
+      group1AbsorbedB.identifier,
+      group2Absorbed.identifier,
+    ])
+    #expect(capturedIDs.count == expectedAbsorbedIDs.count)
+    #expect(Set(capturedIDs) == expectedAbsorbedIDs)
+
+    // Verify per-group bucketing, constituent ordering, and photoWasDonated undo flags.
+    #expect(mockStore.mergedBatches.count == 1)
+    #expect(viewModel.undoStack.count == 1)
+    guard case .revertDuplicateMerges(let snapshots) = viewModel.undoStack[0].operation else {
+      Issue.record("Expected revertDuplicateMerges undo entry")
+      return
+    }
+
+    #expect(snapshots.count == 2)
+    let group1Snapshot = snapshots.first { $0.originalSurvivor.identifier == group1Primary.identifier }
+    let group2Snapshot = snapshots.first { $0.originalSurvivor.identifier == group2Primary.identifier }
+    #expect(group1Snapshot != nil)
+    #expect(group2Snapshot != nil)
+
+    if let group1Snapshot {
+      #expect(group1Snapshot.photoWasDonated == false)
+      #expect(group1Snapshot.survivorOriginallyHadPhoto == true)
+      #expect(group1Snapshot.absorbedSnapshots.count == 3)
+      #expect(
+        group1Snapshot.absorbedSnapshots[0].contact.identifier == constituentOne.identifier
+      )
+      #expect(
+        group1Snapshot.absorbedSnapshots[1].contact.identifier == constituentTwo.identifier
+      )
+      #expect(
+        group1Snapshot.absorbedSnapshots[2].contact.identifier == group1AbsorbedB.identifier
+      )
+      #expect(
+        group1Snapshot.absorbedSnapshots[0].sourceTargetIdentifier == group1AbsorbedA.identifier
+      )
+      #expect(
+        group1Snapshot.absorbedSnapshots[1].sourceTargetIdentifier == group1AbsorbedA.identifier
+      )
+    }
+
+    if let group2Snapshot {
+      #expect(group2Snapshot.photoWasDonated == true)
+      #expect(group2Snapshot.survivorOriginallyHadPhoto == false)
+      #expect(group2Snapshot.absorbedSnapshots.count == 1)
+      #expect(
+        group2Snapshot.absorbedSnapshots[0].contact.identifier == group2Absorbed.identifier
+      )
+    }
+
+    // Verify prepareSurvivorForSave skips refetch when donor is the survivor itself.
+    let recorder = PartialKeyViolationRecorder()
+    let selfSurvivorMutable = PartialKeySpyMutableContact(
+      customIdentifier: group1Primary.identifier,
+      availableKeys: [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        givenName: group1Primary.givenName,
+        familyName: group1Primary.familyName,
+        phoneNumbers: group1Primary.phoneNumbers
+      ),
+      recorder: recorder
+    )
+    let selfPhotoOperation = DuplicateMergeOperation(
+      survivorMutableContact: selfSurvivorMutable,
+      survivorIdentifier: group1Primary.identifier,
+      absorbedContactsToDelete: [],
+      absorbedIdentifiers: [],
+      photoDonorIdentifier: group1Primary.identifier
+    )
+    var selfFetchCount = 0
+    let selfResult = ContactStoreService.prepareSurvivorForSave(
+      operation: selfPhotoOperation,
+      fetchContact: { _, _ in
+        selfFetchCount += 1
+        return nil
+      }
+    )
+    #expect(selfFetchCount == 0)
+    #expect(selfResult === selfSurvivorMutable)
+    #expect(recorder.violations.isEmpty)
+
+    // Verify prepareSurvivorForSave still fetches donor and survivor when donor differs.
+    let foreignPhotoData = Data([0xFF, 0xD8, 0xFF, 0xE0])
+    let donorWithPhoto = CNMutableContact()
+    donorWithPhoto.imageData = foreignPhotoData
+    let refetchedSurvivorBase = group2Primary.mutableCopy() as! CNMutableContact
+    refetchedSurvivorBase.imageData = nil
+    let foreignSurvivorMutable = PartialKeySpyMutableContact(
+      customIdentifier: group2Primary.identifier,
+      availableKeys: [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactPhoneNumbersKey],
+      backing: PartialKeyContactBacking(
+        givenName: group2Primary.givenName,
+        familyName: group2Primary.familyName,
+        phoneNumbers: group2Primary.phoneNumbers
+      ),
+      recorder: recorder
+    )
+    let foreignPhotoOperation = DuplicateMergeOperation(
+      survivorMutableContact: foreignSurvivorMutable,
+      survivorIdentifier: group2Primary.identifier,
+      absorbedContactsToDelete: [],
+      absorbedIdentifiers: [],
+      photoDonorIdentifier: group2Absorbed.identifier
+    )
+    var fetchedIDs: [String] = []
+    let foreignResult = ContactStoreService.prepareSurvivorForSave(
+      operation: foreignPhotoOperation,
+      fetchContact: { identifier, _ in
+        fetchedIDs.append(identifier)
+        if identifier == group2Absorbed.identifier {
+          return donorWithPhoto.copy() as? CNContact
+        }
+
+        return refetchedSurvivorBase.copy() as? CNContact
+      }
+    )
+    #expect(fetchedIDs == [group2Absorbed.identifier, group2Primary.identifier])
+    #expect(foreignResult !== foreignSurvivorMutable)
+    #expect(foreignResult.imageData == foreignPhotoData)
+    #expect(recorder.violations.isEmpty)
   }
 }
 

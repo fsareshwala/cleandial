@@ -1223,28 +1223,23 @@ struct ContactStoreService: ContactStoreProviding {
     )
   }
 
-  private static func prepareSurvivorForSave(
+  static func prepareSurvivorForSave(
     operation: DuplicateMergeOperation,
-    in store: CNContactStore
+    fetchContact: (String, [any CNKeyDescriptor]) -> CNContact?
   ) -> CNMutableContact {
     guard let donorID = operation.photoDonorIdentifier else {
       return operation.survivorMutableContact
     }
 
-    // If imageData key is already loaded in memory (e.g., synthesized CNMutableContact), assign directly.
-    if operation.survivorMutableContact.isKeyAvailable(CNContactImageDataKey) {
-      if operation.survivorMutableContact.imageData != nil && donorID == operation.survivorIdentifier {
-        return operation.survivorMutableContact
-      }
+    // CNSaveRequest.update preserves the survivor's existing stored photo when
+    // CNContactImageDataKey is unfetched, and keeps loaded imageData intact when available.
+    if donorID == operation.survivorIdentifier {
+      return operation.survivorMutableContact
     }
 
     let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
     guard
-      let donor = fetchStoredContact(
-        withIdentifier: donorID,
-        keysToFetch: photoKeys,
-        in: store
-      ),
+      let donor = fetchContact(donorID, photoKeys),
       let donorImage = donor.imageData
     else {
       return operation.survivorMutableContact
@@ -1258,11 +1253,7 @@ struct ContactStoreService: ContactStoreProviding {
     // Re-fetch survivor with CNContactImageDataKey so setting imageData never throws CNPropertyNotFetchedException.
     let survivorKeys = bulkEnumerationKeys() + photoKeys
     guard
-      let refetchedSurvivor = fetchStoredContact(
-        withIdentifier: operation.survivorIdentifier,
-        keysToFetch: survivorKeys,
-        in: store
-      ),
+      let refetchedSurvivor = fetchContact(operation.survivorIdentifier, survivorKeys),
       let targetMutable = refetchedSurvivor.mutableCopy() as? CNMutableContact
     else {
       return operation.survivorMutableContact
@@ -1274,6 +1265,22 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     return targetMutable
+  }
+
+  private static func prepareSurvivorForSave(
+    operation: DuplicateMergeOperation,
+    in store: CNContactStore
+  ) -> CNMutableContact {
+    return prepareSurvivorForSave(
+      operation: operation,
+      fetchContact: { identifier, keys in
+        return fetchStoredContact(
+          withIdentifier: identifier,
+          keysToFetch: keys,
+          in: store
+        )
+      }
+    )
   }
 
   static func copyBulkMergedFields(

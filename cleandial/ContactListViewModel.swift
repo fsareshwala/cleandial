@@ -1553,7 +1553,10 @@ final class ContactListViewModel {
       return
     }
 
-    var undoSnapshots: [MergeGroupUndoSnapshot] = []
+    var preparedGroups: [(group: DuplicateGroup, survivor: CNContact, absorbed: [CNContact])] = []
+    preparedGroups.reserveCapacity(groupsToMerge.count)
+    var allAbsorbed: [CNContact] = []
+    var seenAbsorbedIDs: Set<String> = []
     for group in groupsToMerge {
       let survivorID = group.mergeOperation.survivorIdentifier
       guard let survivor = group.sourceContacts.first(where: { $0.identifier == survivorID }) else {
@@ -1561,9 +1564,42 @@ final class ContactListViewModel {
       }
 
       let absorbed = group.sourceContacts.filter { $0.identifier != survivorID }
-      let absorbedSnapshots = await contactStore.captureDeletedSnapshots(for: absorbed)
+      preparedGroups.append((group: group, survivor: survivor, absorbed: absorbed))
+      for contact in absorbed {
+        if seenAbsorbedIDs.insert(contact.identifier).inserted {
+          allAbsorbed.append(contact)
+        }
+      }
+    }
+
+    let snapshotsByTargetID: [String: [DeletedContactUndoSnapshot]]
+    if allAbsorbed.isEmpty {
+      snapshotsByTargetID = [:]
+    } else {
+      let allAbsorbedSnapshots = await contactStore.captureDeletedSnapshots(for: allAbsorbed)
       guard !Task.isCancelled else {
         return
+      }
+
+      var bucketed: [String: [DeletedContactUndoSnapshot]] = [:]
+      for snapshot in allAbsorbedSnapshots {
+        bucketed[snapshot.sourceTargetIdentifier, default: []].append(snapshot)
+      }
+
+      snapshotsByTargetID = bucketed
+    }
+
+    var undoSnapshots: [MergeGroupUndoSnapshot] = []
+    undoSnapshots.reserveCapacity(preparedGroups.count)
+    for entry in preparedGroups {
+      let group = entry.group
+      let survivor = entry.survivor
+      let survivorID = group.mergeOperation.survivorIdentifier
+      var absorbedSnapshots: [DeletedContactUndoSnapshot] = []
+      for contact in entry.absorbed {
+        if let matching = snapshotsByTargetID[contact.identifier] {
+          absorbedSnapshots.append(contentsOf: matching)
+        }
       }
 
       let hadPhoto: Bool
