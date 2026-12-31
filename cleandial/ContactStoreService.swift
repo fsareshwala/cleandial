@@ -1880,15 +1880,41 @@ struct ContactStoreService: ContactStoreProviding {
 
         // First try a single atomic save request covering all not-yet-recreated absorbed cards and
         // the survivor revert so partial state is avoided whenever all target containers accept writes.
+        let existingByID: [String: CNContact]
+        if backend.supportsBatchedOperations && !merge.absorbedSnapshots.isEmpty {
+          var existenceIDs: [String] = []
+          existenceIDs.reserveCapacity(merge.absorbedSnapshots.count * 2)
+          for item in merge.absorbedSnapshots {
+            existenceIDs.append(item.activeContactIdentifier)
+            if item.contact.identifier != item.activeContactIdentifier {
+              existenceIDs.append(item.contact.identifier)
+            }
+          }
+
+          existingByID = backend.fetchStoredContacts(
+            withIdentifiers: existenceIDs,
+            keysToFetch: idOnlyKeys
+          )
+        } else {
+          existingByID = [:]
+        }
+
         var missingAbsorbed: [DeletedContactUndoSnapshot] = []
         var atomicAdditions: [(mutable: CNMutableContact, containerIdentifier: String?)] = []
         var preExistingAbsorbed: [(item: DeletedContactUndoSnapshot, existingID: String)] = []
         for item in merge.absorbedSnapshots {
-          if let existingID = existingContactIdentifier(
-            for: item,
-            keysToFetch: idOnlyKeys,
-            in: backend
-          ) {
+          let existingID: String?
+          if backend.supportsBatchedOperations {
+            existingID = existingContactIdentifier(for: item, in: existingByID)
+          } else {
+            existingID = existingContactIdentifier(
+              for: item,
+              keysToFetch: idOnlyKeys,
+              in: backend
+            )
+          }
+
+          if let existingID {
             preExistingAbsorbed.append((item: item, existingID: existingID))
           } else {
             let fresh = VCardBackupExporter.makeFreshMutableContact(
@@ -2909,16 +2935,31 @@ struct ContactStoreService: ContactStoreProviding {
     return true
   }
 
+  static func resolveGroupsByID(
+    preloaded: [String: CNGroup]?,
+    loadAll: () -> [CNGroup]
+  ) -> [String: CNGroup] {
+    if let preloaded {
+      return preloaded
+    }
+
+    var mappedGroups: [String: CNGroup] = [:]
+    for group in loadAll() {
+      mappedGroups[group.identifier] = group
+    }
+
+    return mappedGroups
+  }
+
   fileprivate static func removeDonatedGroupMemberships(
     groupIdentifiers: [String],
     fromSurvivor liveSurvivor: CNContact,
     survivorIdentifier: String,
+    groupsByID preloadedGroupsByID: [String: CNGroup]? = nil,
     in store: CNContactStore
   ) {
-    let allGroups = (try? store.groups(matching: nil)) ?? []
-    var groupsByID: [String: CNGroup] = [:]
-    for group in allGroups {
-      groupsByID[group.identifier] = group
+    let groupsByID = resolveGroupsByID(preloaded: preloadedGroupsByID) {
+      return (try? store.groups(matching: nil)) ?? []
     }
 
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
@@ -3210,6 +3251,7 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
       groupIdentifiers: groupIdentifiers,
       fromSurvivor: liveSurvivor,
       survivorIdentifier: survivorIdentifier,
+      groupsByID: groupsByID,
       in: store
     )
   }

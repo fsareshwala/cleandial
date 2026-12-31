@@ -32961,4 +32961,208 @@ struct DeferredThumbnailFetchTests {
       ) == ""
     )
   }
+
+  @Test func revertMergesBatchesExistenceChecksAndReusesGroupsByID() {
+    final class TrackingUndoBackend: UndoStoreBackend {
+      let batched: Bool
+      var storedContactsByID: [String: CNContact] = [:]
+      var singleFetchCalls: [String] = []
+      var batchFetchCalls: [[String]] = []
+      var failAtomicMerge = false
+
+      var supportsBatchedOperations: Bool {
+        return batched
+      }
+
+      init(batched: Bool) {
+        self.batched = batched
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        singleFetchCalls.append(identifier)
+        return storedContactsByID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        batchFetchCalls.append(identifiers)
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = storedContactsByID[identifier] {
+            results[identifier] = contact
+          }
+        }
+
+        return results
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        let newID = "recreated-\(UUID().uuidString)"
+        storedContactsByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        storedContactsByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        if failAtomicMerge {
+          throw NSError(domain: "test", code: 1)
+        }
+
+        var minted: [String] = []
+        for addition in additions {
+          minted.append(
+            try addContact(
+              addition.mutable,
+              toContainerWithIdentifier: addition.containerIdentifier
+            )
+          )
+        }
+
+        try updateContact(survivorMutable)
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let survivor = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let absorbedExisting = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Existing",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0102")]
+    )
+    let absorbedMissing = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Missing",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0103")]
+    )
+
+    let merge = MergeGroupUndoSnapshot(
+      originalSurvivor: survivor,
+      survivorTargetIdentifier: survivor.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedExisting,
+          activeContactIdentifier: "active-existing-id",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        ),
+        DeletedContactUndoSnapshot(
+          contact: absorbedMissing,
+          activeContactIdentifier: "active-missing-id",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        ),
+      ]
+    )
+
+    // 1. Batched backend performs one batch existence fetch for all absorbed IDs.
+    let batchedBackend = TrackingUndoBackend(batched: true)
+    batchedBackend.storedContactsByID[survivor.identifier] = survivor
+    batchedBackend.storedContactsByID["active-existing-id"] = absorbedExisting
+
+    let batchedResult = ContactStoreService.revertMerges([merge], in: batchedBackend)
+    #expect(batchedResult.succeededCount == 1)
+    #expect(batchedResult.failedCount == 0)
+    #expect(batchedBackend.singleFetchCalls == [survivor.identifier])
+    #expect(batchedBackend.batchFetchCalls.count == 1)
+    #expect(
+      Set(batchedBackend.batchFetchCalls[0])
+        == Set([
+          "active-existing-id",
+          absorbedExisting.identifier,
+          "active-missing-id",
+          absorbedMissing.identifier,
+        ])
+    )
+    #expect(batchedResult.recreatedIdentifierMap[absorbedMissing.identifier] != nil)
+    #expect(batchedResult.recreatedIdentifierMap[absorbedExisting.identifier] == "active-existing-id")
+
+    // 2. Non-batched backend falls back to per-item existence fetches without batch calls.
+    let unbatchedBackend = TrackingUndoBackend(batched: false)
+    unbatchedBackend.storedContactsByID[survivor.identifier] = survivor
+    unbatchedBackend.storedContactsByID["active-existing-id"] = absorbedExisting
+
+    let unbatchedResult = ContactStoreService.revertMerges([merge], in: unbatchedBackend)
+    #expect(unbatchedResult.succeededCount == 1)
+    #expect(unbatchedResult.failedCount == 0)
+    #expect(unbatchedBackend.batchFetchCalls.isEmpty)
+    #expect(unbatchedBackend.singleFetchCalls.contains("active-existing-id"))
+    #expect(unbatchedBackend.singleFetchCalls.contains("active-missing-id"))
+
+    // 3. Atomic failure still succeeds via recreateContacts fallback.
+    let fallbackBackend = TrackingUndoBackend(batched: true)
+    fallbackBackend.failAtomicMerge = true
+    fallbackBackend.storedContactsByID[survivor.identifier] = survivor
+    fallbackBackend.storedContactsByID["active-existing-id"] = absorbedExisting
+
+    let fallbackResult = ContactStoreService.revertMerges([merge], in: fallbackBackend)
+    #expect(fallbackResult.succeededCount == 1)
+    #expect(fallbackResult.failedCount == 0)
+    #expect(fallbackResult.recreatedIdentifierMap[absorbedMissing.identifier] != nil)
+
+    // 4. resolveGroupsByID reuses preloaded dictionary without calling loadAll.
+    let group = CNMutableGroup()
+    group.name = "Family"
+    var loadAllCount = 0
+    let reused = ContactStoreService.resolveGroupsByID(
+      preloaded: [group.identifier: group],
+      loadAll: {
+        loadAllCount += 1
+        return []
+      }
+    )
+    #expect(loadAllCount == 0)
+    #expect(reused[group.identifier]?.name == "Family")
+
+    let loaded = ContactStoreService.resolveGroupsByID(
+      preloaded: nil,
+      loadAll: {
+        loadAllCount += 1
+        return [group]
+      }
+    )
+    #expect(loadAllCount == 1)
+    #expect(loaded[group.identifier]?.name == "Family")
+  }
 }
