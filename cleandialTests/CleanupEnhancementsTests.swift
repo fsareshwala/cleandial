@@ -30096,6 +30096,66 @@ struct CleanupEnhancementsTests {
         == ("+1 415 555 0100", "88")
     )
   }
+
+  @Test
+  func containsDisallowedLettersASCIIFastPathMatchesReferenceAcrossASCIIScalars() {
+    func referenceContainsDisallowedLetters(_ text: String) -> Bool {
+      let withoutExtn = CountryCodeResolver.splitPhoneBodyAndExtension(from: text).body
+      for scalar in withoutExtn.unicodeScalars {
+        if CharacterSet.letters.contains(scalar) {
+          return true
+        }
+
+        if scalar.properties.numericValue != nil && scalar.properties.numericType != .decimal {
+          return true
+        }
+      }
+
+      return false
+    }
+
+    // Exhaustive parity check across all 128 ASCII scalars (0x00...0x7F).
+    for value in UInt32(0x00)...UInt32(0x7F) {
+      guard let scalar = UnicodeScalar(value) else {
+        continue
+      }
+
+      let text = String(scalar)
+      #expect(
+        CountryCodeResolver.containsDisallowedLetters(text)
+          == referenceContainsDisallowedLetters(text)
+      )
+    }
+
+    // Representative non-ASCII letters, fractions, superscript/Roman numerals, and decimal digits.
+    let samples: [String] = [
+      "+1 (415) 555-0100",
+      "+1 415 555 0100 ext. 123",
+      "+1 415 555 CALL",
+      "+1 415 555 call",
+      "+1 415 555 é",
+      "+1 415 555 Ω",
+      "+1 415 555 字",
+      "+1 415 555 ½",
+      "+1 415 555 ²",
+      "+1 415 555 Ⅳ",
+      "+1 415 555 ٠١٢٣",
+      "４１５-５５５-０１００",
+      "+1 415 555 0100 ｅｘｔ 12",
+      "1-800-555-0199",
+    ]
+    for sample in samples {
+      #expect(
+        CountryCodeResolver.containsDisallowedLetters(sample)
+          == referenceContainsDisallowedLetters(sample)
+      )
+    }
+
+    #expect(CountryCodeResolver.containsDisallowedLetters("+1 415 555 ½"))
+    #expect(CountryCodeResolver.containsDisallowedLetters("+1 415 555 Ⅳ"))
+    #expect(!CountryCodeResolver.containsDisallowedLetters("+1 (415) 555-0100 ext. 42"))
+    #expect(!CountryCodeResolver.containsDisallowedLetters("４１５-５５５-０１００"))
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

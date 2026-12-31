@@ -5285,9 +5285,18 @@ enum CountryCodeResolver {
     return false
   }
 
-  private static func containsDisallowedLetters(_ text: String) -> Bool {
+  static func containsDisallowedLetters(_ text: String) -> Bool {
     let withoutExtn = splitPhoneBodyAndExtension(from: text).body
     for scalar in withoutExtn.unicodeScalars {
+      let value = scalar.value
+      if value < 0x80 {
+        if (value >= 0x41 && value <= 0x5A) || (value >= 0x61 && value <= 0x7A) {
+          return true
+        }
+
+        continue
+      }
+
       if CharacterSet.letters.contains(scalar) {
         return true
       }
