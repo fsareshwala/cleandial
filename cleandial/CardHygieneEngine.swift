@@ -2441,7 +2441,7 @@ enum IncompleteCardsEngine {
       ("title", CNContactJobTitleKey, { $0.jobTitle }),
     ]
 
-    var tokens: [String] = ["unreachable", displayTitle]
+    var tokens: [String] = ["unreachable", encodeSignatureAtom(displayTitle)]
     if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
       tokens.append("type=org")
     }
@@ -2449,7 +2449,7 @@ enum IncompleteCardsEngine {
     for entry in labeledFields where contact.isKeyAvailable(entry.key) {
       let cleaned = CountryCodeResolver.cleanEmailOrURLString(entry.extractor(contact))
       if !cleaned.isEmpty {
-        tokens.append("\(entry.label)=\(cleaned)")
+        tokens.append("\(entry.label)=\(encodeSignatureAtom(cleaned))")
       }
     }
 

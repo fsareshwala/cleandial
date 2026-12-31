@@ -396,7 +396,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
     Name** (`"nameless|..."` `stateSignature` over phones,
     emails, 8-subfield postal, URLs, social/IM, Gregorian/non-Gregorian birthdays, dates, relations,
     labels, `contactType`, photo availability/SHA-256; flagged even with metadata) and **No Phone or
-    Email** (`"unreachable|..."` `stateSignature` over 14 cleaned identity fields + `contactType`;
+    Email** (`"unreachable|..."` length-prefixed `stateSignature` over `displayTitle`, 14 cleaned
+    identity fields + `contactType`;
     excludes birthday/date/non-blank relation/photo cards and nameless metadata-only cards),
     resetting checks, pruning confirmations, un-hiding ignored cards on edits.
 - **Rationale:** Removes blank ghosts; protects birthday/photo/partial cards.

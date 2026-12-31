@@ -30734,6 +30734,94 @@ struct CleanupEnhancementsTests {
     #expect(CountryCodeResolver.trimInvisibleAndWhitespace("\u{200E}Alice\u{200F}") == "Alice")
     #expect(CountryCodeResolver.trimInvisibleAndWhitespace(" \u{00A0}Café\u{202F} ") == "Café")
   }
+
+  @Test("Unreachable stateSignature length-prefixes displayTitle and field values to prevent delimiter collisions")
+  func unreachableStateSignatureFramesDelimiters() throws {
+    func buildCard(configure: (CNMutableContact) -> Void) -> CNContact {
+      let mutable = CNMutableContact()
+      configure(mutable)
+      return mutable.copy() as! CNContact
+    }
+
+    let orgDeptWithInjectedTitle = buildCard {
+      $0.organizationName = "Acme"
+      $0.departmentName = "Ops|title=CEO"
+      $0.jobTitle = ""
+    }
+    let orgDeptAndTitle = buildCard {
+      $0.organizationName = "Acme"
+      $0.departmentName = "Ops"
+      $0.jobTitle = "CEO"
+    }
+    let orgTitleWithInjectedOrg = buildCard {
+      $0.organizationName = "Acme"
+      $0.departmentName = "Ops"
+      $0.jobTitle = "CEO|org=Acme"
+    }
+    let givenWithInjectedFamily = buildCard {
+      $0.givenName = "Alex|family=Stone"
+    }
+    let givenAndFamily = buildCard {
+      $0.givenName = "Alex"
+      $0.familyName = "Stone"
+    }
+    let deptOnlyWithDelimiters = buildCard {
+      $0.departmentName = "Ops|title=CEO"
+    }
+    let givenOnlyWithDelimiters = buildCard {
+      $0.givenName = "Ops|title=CEO"
+    }
+
+    let cards = [
+      orgDeptWithInjectedTitle,
+      orgDeptAndTitle,
+      orgTitleWithInjectedOrg,
+      givenWithInjectedFamily,
+      givenAndFamily,
+      deptOnlyWithDelimiters,
+      givenOnlyWithDelimiters,
+    ]
+    let items = IncompleteCardsEngine.detectItems(from: cards)
+    #expect(items.count == cards.count)
+
+    let itemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+    let itemA = try #require(itemsByID[orgDeptWithInjectedTitle.identifier])
+    let itemB = try #require(itemsByID[orgDeptAndTitle.identifier])
+    let itemD = try #require(itemsByID[givenWithInjectedFamily.identifier])
+    let itemF = try #require(itemsByID[deptOnlyWithDelimiters.identifier])
+    let itemG = try #require(itemsByID[givenOnlyWithDelimiters.identifier])
+
+    for item in items {
+      #expect(item.kind == .unreachableNameOnly)
+    }
+
+    #expect(itemA.displayTitle == "Acme")
+    #expect(itemB.displayTitle == "Acme")
+    #expect(itemA.stateSignature != itemB.stateSignature)
+    #expect(itemA.stateSignature == "unreachable|4:Acme|org=4:Acme|dept=13:Ops|title=CEO")
+    #expect(itemB.stateSignature == "unreachable|4:Acme|org=4:Acme|dept=3:Ops|title=3:CEO")
+    #expect(itemD.stateSignature == "unreachable|17:Alex|family=Stone|given=17:Alex|family=Stone")
+    #expect(itemF.displayTitle == "Ops|title=CEO")
+    #expect(itemG.displayTitle == "Ops|title=CEO")
+    #expect(itemF.stateSignature != itemG.stateSignature)
+    #expect(itemF.stateSignature == "unreachable|13:Ops|title=CEO|dept=13:Ops|title=CEO")
+    #expect(itemG.stateSignature == "unreachable|13:Ops|title=CEO|given=13:Ops|title=CEO")
+
+    let uniqueSignatures = Set(items.map(\.stateSignature))
+    #expect(uniqueSignatures.count == cards.count)
+
+    // Compare digests using a shared targetID so only stateSignature differentiates entries.
+    let sharedTargetID = "shared-unreachable-card-id"
+    let digests = items.map { item in
+      return IgnoredSuggestionsStore.makeDigest(
+        category: .incompleteCards,
+        targetID: sharedTargetID,
+        signature: item.stateSignature
+      )
+    }
+    let uniqueDigests = Set(digests)
+    #expect(uniqueDigests.count == cards.count)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
