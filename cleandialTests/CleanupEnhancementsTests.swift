@@ -29458,6 +29458,193 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func foldTokenAndFoldPhoneticTokenBatchingMatchesPerCharacterReference() {
+    let posix = Locale(identifier: "en_US_POSIX")
+    let samples = [
+      "",
+      "Ada Lovelace",
+      "MARIE CURIE 123",
+      "José Álvarez",
+      "Jose\u{0301} A\u{0301}lvarez",
+      "François Müller-Straße",
+      "ΟΔΥΣΣΕΎΣ ΣΤΑΥΡΟΥ",
+      "やまだ たろう",
+      "ヤマダ タロウ",
+      "ﾔﾏﾀﾞ ﾀﾛｳ",
+      "がぎぐげご / かきくけこ",
+      "ぱぴぷぺぽ / ばびぶべぼ / はひふへほ",
+      "Café・ヤマダ・José",
+      "A\u{0301}ヤマダB\u{0308}ﾀﾛｳ",
+      "🚀 Rocket Team ❤️\u{FE0F}",
+      "❤️\u{FE0F}︎",
+      "--- / ... / •",
+      "Acme (LLC) — Dept. #4",
+      "👩\u{200D}💻 Dev\u{200B}Ops",
+      "Łukasz Żółć",
+    ]
+
+    for sample in samples {
+      // Reference foldToken using per-character NSString.folding.
+      let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(sample)
+      let noVS = stripEmojiPresentationVariationSelectors(stripped)
+      let normalized = CountryCodeResolver.trimInvisibleAndWhitespace(noVS)
+      func isTokenSym(_ ch: Character) -> Bool {
+        if ch.isSymbol {
+          return true
+        }
+
+        for scalar in ch.unicodeScalars {
+          let v = scalar.value
+          if v == 0x20E3 || v == 0x203C || v == 0x2049 || v == 0x3030 || v == 0x303D {
+            return true
+          }
+
+          if scalar.properties.isEmojiPresentation {
+            return true
+          }
+        }
+
+        return false
+      }
+
+      func hasKana(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+          let v = scalar.value
+          if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
+            return true
+          }
+        }
+
+        return false
+      }
+
+      func refAppendFolded(_ ch: Character, cur: inout String, out: inout [String]) {
+        if let ascii = ch.asciiValue {
+          if ascii >= 65 && ascii <= 90 {
+            cur.append(Character(UnicodeScalar(ascii + 32)))
+          } else {
+            cur.append(ch)
+          }
+
+          return
+        }
+
+        let folded = String(ch).folding(
+          options: [.diacriticInsensitive, .caseInsensitive],
+          locale: posix
+        )
+        for sub in folded {
+          if sub.isLetter || sub.isNumber || isTokenSym(sub) {
+            cur.append(sub)
+          } else if !cur.isEmpty {
+            out.append(cur)
+            cur = ""
+          }
+        }
+      }
+
+      func refFoldToken(_ text: String) -> String {
+        guard !text.isEmpty else {
+          return ""
+        }
+
+        var out: [String] = []
+        var cur = ""
+        for ch in text {
+          if isTokenSym(ch) {
+            cur += String(ch).lowercased()
+          } else if ch.isLetter || ch.isNumber {
+            refAppendFolded(ch, cur: &cur, out: &out)
+          } else if !cur.isEmpty {
+            out.append(cur)
+            cur = ""
+          }
+        }
+
+        if !cur.isEmpty {
+          out.append(cur)
+        }
+
+        if !out.isEmpty {
+          return out.joined(separator: " ")
+        }
+
+        let parts = text.lowercased().split { ch in
+          return ch.isWhitespace
+        }
+        return parts.joined(separator: " ")
+      }
+
+      func refFoldPhonetic(_ text: String) -> String {
+        guard !text.isEmpty else {
+          return ""
+        }
+
+        let compat = stripEmojiPresentationVariationSelectors(
+          text.precomposedStringWithCompatibilityMapping
+        )
+        if hasKana(compat) {
+          var scalars = String.UnicodeScalarView()
+          for scalar in compat.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x3041 && v <= 0x3096) || v == 0x309D || v == 0x309E {
+              if let kata = UnicodeScalar(v + 0x60) {
+                scalars.append(kata)
+              } else {
+                scalars.append(scalar)
+              }
+            } else {
+              scalars.append(scalar)
+            }
+          }
+
+          let normKana = String(scalars)
+          var out: [String] = []
+          var cur = ""
+          for ch in normKana {
+            if isTokenSym(ch) {
+              cur += String(ch).lowercased()
+            } else if ch.isLetter || ch.isNumber {
+              if hasKana(String(ch)) {
+                cur.append(ch)
+              } else {
+                refAppendFolded(ch, cur: &cur, out: &out)
+              }
+            } else if !cur.isEmpty {
+              out.append(cur)
+              cur = ""
+            }
+          }
+
+          if !cur.isEmpty {
+            out.append(cur)
+          }
+
+          if !out.isEmpty {
+            return out.joined(separator: " ")
+          }
+
+          let parts = normKana.lowercased().split { ch in
+            return ch.isWhitespace
+          }
+          return parts.joined(separator: " ")
+        }
+
+        return refFoldToken(compat)
+      }
+
+      #expect(foldToken(sample) == refFoldToken(normalized))
+      #expect(foldPhoneticToken(sample) == refFoldPhonetic(normalized))
+    }
+
+    // Kana dakuten/handakuten distinctions must be preserved.
+    #expect(foldPhoneticToken("がぎぐげご") != foldPhoneticToken("かきくけこ"))
+    #expect(foldPhoneticToken("ぱぴぷぺぽ") != foldPhoneticToken("ばびぶべぼ"))
+    #expect(foldPhoneticToken("やまだ たろう") == foldPhoneticToken("ヤマダ タロウ"))
+    #expect(foldPhoneticToken("ヤマダ タロウ") == foldPhoneticToken("ﾔﾏﾀﾞ ﾀﾛｳ"))
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,

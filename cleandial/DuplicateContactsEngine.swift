@@ -8527,8 +8527,23 @@ private func splitPersonWordSegments(in text: String) -> [PersonWordSegment] {
   return segments
 }
 
+private func scalarsContainKana(_ scalars: String.UnicodeScalarView) -> Bool {
+  for scalar in scalars {
+    let v = scalar.value
+    if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
+      return true
+    }
+  }
+
+  return false
+}
+
 private func containsKanaUnicodeScalar(_ text: String) -> Bool {
-  for scalar in text.unicodeScalars {
+  return scalarsContainKana(text.unicodeScalars)
+}
+
+private func characterContainsKanaUnicodeScalar(_ ch: Character) -> Bool {
+  for scalar in ch.unicodeScalars {
     let v = scalar.value
     if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
       return true
@@ -8649,25 +8664,20 @@ private func isEmojiOrSymbolTokenCharacter(_ ch: Character) -> Bool {
 
 private let tokenFoldingPOSIXLocale = Locale(identifier: "en_US_POSIX")
 
-private func appendFoldedTokenCharacter(
-  _ ch: Character,
+private func flushFoldedNonASCIIRun(
+  _ pendingRun: inout String,
   currentToken: inout String,
   tokens: inout [String]
 ) {
-  if let ascii = ch.asciiValue {
-    if ascii >= 65 && ascii <= 90 {
-      currentToken.append(Character(UnicodeScalar(ascii + 32)))
-    } else {
-      currentToken.append(ch)
-    }
-
+  guard !pendingRun.isEmpty else {
     return
   }
 
-  let folded = String(ch).folding(
+  let folded = pendingRun.folding(
     options: [.diacriticInsensitive, .caseInsensitive],
     locale: tokenFoldingPOSIXLocale
   )
+  pendingRun.removeAll(keepingCapacity: true)
   for sub in folded {
     if sub.isLetter || sub.isNumber || isEmojiOrSymbolTokenCharacter(sub) {
       currentToken.append(sub)
@@ -8678,21 +8688,52 @@ private func appendFoldedTokenCharacter(
   }
 }
 
+private func appendASCIIOrQueueNonASCII(
+  _ ch: Character,
+  pendingNonASCII: inout String,
+  currentToken: inout String,
+  tokens: inout [String]
+) {
+  if let ascii = ch.asciiValue {
+    flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
+    if ascii >= 65 && ascii <= 90 {
+      currentToken.append(Character(UnicodeScalar(ascii + 32)))
+    } else {
+      currentToken.append(ch)
+    }
+
+    return
+  }
+
+  pendingNonASCII.append(ch)
+}
+
 private func extractFoldedPrimaryTokens(fromNormalizedVisible text: String) -> [String] {
   var tokens: [String] = []
   var currentToken = ""
+  var pendingNonASCII = ""
 
   for ch in text {
     if isEmojiOrSymbolTokenCharacter(ch) {
+      flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
       currentToken += String(ch).lowercased()
     } else if ch.isLetter || ch.isNumber {
-      appendFoldedTokenCharacter(ch, currentToken: &currentToken, tokens: &tokens)
-    } else if !currentToken.isEmpty {
-      tokens.append(currentToken)
-      currentToken = ""
+      appendASCIIOrQueueNonASCII(
+        ch,
+        pendingNonASCII: &pendingNonASCII,
+        currentToken: &currentToken,
+        tokens: &tokens
+      )
+    } else {
+      flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
+      if !currentToken.isEmpty {
+        tokens.append(currentToken)
+        currentToken = ""
+      }
     }
   }
 
+  flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
   if !currentToken.isEmpty {
     tokens.append(currentToken)
   }
@@ -8700,7 +8741,7 @@ private func extractFoldedPrimaryTokens(fromNormalizedVisible text: String) -> [
   return tokens
 }
 
-private func foldPhoneticToken(_ raw: String) -> String {
+func foldPhoneticToken(_ raw: String) -> String {
   let trimmed = normalizeVisibleTextForTokenFolding(raw)
   guard !trimmed.isEmpty else {
     return ""
@@ -8727,21 +8768,33 @@ private func foldPhoneticToken(_ raw: String) -> String {
     let normalized = String(normalizedScalars)
     var tokens: [String] = []
     var currentToken = ""
+    var pendingNonASCII = ""
     for ch in normalized {
       if isEmojiOrSymbolTokenCharacter(ch) {
+        flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
         currentToken += String(ch).lowercased()
       } else if ch.isLetter || ch.isNumber {
-        if containsKanaUnicodeScalar(String(ch)) {
+        if characterContainsKanaUnicodeScalar(ch) {
+          flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
           currentToken.append(ch)
         } else {
-          appendFoldedTokenCharacter(ch, currentToken: &currentToken, tokens: &tokens)
+          appendASCIIOrQueueNonASCII(
+            ch,
+            pendingNonASCII: &pendingNonASCII,
+            currentToken: &currentToken,
+            tokens: &tokens
+          )
         }
-      } else if !currentToken.isEmpty {
-        tokens.append(currentToken)
-        currentToken = ""
+      } else {
+        flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
+        if !currentToken.isEmpty {
+          tokens.append(currentToken)
+          currentToken = ""
+        }
       }
     }
 
+    flushFoldedNonASCIIRun(&pendingNonASCII, currentToken: &currentToken, tokens: &tokens)
     if !currentToken.isEmpty {
       tokens.append(currentToken)
     }
@@ -8759,7 +8812,7 @@ private func foldPhoneticToken(_ raw: String) -> String {
   return foldToken(compat)
 }
 
-private func foldToken(_ raw: String) -> String {
+func foldToken(_ raw: String) -> String {
   let trimmed = normalizeVisibleTextForTokenFolding(raw)
   guard !trimmed.isEmpty else {
     return ""
