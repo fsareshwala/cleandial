@@ -11627,6 +11627,146 @@ struct CleanupEnhancementsTests {
     )
   }
 
+  @Test
+  func revertMergesPreservesSurvivorPhotoWhenOriginalImageDataIsNil() {
+    final class PhotoUndoBackend: UndoStoreBackend {
+      var storedContactsByID: [String: CNContact] = [:]
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedContactsByID[identifier]
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        let newID = "minted-\(UUID().uuidString)"
+        storedContactsByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        storedContactsByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        var minted: [String] = []
+        for item in additions {
+          let newID = try addContact(
+            item.mutable,
+            toContainerWithIdentifier: item.containerIdentifier
+          )
+          minted.append(newID)
+        }
+
+        try updateContact(survivorMutable)
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let backend = PhotoUndoBackend()
+    let existingPhoto = Data([0x89, 0x50, 0x4E, 0x47, 0x01])
+    let restoredPhoto = Data([0x89, 0x50, 0x4E, 0x47, 0x02])
+
+    // 1. survivorOriginallyHadPhoto == true with nil originalSurvivorImageData must NOT wipe
+    // the survivor's existing photo.
+    let survivorWithUnfetchedPhoto = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0190")]
+    )
+    let liveSurvivorWithPhotoMutable = survivorWithUnfetchedPhoto.mutableCopy() as! CNMutableContact
+    liveSurvivorWithPhotoMutable.imageData = existingPhoto
+    backend.storedContactsByID[survivorWithUnfetchedPhoto.identifier] =
+      liveSurvivorWithPhotoMutable.copy() as? CNContact
+
+    let preserveMerge = MergeGroupUndoSnapshot(
+      originalSurvivor: survivorWithUnfetchedPhoto,
+      survivorTargetIdentifier: survivorWithUnfetchedPhoto.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: true,
+      photoWasDonated: true,
+      absorbedSnapshots: []
+    )
+    let preserveResult = ContactStoreService.revertMerges([preserveMerge], in: backend)
+    #expect(preserveResult.succeededCount == 1)
+    #expect(preserveResult.failedCount == 0)
+    #expect(backend.storedContactsByID[survivorWithUnfetchedPhoto.identifier]?.imageData == existingPhoto)
+
+    // 2. survivorOriginallyHadPhoto == false with photoWasDonated == true still clears donated photo.
+    let photolessSurvivor = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0191")]
+    )
+    let liveSurvivorWithDonatedPhotoMutable = photolessSurvivor.mutableCopy() as! CNMutableContact
+    liveSurvivorWithDonatedPhotoMutable.imageData = existingPhoto
+    backend.storedContactsByID[photolessSurvivor.identifier] =
+      liveSurvivorWithDonatedPhotoMutable.copy() as? CNContact
+
+    let clearMerge = MergeGroupUndoSnapshot(
+      originalSurvivor: photolessSurvivor,
+      survivorTargetIdentifier: photolessSurvivor.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: true,
+      absorbedSnapshots: []
+    )
+    let clearResult = ContactStoreService.revertMerges([clearMerge], in: backend)
+    #expect(clearResult.succeededCount == 1)
+    #expect(clearResult.failedCount == 0)
+    #expect(backend.storedContactsByID[photolessSurvivor.identifier]?.imageData == nil)
+
+    // 3. survivorOriginallyHadPhoto == true with non-nil originalSurvivorImageData restores it.
+    let restoreSurvivor = makeTestCNContact(
+      givenName: "Katherine",
+      familyName: "Johnson",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0192")]
+    )
+    let liveRestoreMutable = restoreSurvivor.mutableCopy() as! CNMutableContact
+    liveRestoreMutable.imageData = existingPhoto
+    backend.storedContactsByID[restoreSurvivor.identifier] =
+      liveRestoreMutable.copy() as? CNContact
+
+    let restoreMerge = MergeGroupUndoSnapshot(
+      originalSurvivor: restoreSurvivor,
+      survivorTargetIdentifier: restoreSurvivor.identifier,
+      originalSurvivorImageData: restoredPhoto,
+      survivorOriginallyHadPhoto: true,
+      photoWasDonated: true,
+      absorbedSnapshots: []
+    )
+    let restoreResult = ContactStoreService.revertMerges([restoreMerge], in: backend)
+    #expect(restoreResult.succeededCount == 1)
+    #expect(restoreResult.failedCount == 0)
+    #expect(backend.storedContactsByID[restoreSurvivor.identifier]?.imageData == restoredPhoto)
+  }
+
   @MainActor
   @Test
   func allSixIgnoreActionsAreStrictlyIdempotentWithoutDuplicateIgnoredItems()

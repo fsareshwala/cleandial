@@ -2159,10 +2159,14 @@ final class ContactListViewModel {
       let hadPhoto: Bool
       if survivor.isKeyAvailable(CNContactImageDataAvailableKey) && survivor.imageDataAvailable {
         hadPhoto = true
-      } else if survivor.isKeyAvailable(CNContactImageDataKey) && survivor.imageData != nil {
+      } else if survivor.isKeyAvailable(CNContactImageDataKey),
+        let imageData = survivor.imageData,
+        !imageData.isEmpty
+      {
         hadPhoto = true
-      } else if survivor.isKeyAvailable(CNContactThumbnailImageDataKey)
-        && survivor.thumbnailImageData != nil
+      } else if survivor.isKeyAvailable(CNContactThumbnailImageDataKey),
+        let thumbnailData = survivor.thumbnailImageData,
+        !thumbnailData.isEmpty
       {
         hadPhoto = true
       } else {

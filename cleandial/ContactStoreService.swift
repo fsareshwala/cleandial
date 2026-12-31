@@ -1175,7 +1175,9 @@ struct ContactStoreService: ContactStoreProviding {
     copyBulkMergedFields(from: originalMutable, to: targetMutable)
     if merge.photoWasDonated && targetMutable.isKeyAvailable(CNContactImageDataKey) {
       if merge.survivorOriginallyHadPhoto {
-        targetMutable.imageData = merge.originalSurvivorImageData
+        if let originalImageData = merge.originalSurvivorImageData {
+          targetMutable.imageData = originalImageData
+        }
       } else {
         targetMutable.imageData = nil
       }
