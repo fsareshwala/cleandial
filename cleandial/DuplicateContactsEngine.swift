@@ -852,7 +852,8 @@ enum DuplicateDetector {
         defaultRegionCode: normalizedDefault,
         pinnedRegionCodes: pinnedRegionCodes,
         countryProfile: countryProfile,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: activeCache
       )
       groups.append(group)
     }
@@ -2641,8 +2642,19 @@ enum ContactMerger {
     defaultRegionCode: String = PhoneNumberUtility.defaultRegionCode(),
     pinnedRegionCodes: [String] = [],
     countryProfile: AddressBookCountryProfile = .empty,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    scanCache: ContactScanCache? = nil
   ) -> DuplicateGroup {
+    let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    let activeCache: ContactScanCache?
+    if let scanCache,
+      scanCache.matches(defaultRegionCode: normalizedDefault, pinnedRegionCodes: pinnedRegionCodes)
+    {
+      activeCache = scanCache
+    } else {
+      activeCache = nil
+    }
+
     var ranked = rankContactsForSurvivorship(contacts)
     var reconciledCustomization = customization
     if let preferredID = customization.preferredSurvivorID,
@@ -2663,10 +2675,11 @@ enum ContactMerger {
       survivor: survivor,
       absorbed: absorbed,
       customization: reconciledCustomization,
-      defaultRegionCode: defaultRegionCode,
+      defaultRegionCode: normalizedDefault,
       pinnedRegionCodes: pinnedRegionCodes,
       countryProfile: countryProfile,
-      phoneNumberUtility: phoneNumberUtility
+      phoneNumberUtility: phoneNumberUtility,
+      scanCache: activeCache
     )
 
     let deleteCopies = absorbed.compactMap { $0.mutableCopy() as? CNMutableContact }
@@ -3030,7 +3043,8 @@ enum ContactMerger {
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    scanCache: ContactScanCache? = nil
   ) -> (
     mutable: CNMutableContact,
     photoDonorID: String?,
@@ -7232,7 +7246,8 @@ enum ContactMerger {
             defaultRegionCode: defaultRegionCode,
             pinnedRegionCodes: pinnedRegionCodes,
             countryProfile: countryProfile,
-            phoneNumberUtility: phoneNumberUtility
+            phoneNumberUtility: phoneNumberUtility,
+            scanCache: scanCache
           ).record
           ?? DuplicateDetector.NormalizedPhoneRecord(
             dedupKey: "verbatim:\(rawVal.lowercased())",

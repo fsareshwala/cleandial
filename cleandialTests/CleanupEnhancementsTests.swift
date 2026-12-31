@@ -28398,6 +28398,123 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func duplicateMergerProducesIdenticalGroupsWithAndWithoutScanCache() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    let cardA = makeTestCNContact(
+      givenName: "Katherine",
+      familyName: "Johnson",
+      phones: [
+        (label: CNLabelWork, value: "+1 (415) 555-0142"),
+        (label: CNLabelHome, value: "415-555-0199"),
+      ],
+      emails: [(label: CNLabelWork, value: "katherine@nasa.gov")]
+    )
+    let cardB = makeTestCNContact(
+      givenName: "Katherine",
+      familyName: "Johnson",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "+1 415-555-0142"),
+        (label: CNLabelOther, value: "+1 415-555-0199"),
+      ]
+    )
+    let seededA = cardA.phoneNumbers.map {
+      Contact(
+        deviceContact: cardA,
+        devicePhoneNumber: $0,
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+    }
+    let seededB = cardB.phoneNumbers.map {
+      Contact(
+        deviceContact: cardB,
+        devicePhoneNumber: $0,
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+    }
+    let profile = AddressBookCountryProfile.build(
+      from: seededA + seededB,
+      additionalDeviceContacts: [cardA, cardB]
+    )
+    let matchingCache = ContactScanCache(
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      profile: profile,
+      seededPhoneContacts: seededA + seededB,
+      phoneNumberUtility: utility
+    )
+    let mismatchedCache = ContactScanCache(
+      defaultRegionCode: "GB",
+      pinnedRegionCodes: [],
+      profile: profile,
+      seededPhoneContacts: seededA + seededB,
+      phoneNumberUtility: utility
+    )
+
+    let uncachedGroups = DuplicateDetector.detectGroups(
+      from: [cardA, cardB],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: profile,
+      phoneNumberUtility: utility
+    )
+    let cachedGroups = DuplicateDetector.detectGroups(
+      from: [cardA, cardB],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: profile,
+      phoneNumberUtility: utility,
+      scanCache: matchingCache
+    )
+    #expect(uncachedGroups.count == 1)
+    #expect(cachedGroups.count == 1)
+
+    let uncachedGroup = try #require(uncachedGroups.first)
+    let cachedGroup = try #require(cachedGroups.first)
+    #expect(cachedGroup.id == uncachedGroup.id)
+    #expect(cachedGroup.confidence == uncachedGroup.confidence)
+    #expect(cachedGroup.reason == uncachedGroup.reason)
+    #expect(cachedGroup.confirmationSignature == uncachedGroup.confirmationSignature)
+    #expect(
+      cachedGroup.mergedPreview.phones.map(\.value)
+        == uncachedGroup.mergedPreview.phones.map(\.value)
+    )
+
+    let directUncached = ContactMerger.makeDuplicateGroup(
+      from: [cardA, cardB],
+      reason: "Shared phone number",
+      confidence: .high,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: profile,
+      phoneNumberUtility: utility
+    )
+    let directCached = ContactMerger.makeDuplicateGroup(
+      from: [cardA, cardB],
+      reason: "Shared phone number",
+      confidence: .high,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: profile,
+      phoneNumberUtility: utility,
+      scanCache: matchingCache
+    )
+    let directMismatched = ContactMerger.makeDuplicateGroup(
+      from: [cardA, cardB],
+      reason: "Shared phone number",
+      confidence: .high,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: profile,
+      phoneNumberUtility: utility,
+      scanCache: mismatchedCache
+    )
+    #expect(directCached.confirmationSignature == directUncached.confirmationSignature)
+    #expect(directMismatched.confirmationSignature == directUncached.confirmationSignature)
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,
