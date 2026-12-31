@@ -614,9 +614,14 @@ final class ContactListViewModel {
   }
 
   private func rebuildContactsNeedingFormatting(from source: [Contact]) {
+    let hasIgnoredDigests = !ignoredDigests.isEmpty
     contactsNeedingFormatting = source.filter { contact in
       if !contact.needsFormatting() {
         return false
+      }
+
+      if !hasIgnoredDigests {
+        return true
       }
 
       let digest = Self.makeIgnoreDigest(
@@ -3421,8 +3426,14 @@ final class ContactListViewModel {
       }
     }
 
+    let hasIgnoredDigests = !ignoredDigests.isEmpty
     var visibleFormatContacts: [Contact] = []
     for contact in stagedValid where contact.needsFormatting() {
+      if !hasIgnoredDigests {
+        visibleFormatContacts.append(contact)
+        continue
+      }
+
       let digest = Self.makeIgnoreDigest(
         category: .formatNumbers,
         targetID: contact.id,
@@ -3449,6 +3460,11 @@ final class ContactListViewModel {
 
     var visibleCountryItems: [CountryCodeItem] = []
     for item in countryItems {
+      if !hasIgnoredDigests {
+        visibleCountryItems.append(item)
+        continue
+      }
+
       let digest = Self.makeIgnoreDigest(
         category: .countryCodes,
         targetID: item.id,
@@ -3472,6 +3488,11 @@ final class ContactListViewModel {
 
     var visibleDuplicates: [DuplicateGroup] = []
     for group in duplicates {
+      if !hasIgnoredDigests {
+        visibleDuplicates.append(group)
+        continue
+      }
+
       let digest = Self.makeIgnoreDigest(
         category: .duplicates,
         targetID: group.id,
@@ -3496,6 +3517,15 @@ final class ContactListViewModel {
     var visibleInvalids: [Contact] = []
     var visibleInvalidMap: [String: InvalidNumberItem] = [:]
     for contact in invalids {
+      if !hasIgnoredDigests {
+        visibleInvalids.append(contact)
+        if let analyzed = precomputedInvalidMap[contact.id] {
+          visibleInvalidMap[contact.id] = analyzed
+        }
+
+        continue
+      }
+
       let digest = Self.makeIgnoreDigest(
         category: .invalidContacts,
         targetID: contact.id,
@@ -3523,6 +3553,11 @@ final class ContactListViewModel {
 
     var visiblePolish: [CardPolishItem] = []
     for item in polishItems {
+      if !hasIgnoredDigests {
+        visiblePolish.append(item)
+        continue
+      }
+
       let digest = Self.makeIgnoreDigest(
         category: .cardPolish,
         targetID: item.id,
@@ -3546,6 +3581,11 @@ final class ContactListViewModel {
 
     var visibleIncomplete: [IncompleteCardItem] = []
     for item in incompleteItems {
+      if !hasIgnoredDigests {
+        visibleIncomplete.append(item)
+        continue
+      }
+
       let digest = Self.makeIgnoreDigest(
         category: .incompleteCards,
         targetID: item.id,
@@ -3734,13 +3774,17 @@ final class ContactListViewModel {
             if streamProgressively {
               progressiveValidBatch.append(contact)
               if contact.needsFormatting() {
-                let digest = Self.makeIgnoreDigest(
-                  category: .formatNumbers,
-                  targetID: contact.id,
-                  signature: contact.phoneNumber
-                )
-                if !ignoredDigests.contains(digest) {
+                if ignoredDigests.isEmpty {
                   progressiveFormatBatch.append(contact)
+                } else {
+                  let digest = Self.makeIgnoreDigest(
+                    category: .formatNumbers,
+                    targetID: contact.id,
+                    signature: contact.phoneNumber
+                  )
+                  if !ignoredDigests.contains(digest) {
+                    progressiveFormatBatch.append(contact)
+                  }
                 }
               }
             }
