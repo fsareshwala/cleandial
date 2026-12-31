@@ -4603,6 +4603,11 @@ struct CleanupEnhancementsTests {
     #expect(cancelledSnapshot != nil)
     viewModel.cancelSingleDuplicateMergeConfirmation()
     #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == nil)
+    // Repeated cancellation is idempotent.
+    viewModel.cancelSingleDuplicateMergeConfirmation()
+    #expect(!viewModel.hasPendingSingleMergeConfirmation)
+    #expect(viewModel.pendingSingleMergeTarget == nil)
     await viewModel.confirmPendingSingleDuplicateMerge()
     #expect(store.mergedBatches.isEmpty)
 

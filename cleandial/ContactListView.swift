@@ -1607,6 +1607,7 @@ struct ContactListView: View {
 
   private func executeConfirmedSingleGroupMerge() {
     guard !isOperationInProgress && !viewModel.isBusy else {
+      viewModel.cancelSingleDuplicateMergeConfirmation()
       return
     }
 
