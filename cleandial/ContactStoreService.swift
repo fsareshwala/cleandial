@@ -1856,7 +1856,113 @@ struct ContactStoreService: ContactStoreProviding {
     in backend: any UndoStoreBackend
   ) -> SaveOperationResult {
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    let baseFetchKeys = bulkEnumerationKeys()
+    let photoFetchKeys = baseFetchKeys + [CNContactImageDataKey as any CNKeyDescriptor]
     let validContainers = backend.validContainerIdentifiers()
+    var prefetchedSurvivorsWithoutPhoto: [String: CNContact] = [:]
+    var prefetchedSurvivorsWithPhoto: [String: CNContact] = [:]
+    var prefetchedSurvivorQueryIDs: Set<String> = []
+    var prefetchedExistingByID: [String: CNContact] = [:]
+    var prefetchedExistenceQueryIDs: Set<String> = []
+    var mutatedIDs: Set<String> = []
+
+    if backend.supportsBatchedOperations && merges.count > 1 {
+      var survivorFrequency: [String: Int] = [:]
+      var absorbedMergeCountByID: [String: Int] = [:]
+      for merge in merges {
+        survivorFrequency[merge.survivorTargetIdentifier, default: 0] += 1
+        var seenInMerge: Set<String> = []
+        for item in merge.absorbedSnapshots {
+          if seenInMerge.insert(item.activeContactIdentifier).inserted {
+            absorbedMergeCountByID[item.activeContactIdentifier, default: 0] += 1
+          }
+
+          if item.contact.identifier != item.activeContactIdentifier {
+            if seenInMerge.insert(item.contact.identifier).inserted {
+              absorbedMergeCountByID[item.contact.identifier, default: 0] += 1
+            }
+          }
+        }
+      }
+
+      var survivorIDsWithoutPhoto: [String] = []
+      var survivorIDsWithPhoto: [String] = []
+      for merge in merges {
+        let survivorID = merge.survivorTargetIdentifier
+        guard
+          survivorFrequency[survivorID] == 1,
+          absorbedMergeCountByID[survivorID] == nil
+        else {
+          continue
+        }
+
+        if merge.photoWasDonated {
+          survivorIDsWithPhoto.append(survivorID)
+        } else {
+          survivorIDsWithoutPhoto.append(survivorID)
+        }
+
+        prefetchedSurvivorQueryIDs.insert(survivorID)
+      }
+
+      if !survivorIDsWithoutPhoto.isEmpty {
+        prefetchedSurvivorsWithoutPhoto = backend.fetchStoredContacts(
+          withIdentifiers: survivorIDsWithoutPhoto,
+          keysToFetch: baseFetchKeys
+        )
+      }
+
+      if !survivorIDsWithPhoto.isEmpty {
+        prefetchedSurvivorsWithPhoto = backend.fetchStoredContacts(
+          withIdentifiers: survivorIDsWithPhoto,
+          keysToFetch: photoFetchKeys
+        )
+      }
+
+      var allExistenceIDs: [String] = []
+      for merge in merges {
+        let survivorID = merge.survivorTargetIdentifier
+        if prefetchedSurvivorQueryIDs.contains(survivorID) {
+          let prefetchedSurvivor: CNContact?
+          if merge.photoWasDonated {
+            prefetchedSurvivor = prefetchedSurvivorsWithPhoto[survivorID]
+          } else {
+            prefetchedSurvivor = prefetchedSurvivorsWithoutPhoto[survivorID]
+          }
+
+          if prefetchedSurvivor == nil {
+            continue
+          }
+        }
+
+        for item in merge.absorbedSnapshots {
+          let activeID = item.activeContactIdentifier
+          if survivorFrequency[activeID] == nil,
+            absorbedMergeCountByID[activeID] == 1,
+            prefetchedExistenceQueryIDs.insert(activeID).inserted
+          {
+            allExistenceIDs.append(activeID)
+          }
+
+          let originalID = item.contact.identifier
+          if originalID != activeID,
+            survivorFrequency[originalID] == nil,
+            absorbedMergeCountByID[originalID] == 1,
+            prefetchedExistenceQueryIDs.insert(originalID).inserted
+          {
+            allExistenceIDs.append(originalID)
+          }
+        }
+      }
+
+      if !allExistenceIDs.isEmpty {
+        prefetchedExistingByID = backend.fetchStoredContacts(
+          withIdentifiers: allExistenceIDs,
+          keysToFetch: idOnlyKeys
+        )
+      }
+    }
+
     var succeeded = 0
     var failed = 0
     var missingTargets = 0
@@ -1865,20 +1971,34 @@ struct ContactStoreService: ContactStoreProviding {
 
     for merge in merges {
       autoreleasepool {
-        var fetchKeys = bulkEnumerationKeys()
+        let fetchKeys: [any CNKeyDescriptor]
         if merge.photoWasDonated {
-          fetchKeys.append(CNContactImageDataKey as any CNKeyDescriptor)
+          fetchKeys = photoFetchKeys
+        } else {
+          fetchKeys = baseFetchKeys
         }
 
-        guard
-          let liveSurvivor = backend.fetchStoredContact(
+        let liveSurvivorCandidate: CNContact?
+        if prefetchedSurvivorQueryIDs.contains(merge.survivorTargetIdentifier),
+          !mutatedIDs.contains(merge.survivorTargetIdentifier)
+        {
+          if merge.photoWasDonated {
+            liveSurvivorCandidate = prefetchedSurvivorsWithPhoto[merge.survivorTargetIdentifier]
+          } else {
+            liveSurvivorCandidate = prefetchedSurvivorsWithoutPhoto[merge.survivorTargetIdentifier]
+          }
+        } else {
+          liveSurvivorCandidate = backend.fetchStoredContact(
             withIdentifier: merge.survivorTargetIdentifier,
             keysToFetch: fetchKeys
           )
-        else {
+        }
+
+        guard let liveSurvivor = liveSurvivorCandidate else {
           let recreatedOnlyOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
           for (oldID, newID) in recreatedOnlyOutcome.recreatedIdentifierMap {
             combinedRecreatedMap[oldID] = newID
+            mutatedIDs.insert(newID)
           }
 
           if recreatedOnlyOutcome.failedCount > 0 {
@@ -1911,17 +2031,33 @@ struct ContactStoreService: ContactStoreProviding {
         if backend.supportsBatchedOperations && !merge.absorbedSnapshots.isEmpty {
           var existenceIDs: [String] = []
           existenceIDs.reserveCapacity(merge.absorbedSnapshots.count * 2)
+          var canUsePrefetch = !prefetchedExistenceQueryIDs.isEmpty
           for item in merge.absorbedSnapshots {
-            existenceIDs.append(item.activeContactIdentifier)
-            if item.contact.identifier != item.activeContactIdentifier {
-              existenceIDs.append(item.contact.identifier)
+            let activeID = item.activeContactIdentifier
+            existenceIDs.append(activeID)
+            if !prefetchedExistenceQueryIDs.contains(activeID) || mutatedIDs.contains(activeID) {
+              canUsePrefetch = false
+            }
+
+            let originalID = item.contact.identifier
+            if originalID != activeID {
+              existenceIDs.append(originalID)
+              if !prefetchedExistenceQueryIDs.contains(originalID)
+                || mutatedIDs.contains(originalID)
+              {
+                canUsePrefetch = false
+              }
             }
           }
 
-          existingByID = backend.fetchStoredContacts(
-            withIdentifiers: existenceIDs,
-            keysToFetch: idOnlyKeys
-          )
+          if canUsePrefetch {
+            existingByID = prefetchedExistingByID
+          } else {
+            existingByID = backend.fetchStoredContacts(
+              withIdentifiers: existenceIDs,
+              keysToFetch: idOnlyKeys
+            )
+          }
         } else {
           existingByID = [:]
         }
@@ -1982,6 +2118,7 @@ struct ContactStoreService: ContactStoreProviding {
 
           for (idx, item) in missingAbsorbed.enumerated() where idx < mintedIDs.count {
             let mintedID = mintedIDs[idx]
+            mutatedIDs.insert(mintedID)
             recordRecreatedIdentifier(
               mintedID,
               for: item,
@@ -2001,13 +2138,17 @@ struct ContactStoreService: ContactStoreProviding {
             )
             if !unifiedID.isEmpty && unifiedID != sourceTargetID {
               atomicRecreatedMap[sourceTargetID] = unifiedID
+              mutatedIDs.insert(unifiedID)
             }
           }
 
           for (oldID, newID) in atomicRecreatedMap {
             combinedRecreatedMap[oldID] = newID
+            mutatedIDs.insert(newID)
           }
 
+          mutatedIDs.insert(merge.survivorTargetIdentifier)
+          mutatedIDs.insert(merge.originalSurvivor.identifier)
           didCompleteAtomically = true
         } catch {
           didCompleteAtomically = false
@@ -2019,6 +2160,7 @@ struct ContactStoreService: ContactStoreProviding {
           let recreatedOutcome = recreateContacts(merge.absorbedSnapshots, in: backend)
           for (oldID, newID) in recreatedOutcome.recreatedIdentifierMap {
             combinedRecreatedMap[oldID] = newID
+            mutatedIDs.insert(newID)
           }
 
           guard recreatedOutcome.failedCount == 0 else {
@@ -2029,6 +2171,8 @@ struct ContactStoreService: ContactStoreProviding {
           applyMergeUndoFields(from: originalMutable, merge: merge, to: fallbackSurvivorMutable)
           do {
             try backend.updateContact(fallbackSurvivorMutable)
+            mutatedIDs.insert(merge.survivorTargetIdentifier)
+            mutatedIDs.insert(merge.originalSurvivor.identifier)
           } catch {
             failed += 1
             return

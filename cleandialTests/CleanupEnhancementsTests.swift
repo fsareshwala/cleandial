@@ -33291,4 +33291,285 @@ struct DeferredThumbnailFetchTests {
     #expect(pool == ["CA", "JP", "US", "FR", "GB", "AU", "DE"])
     #expect(AddressBookCountryProfile.empty.detectedRegionsSorted.isEmpty)
   }
+
+  @Test("revertMerges prefetches disjoint survivors by key set and skips overlapping IDs")
+  func revertMergesPrefetchesDisjointMergesAndHandlesOverlaps() {
+    final class PrefetchTrackingUndoBackend: UndoStoreBackend {
+      let batched: Bool
+      var storedContactsByID: [String: CNContact] = [:]
+      var singleFetchCalls: [(id: String, hasImageKey: Bool)] = []
+      var batchFetchCalls: [(ids: [String], hasImageKey: Bool, isIDOnly: Bool)] = []
+
+      var supportsBatchedOperations: Bool {
+        return batched
+      }
+
+      init(batched: Bool) {
+        self.batched = batched
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        let stringKeys = keysToFetch.compactMap { $0 as? String }
+        singleFetchCalls.append(
+          (id: identifier, hasImageKey: stringKeys.contains(CNContactImageDataKey))
+        )
+        return storedContactsByID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        let stringKeys = keysToFetch.compactMap { $0 as? String }
+        let isIDOnly = stringKeys == [CNContactIdentifierKey]
+        batchFetchCalls.append(
+          (
+            ids: identifiers,
+            hasImageKey: stringKeys.contains(CNContactImageDataKey),
+            isIDOnly: isIDOnly
+          )
+        )
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = storedContactsByID[identifier] {
+            results[identifier] = contact
+          }
+        }
+
+        return results
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        let newID = "recreated-\(UUID().uuidString)"
+        storedContactsByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        storedContactsByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        var minted: [String] = []
+        for addition in additions {
+          minted.append(
+            try addContact(
+              addition.mutable,
+              toContainerWithIdentifier: addition.containerIdentifier
+            )
+          )
+        }
+
+        try updateContact(survivorMutable)
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let survivorPlain = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Plain",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0111")]
+    )
+    let survivorPhoto = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Photo",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0112")]
+    )
+    let survivorMissing = makeTestCNContact(
+      givenName: "Alan",
+      familyName: "Missing",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0113")]
+    )
+    let absorbedExisting = makeTestCNContact(
+      givenName: "Absorbed",
+      familyName: "Existing",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0121")]
+    )
+    let absorbedMissing = makeTestCNContact(
+      givenName: "Absorbed",
+      familyName: "Missing",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0122")]
+    )
+    let absorbedForMissingSurvivor = makeTestCNContact(
+      givenName: "Absorbed",
+      familyName: "Orphan",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0123")]
+    )
+
+    let mergePlain = MergeGroupUndoSnapshot(
+      originalSurvivor: survivorPlain,
+      survivorTargetIdentifier: survivorPlain.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedExisting,
+          activeContactIdentifier: "existing-active",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+    let mergePhoto = MergeGroupUndoSnapshot(
+      originalSurvivor: survivorPhoto,
+      survivorTargetIdentifier: survivorPhoto.identifier,
+      originalSurvivorImageData: Data([0x01, 0x02]),
+      survivorOriginallyHadPhoto: true,
+      photoWasDonated: true,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedMissing,
+          activeContactIdentifier: "missing-active",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+    let mergeMissing = MergeGroupUndoSnapshot(
+      originalSurvivor: survivorMissing,
+      survivorTargetIdentifier: survivorMissing.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedForMissingSurvivor,
+          activeContactIdentifier: "orphan-active",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+
+    // 1. Disjoint batched multi-merge: 0 single fetches, 2 survivor batch fetches (no-photo / photo),
+    //    1 prefetched existence batch fetch (skipping missing survivor's absorbed IDs), plus
+    //    recreateContacts's own existence fetch for the missing survivor.
+    let disjointBackend = PrefetchTrackingUndoBackend(batched: true)
+    disjointBackend.storedContactsByID[survivorPlain.identifier] = survivorPlain
+    disjointBackend.storedContactsByID[survivorPhoto.identifier] = survivorPhoto
+    disjointBackend.storedContactsByID["existing-active"] = absorbedExisting
+
+    let disjointResult = ContactStoreService.revertMerges(
+      [mergePlain, mergePhoto, mergeMissing],
+      in: disjointBackend
+    )
+    #expect(disjointResult.succeededCount == 3)
+    #expect(disjointResult.failedCount == 0)
+    #expect(disjointResult.recreatedIdentifierMap[absorbedExisting.identifier] == "existing-active")
+    #expect(disjointResult.recreatedIdentifierMap[absorbedMissing.identifier] != nil)
+    #expect(disjointResult.recreatedIdentifierMap[absorbedForMissingSurvivor.identifier] != nil)
+    #expect(disjointBackend.singleFetchCalls.isEmpty)
+    #expect(disjointBackend.batchFetchCalls.count == 4)
+    #expect(disjointBackend.batchFetchCalls[0].hasImageKey == false)
+    #expect(disjointBackend.batchFetchCalls[0].isIDOnly == false)
+    #expect(
+      Set(disjointBackend.batchFetchCalls[0].ids)
+        == Set([survivorPlain.identifier, survivorMissing.identifier])
+    )
+    #expect(disjointBackend.batchFetchCalls[1].hasImageKey == true)
+    #expect(disjointBackend.batchFetchCalls[1].isIDOnly == false)
+    #expect(disjointBackend.batchFetchCalls[1].ids == [survivorPhoto.identifier])
+    #expect(disjointBackend.batchFetchCalls[2].isIDOnly == true)
+    #expect(
+      Set(disjointBackend.batchFetchCalls[2].ids)
+        == Set([
+          "existing-active",
+          absorbedExisting.identifier,
+          "missing-active",
+          absorbedMissing.identifier,
+        ])
+    )
+    #expect(disjointBackend.batchFetchCalls[3].isIDOnly == true)
+    #expect(
+      Set(disjointBackend.batchFetchCalls[3].ids)
+        == Set(["orphan-active", absorbedForMissingSurvivor.identifier])
+    )
+
+    // 2. Overlapping ID between merge survivor and another merge's absorbed snapshot skips prefetch
+    //    for the overlapping ID so both merges fetch fresh state.
+    let overlapBackend = PrefetchTrackingUndoBackend(batched: true)
+    overlapBackend.storedContactsByID[survivorPlain.identifier] = survivorPlain
+    overlapBackend.storedContactsByID[survivorPhoto.identifier] = survivorPhoto
+
+    let overlapMerge = MergeGroupUndoSnapshot(
+      originalSurvivor: survivorPhoto,
+      survivorTargetIdentifier: survivorPhoto.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: true,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: survivorPlain,
+          activeContactIdentifier: survivorPlain.identifier,
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+    let overlapResult = ContactStoreService.revertMerges(
+      [mergePlain, overlapMerge],
+      in: overlapBackend
+    )
+    #expect(overlapResult.succeededCount == 2)
+    #expect(overlapResult.failedCount == 0)
+    #expect(overlapBackend.singleFetchCalls.map(\.id) == [survivorPlain.identifier])
+    #expect(overlapBackend.singleFetchCalls[0].hasImageKey == false)
+    #expect(
+      overlapBackend.batchFetchCalls.contains(where: { call in
+        return call.isIDOnly && Set(call.ids) == Set([survivorPlain.identifier])
+      })
+    )
+
+    // 3. Non-batched backend skips all batch prefetch calls.
+    let unbatchedBackend = PrefetchTrackingUndoBackend(batched: false)
+    unbatchedBackend.storedContactsByID[survivorPlain.identifier] = survivorPlain
+    unbatchedBackend.storedContactsByID[survivorPhoto.identifier] = survivorPhoto
+    unbatchedBackend.storedContactsByID["existing-active"] = absorbedExisting
+
+    let unbatchedResult = ContactStoreService.revertMerges(
+      [mergePlain, mergePhoto],
+      in: unbatchedBackend
+    )
+    #expect(unbatchedResult.succeededCount == 2)
+    #expect(unbatchedResult.failedCount == 0)
+    #expect(unbatchedBackend.batchFetchCalls.isEmpty)
+    #expect(
+      unbatchedBackend.singleFetchCalls.contains(where: { call in
+        return call.id == survivorPhoto.identifier && call.hasImageKey
+      })
+    )
+  }
 }
