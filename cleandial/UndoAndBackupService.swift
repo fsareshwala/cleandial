@@ -295,7 +295,8 @@ enum VCardBackupExporter {
   /// instead of bulk full-resolution images to keep peak memory low.
   static func makeVCardData(
     from contacts: [CNContact],
-    chunkSize: Int = 50
+    chunkSize: Int = 50,
+    thumbnailProvider: ((Set<String>) -> [String: Data])? = nil
   ) throws -> Data {
     guard !contacts.isEmpty else {
       return Data()
@@ -312,11 +313,28 @@ enum VCardBackupExporter {
       let slice = contacts[startIndex..<endIndex]
 
       try autoreleasepool {
+        var chunkThumbnails: [String: Data] = [:]
+        if let thumbnailProvider {
+          var neededIDs: Set<String> = []
+          for source in slice where ContactStoreService.needsThumbnailFetch(for: source) {
+            if !hasNonEmptyFullImageData(source) {
+              neededIDs.insert(source.identifier)
+            }
+          }
+
+          if !neededIDs.isEmpty {
+            chunkThumbnails = thumbnailProvider(neededIDs)
+          }
+        }
+
         var sanitizedBatch: [CNContact] = []
         sanitizedBatch.reserveCapacity(slice.count)
 
         for source in slice {
-          let sanitized = makeSanitizedExportContact(from: source)
+          let sanitized = makeSanitizedExportContact(
+            from: source,
+            explicitImageData: chunkThumbnails[source.identifier]
+          )
           if sanitized.areKeysAvailable([vcardRequired]) {
             sanitizedBatch.append(sanitized)
           }
@@ -470,8 +488,26 @@ enum VCardBackupExporter {
     return fresh
   }
 
-  private static func makeSanitizedExportContact(from source: CNContact) -> CNContact {
-    let mutable = makeFreshMutableContact(from: source, includeThumbnailFallback: true)
+  private static func hasNonEmptyFullImageData(_ source: CNContact) -> Bool {
+    if source.isKeyAvailable(CNContactImageDataKey),
+      let fullImage = source.imageData,
+      !fullImage.isEmpty
+    {
+      return true
+    }
+
+    return false
+  }
+
+  private static func makeSanitizedExportContact(
+    from source: CNContact,
+    explicitImageData: Data? = nil
+  ) -> CNContact {
+    let mutable = makeFreshMutableContact(
+      from: source,
+      explicitImageData: explicitImageData,
+      includeThumbnailFallback: true
+    )
     if let copied = mutable.copy() as? CNContact {
       return copied
     }

@@ -31023,3 +31023,359 @@ struct BatchedSaveRequestTests {
     #expect(secondCopy.phoneNumbers.first?.identifier == phone.identifier)
   }
 }
+
+// MARK: - Deferred Thumbnail Image Fetch Tests
+
+@Suite("Deferred Thumbnail Image Fetch")
+struct DeferredThumbnailFetchTests {
+  private static func makeMinimalBulkKeys(includeThumbnail: Bool) -> Set<String> {
+    var keys: Set<String> = [
+      CNContactTypeKey,
+      CNContactGivenNameKey,
+      CNContactFamilyNameKey,
+      CNContactPhoneNumbersKey,
+      CNContactEmailAddressesKey,
+      CNContactImageDataAvailableKey,
+    ]
+    if includeThumbnail {
+      keys.insert(CNContactThumbnailImageDataKey)
+    }
+
+    return keys
+  }
+
+  private static func makeSpyContact(
+    id: String,
+    givenName: String,
+    familyName: String,
+    phone: String,
+    imageDataAvailable: Bool,
+    thumbnailImageData: Data? = nil,
+    includeThumbnailKey: Bool = false
+  ) -> (contact: CNMutableContact, recorder: PartialKeyViolationRecorder) {
+    let recorder = PartialKeyViolationRecorder()
+    var backing = PartialKeyContactBacking()
+    backing.contactType = .person
+    backing.givenName = givenName
+    backing.familyName = familyName
+    backing.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: phone)
+      )
+    ]
+    backing.imageDataAvailable = imageDataAvailable
+    backing.thumbnailImageData = thumbnailImageData
+    let keys = makeMinimalBulkKeys(includeThumbnail: includeThumbnailKey)
+    let contact = PartialKeySpyMutableContact(
+      customIdentifier: id,
+      availableKeys: keys,
+      backing: backing,
+      recorder: recorder
+    )
+    return (contact, recorder)
+  }
+
+  private static func makeThumbnailSpy(
+    id: String,
+    data: Data?
+  ) -> CNMutableContact {
+    let recorder = PartialKeyViolationRecorder()
+    var backing = PartialKeyContactBacking()
+    backing.thumbnailImageData = data
+    return PartialKeySpyMutableContact(
+      customIdentifier: id,
+      availableKeys: Set([CNContactIdentifierKey, CNContactThumbnailImageDataKey]),
+      backing: backing,
+      recorder: recorder
+    )
+  }
+
+  @Test("bulkEnumerationKeys excludes CNContactThumbnailImageDataKey while keeping availability")
+  func bulkEnumerationKeysDeferThumbnailPayload() {
+    let keys = ContactStoreService.bulkEnumerationKeys()
+    let stringKeys = keys.compactMap { descriptor in
+      return descriptor as? String
+    }
+
+    #expect(stringKeys.contains(CNContactImageDataAvailableKey))
+    #expect(!stringKeys.contains(CNContactThumbnailImageDataKey))
+    #expect(!stringKeys.contains(CNContactImageDataKey))
+    #expect(!stringKeys.contains(CNContactNoteKey))
+  }
+
+  @Test("fetchThumbnailImageData prefers non-unified constituents and falls back to unified")
+  func fetchThumbnailImageDataConstituentFirstWithUnifiedFallback() {
+    let thumbA = Data([0x89, 0x50, 0x4E, 0x47, 0x01])
+    let thumbB = Data([0x89, 0x50, 0x4E, 0x47, 0x02])
+    var nonUnifiedCalls: [[String]] = []
+    var unifiedCalls: [[String]] = []
+
+    let result = ContactStoreService.fetchThumbnailImageData(
+      forContactIdentifiers: Set(["constituent-a", "unified-b", "no-photo-c"]),
+      chunkSize: 50,
+      fetchNonUnified: { ids, keys in
+        nonUnifiedCalls.append(ids.sorted())
+        let stringKeys = keys.compactMap { $0 as? String }
+        #expect(stringKeys.contains(CNContactThumbnailImageDataKey))
+        return [
+          Self.makeThumbnailSpy(id: "constituent-a", data: thumbA),
+          Self.makeThumbnailSpy(id: "no-photo-c", data: nil),
+        ]
+      },
+      fetchUnified: { ids, _ in
+        unifiedCalls.append(ids.sorted())
+        return [
+          Self.makeThumbnailSpy(id: "unified-b", data: thumbB)
+        ]
+      }
+    )
+
+    #expect(nonUnifiedCalls.count == 1)
+    #expect(unifiedCalls == [["unified-b"]])
+    #expect(result["constituent-a"] == thumbA)
+    #expect(result["unified-b"] == thumbB)
+    #expect(result["no-photo-c"] == nil)
+  }
+
+  @Test("Lazy thumbnail hydration preserves duplicate confirmationSignature photo-swap invalidation")
+  func duplicateConfirmationSignatureHydratesAndPreservesAcrossRebuild() {
+    let photoV1 = Data([0x89, 0x50, 0x4E, 0x47, 0xAA])
+    let photoV2 = Data([0x89, 0x50, 0x4E, 0x47, 0xBB])
+
+    let card1Deferred = Self.makeSpyContact(
+      id: "dup-1",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0100",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let card2Deferred = Self.makeSpyContact(
+      id: "dup-2",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0100",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+
+    let card1Eager = Self.makeSpyContact(
+      id: "dup-1",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0100",
+      imageDataAvailable: true,
+      thumbnailImageData: photoV1,
+      includeThumbnailKey: true
+    )
+    let card2Eager = Self.makeSpyContact(
+      id: "dup-2",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0100",
+      imageDataAvailable: false,
+      includeThumbnailKey: true
+    )
+
+    var requestedIDs: [Set<String>] = []
+    let groupsV1 = DuplicateDetector.detectGroups(
+      from: [card1Deferred.contact, card2Deferred.contact],
+      defaultRegionCode: "US",
+      thumbnailDataProvider: { ids in
+        requestedIDs.append(ids)
+        return ["dup-1": photoV1]
+      }
+    )
+    let groupsEager = DuplicateDetector.detectGroups(
+      from: [card1Eager.contact, card2Eager.contact],
+      defaultRegionCode: "US"
+    )
+    let groupsV2 = DuplicateDetector.detectGroups(
+      from: [card1Deferred.contact, card2Deferred.contact],
+      defaultRegionCode: "US",
+      thumbnailDataProvider: { _ in
+        return ["dup-1": photoV2]
+      }
+    )
+
+    #expect(requestedIDs == [Set(["dup-1"])])
+    #expect(groupsV1.count == 1)
+    #expect(groupsEager.count == 1)
+    #expect(groupsV2.count == 1)
+    #expect(groupsV1[0].confirmationSignature == groupsEager[0].confirmationSignature)
+    #expect(groupsV1[0].confirmationSignature != groupsV2[0].confirmationSignature)
+    #expect(card1Deferred.recorder.violations.isEmpty)
+    #expect(card2Deferred.recorder.violations.isEmpty)
+
+    var customization = DuplicateMergeCustomization()
+    customization.preferredSurvivorID = "dup-2"
+    let rebuiltV1 = ContactMerger.rebuildDuplicateGroup(
+      groupsV1[0],
+      with: customization,
+      defaultRegionCode: "US"
+    )
+    let rebuiltEager = ContactMerger.rebuildDuplicateGroup(
+      groupsEager[0],
+      with: customization,
+      defaultRegionCode: "US"
+    )
+    #expect(rebuiltV1.confirmationSignature == rebuiltEager.confirmationSignature)
+    #expect(rebuiltV1.hydratedThumbnails["dup-1"] == photoV1)
+  }
+
+  @Test("Lazy thumbnail hydration preserves nameless incomplete stateSignature photo-swap invalidation")
+  func namelessStateSignatureHydratesOnlyNamelessCardsWithPhotos() {
+    let photoV1 = Data([0xFF, 0xD8, 0xFF, 0x01])
+    let photoV2 = Data([0xFF, 0xD8, 0xFF, 0x02])
+
+    let namelessDeferred = Self.makeSpyContact(
+      id: "nameless-1",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let completeWithPhoto = Self.makeSpyContact(
+      id: "complete-1",
+      givenName: "Grace",
+      familyName: "Hopper",
+      phone: "+1 415-555-0123",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let namelessEager = Self.makeSpyContact(
+      id: "nameless-1",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      thumbnailImageData: photoV1,
+      includeThumbnailKey: true
+    )
+
+    var requestedIDs: [Set<String>] = []
+    let itemsV1 = IncompleteCardsEngine.detectItems(
+      from: [namelessDeferred.contact, completeWithPhoto.contact],
+      thumbnailDataProvider: { ids in
+        requestedIDs.append(ids)
+        return ["nameless-1": photoV1]
+      }
+    )
+    let itemsEager = IncompleteCardsEngine.detectItems(
+      from: [namelessEager.contact]
+    )
+    let itemsV2 = IncompleteCardsEngine.detectItems(
+      from: [namelessDeferred.contact],
+      thumbnailDataProvider: { _ in
+        return ["nameless-1": photoV2]
+      }
+    )
+
+    #expect(requestedIDs == [Set(["nameless-1"])])
+    #expect(itemsV1.count == 1)
+    #expect(itemsEager.count == 1)
+    #expect(itemsV2.count == 1)
+    #expect(itemsV1[0].stateSignature == itemsEager[0].stateSignature)
+    #expect(itemsV1[0].stateSignature != itemsV2[0].stateSignature)
+    #expect(namelessDeferred.recorder.violations.isEmpty)
+    #expect(completeWithPhoto.recorder.violations.isEmpty)
+  }
+
+  private static func makeValidJPEGData(color: UIColor) throws -> Data {
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+    let image = renderer.image { context in
+      color.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+    }
+    return try #require(image.jpegData(compressionQuality: 0.9))
+  }
+
+  @Test("VCardBackupExporter hydrates missing thumbnails per chunk and skips non-photo contacts")
+  func vcardExportHydratesThumbnailsPerChunk() throws {
+    let photoA = try Self.makeValidJPEGData(color: .red)
+    let photoC = try Self.makeValidJPEGData(color: .blue)
+    let photoD = try Self.makeValidJPEGData(color: .green)
+
+    let contactA = Self.makeSpyContact(
+      id: "vcf-a",
+      givenName: "Alice",
+      familyName: "Smith",
+      phone: "+1 415-555-0101",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let contactB = Self.makeSpyContact(
+      id: "vcf-b",
+      givenName: "Bob",
+      familyName: "Jones",
+      phone: "+1 415-555-0102",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+    let contactC = Self.makeSpyContact(
+      id: "vcf-c",
+      givenName: "Carol",
+      familyName: "Ng",
+      phone: "+1 415-555-0103",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let contactD = Self.makeSpyContact(
+      id: "vcf-d",
+      givenName: "Dan",
+      familyName: "Lee",
+      phone: "+1 415-555-0104",
+      imageDataAvailable: true,
+      thumbnailImageData: photoD,
+      includeThumbnailKey: true
+    )
+
+    var chunkRequests: [Set<String>] = []
+    let vcardData = try VCardBackupExporter.makeVCardData(
+      from: [contactA.contact, contactB.contact, contactC.contact, contactD.contact],
+      chunkSize: 2,
+      thumbnailProvider: { ids in
+        chunkRequests.append(ids)
+        var out: [String: Data] = [:]
+        if ids.contains("vcf-a") {
+          out["vcf-a"] = photoA
+        }
+
+        if ids.contains("vcf-c") {
+          out["vcf-c"] = photoC
+        }
+
+        return out
+      }
+    )
+
+    let parsedContacts = try CNContactVCardSerialization.contacts(with: vcardData)
+    let sanitizedA = VCardBackupExporter.makeFreshMutableContact(
+      from: contactA.contact,
+      explicitImageData: photoA,
+      includeThumbnailFallback: true
+    )
+    let sanitizedB = VCardBackupExporter.makeFreshMutableContact(
+      from: contactB.contact,
+      explicitImageData: nil,
+      includeThumbnailFallback: true
+    )
+    let sanitizedD = VCardBackupExporter.makeFreshMutableContact(
+      from: contactD.contact,
+      explicitImageData: nil,
+      includeThumbnailFallback: true
+    )
+
+    #expect(parsedContacts.map(\.givenName) == ["Alice", "Bob", "Carol", "Dan"])
+    #expect(chunkRequests == [Set(["vcf-a"]), Set(["vcf-c"])])
+    #expect(sanitizedA.imageData == photoA)
+    #expect(sanitizedB.imageData == nil)
+    #expect(sanitizedD.imageData == photoD)
+    #expect(contactA.recorder.violations.isEmpty)
+    #expect(contactB.recorder.violations.isEmpty)
+    #expect(contactC.recorder.violations.isEmpty)
+    #expect(contactD.recorder.violations.isEmpty)
+  }
+}

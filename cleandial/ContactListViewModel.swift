@@ -1595,8 +1595,14 @@ final class ContactListViewModel {
     }
 
     do {
+      let storeRef = contactStore
       let exportTask = Task.detached(priority: .userInitiated) {
-        try VCardBackupExporter.makeVCardData(from: snapshotContacts)
+        try VCardBackupExporter.makeVCardData(
+          from: snapshotContacts,
+          thumbnailProvider: { identifiers in
+            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+          }
+        )
       }
       let data = try await withTaskCancellationHandler {
         try await exportTask.value
@@ -3178,7 +3184,10 @@ final class ContactListViewModel {
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
           countryProfile: builtProfile,
-          scanCache: scanCache
+          scanCache: scanCache,
+          thumbnailDataProvider: { identifiers in
+            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+          }
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
           customizations: savedDuplicateCustomizations,
@@ -3202,7 +3211,12 @@ final class ContactListViewModel {
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
 
-        var incomplete = IncompleteCardsEngine.detectItems(from: uniqueDeviceContacts)
+        var incomplete = IncompleteCardsEngine.detectItems(
+          from: uniqueDeviceContacts,
+          thumbnailDataProvider: { identifiers in
+            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+          }
+        )
         Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
         var combinedRawInvalids = explicitInvalidContacts + invalids
@@ -3857,6 +3871,7 @@ final class ContactListViewModel {
     let savedPolishChecks = userCardPolishChecksByID
     let savedIncompleteChecks = userIncompleteChecksByID
     let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
+    let storeRef = contactStore
 
     reevaluationTask = Task { @MainActor in
       defer {
@@ -3909,7 +3924,10 @@ final class ContactListViewModel {
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
           countryProfile: profile,
-          scanCache: scanCache
+          scanCache: scanCache,
+          thumbnailDataProvider: { identifiers in
+            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+          }
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
           customizations: savedDuplicateCustomizations,
@@ -3929,7 +3947,12 @@ final class ContactListViewModel {
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
 
-        var incomplete = IncompleteCardsEngine.detectItems(from: cachedDeviceContacts)
+        var incomplete = IncompleteCardsEngine.detectItems(
+          from: cachedDeviceContacts,
+          thumbnailDataProvider: { identifiers in
+            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+          }
+        )
         Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
         var combinedRawInvalids = cachedExplicitInvalids + unresolvedInvalids

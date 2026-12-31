@@ -182,6 +182,7 @@ protocol ContactStoreProviding: Sendable {
   ) async -> [DeletedContactUndoSnapshot]
   func fetchGroupIdentifiers(forContactIdentifiers identifiers: Set<String>) async -> [String: Set<String>]
   func fetchFullResolutionImageData(for contact: CNContact) async -> Data?
+  func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data]
   @discardableResult
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult
 }
@@ -301,6 +302,10 @@ extension ContactStoreProviding {
     return nil
   }
 
+  func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+    return [:]
+  }
+
   func fetchGroupIdentifiers(
     forContactIdentifiers identifiers: Set<String>
   ) async -> [String: Set<String>] {
@@ -343,9 +348,10 @@ extension ContactStoreProviding {
 struct ContactStoreService: ContactStoreProviding {
   static let shared = ContactStoreService()
 
-  // Note: Never include CNContactNoteKey without com.apple.developer.contacts.notes entitlement,
-  // and omit CNContactViewController.descriptorForRequiredKeys() during bulk enumeration because
-  // it pulls full-resolution image and poster payloads for every contact in the address book.
+  // Note: Never include CNContactNoteKey without com.apple.developer.contacts.notes entitlement.
+  // Defer CNContactViewController.descriptorForRequiredKeys() to detail hydration and defer both
+  // CNContactImageDataKey and CNContactThumbnailImageDataKey to targeted lazy fetches so bulk
+  // enumeration never loads image bytes for every contact in the address book.
   static func bulkEnumerationKeys() -> [any CNKeyDescriptor] {
     return [
       CNContactTypeKey as any CNKeyDescriptor,
@@ -374,9 +380,26 @@ struct ContactStoreService: ContactStoreProviding {
       CNContactNonGregorianBirthdayKey as any CNKeyDescriptor,
       CNContactDatesKey as any CNKeyDescriptor,
       CNContactImageDataAvailableKey as any CNKeyDescriptor,
-      CNContactThumbnailImageDataKey as any CNKeyDescriptor,
       CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
     ]
+  }
+
+  /// Returns true when a contact reports having a photo on disk while its thumbnail payload has
+  /// not yet been fetched.
+  static func needsThumbnailFetch(for contact: CNContact) -> Bool {
+    if !contact.isKeyAvailable(CNContactImageDataAvailableKey) {
+      return false
+    }
+
+    if !contact.imageDataAvailable {
+      return false
+    }
+
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey) {
+      return false
+    }
+
+    return true
   }
 
   func authorizationStatus() -> CNAuthorizationStatus {
@@ -1098,6 +1121,99 @@ struct ContactStoreService: ContactStoreProviding {
         in: store
       )?.imageData
     }.value
+  }
+
+  /// Fetches `CNContactThumbnailImageDataKey` bytes in bounded chunks preferring exact non-unified
+  /// constituent records first and falling back to `unifiedContacts` only for unmatched synthetic
+  /// unified identifiers.
+  static func fetchThumbnailImageData(
+    forContactIdentifiers identifiers: Set<String>,
+    chunkSize: Int = saveBatchChunkSize,
+    fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
+    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [String: Data] {
+    guard !identifiers.isEmpty else {
+      return [:]
+    }
+
+    let thumbKeys: [any CNKeyDescriptor] = [
+      CNContactIdentifierKey as any CNKeyDescriptor,
+      CNContactThumbnailImageDataKey as any CNKeyDescriptor,
+    ]
+    let safeChunkSize = max(1, chunkSize)
+    let orderedIDs = Array(identifiers)
+    var thumbnailsByID: [String: Data] = [:]
+    var startIndex = 0
+
+    while startIndex < orderedIDs.count {
+      let endIndex = min(orderedIDs.count, startIndex + safeChunkSize)
+      let chunkIDs = Array(orderedIDs[startIndex..<endIndex])
+
+      autoreleasepool {
+        var matchedIDs: Set<String> = []
+        let constituentContacts = fetchNonUnified(chunkIDs, thumbKeys)
+        for contact in constituentContacts {
+          matchedIDs.insert(contact.identifier)
+          if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
+            let thumbnailData = contact.thumbnailImageData,
+            !thumbnailData.isEmpty
+          {
+            thumbnailsByID[contact.identifier] = thumbnailData
+          }
+        }
+
+        let remainingIDs = chunkIDs.filter { identifier in
+          if matchedIDs.contains(identifier) {
+            return false
+          } else {
+            return true
+          }
+        }
+
+        if !remainingIDs.isEmpty {
+          let unifiedContacts = fetchUnified(remainingIDs, thumbKeys)
+          for contact in unifiedContacts {
+            if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
+              let thumbnailData = contact.thumbnailImageData,
+              !thumbnailData.isEmpty
+            {
+              thumbnailsByID[contact.identifier] = thumbnailData
+            }
+          }
+        }
+      }
+
+      startIndex = endIndex
+    }
+
+    return thumbnailsByID
+  }
+
+  func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+    guard !identifiers.isEmpty else {
+      return [:]
+    }
+
+    let store = CNContactStore()
+    return Self.fetchThumbnailImageData(
+      forContactIdentifiers: identifiers,
+      fetchNonUnified: { chunkIDs, keys in
+        let predicate = CNContact.predicateForContacts(withIdentifiers: chunkIDs)
+        let request = CNContactFetchRequest(keysToFetch: keys)
+        request.unifyResults = false
+        request.predicate = predicate
+        var fetched: [CNContact] = []
+        try? store.enumerateContacts(with: request) { contact, _ in
+          fetched.append(contact)
+        }
+
+        return fetched
+      },
+      fetchUnified: { remainingIDs, keys in
+        let predicate = CNContact.predicateForContacts(withIdentifiers: remainingIDs)
+        return (try? store.unifiedContacts(matching: predicate, keysToFetch: keys)) ?? []
+      }
+    )
   }
 
   @discardableResult

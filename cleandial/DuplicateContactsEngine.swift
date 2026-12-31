@@ -98,6 +98,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
   var isChecked: Bool
   let ignoreSignature: String
   let confirmationSignature: String
+  let hydratedThumbnails: [String: Data]
 
   init(
     id: String,
@@ -108,7 +109,8 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     mergedPreview: MergedContactPreview,
     mergeOperation: DuplicateMergeOperation,
     customization: DuplicateMergeCustomization = DuplicateMergeCustomization(),
-    isChecked: Bool
+    isChecked: Bool,
+    hydratedThumbnails: [String: Data] = [:]
   ) {
     self.id = id
     self.sourceContacts = sourceContacts
@@ -119,6 +121,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     self.mergeOperation = mergeOperation
     self.customization = customization
     self.isChecked = isChecked
+    self.hydratedThumbnails = hydratedThumbnails
 
     let computedIgnoreSignature = Self.makeIgnoreSignature(from: sourceSummaries)
     self.ignoreSignature = computedIgnoreSignature
@@ -129,7 +132,8 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
       reason: reason,
       confidence: confidence,
       mergedPreview: mergedPreview,
-      mergeOperation: mergeOperation
+      mergeOperation: mergeOperation,
+      hydratedThumbnails: hydratedThumbnails
     )
   }
 
@@ -171,7 +175,8 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     reason: String,
     confidence: DuplicateConfidence,
     mergedPreview: MergedContactPreview,
-    mergeOperation: DuplicateMergeOperation
+    mergeOperation: DuplicateMergeOperation,
+    hydratedThumbnails: [String: Data] = [:]
   ) -> String {
     let confidenceToken: String
     switch confidence {
@@ -203,10 +208,15 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     let survivor = mergeOperation.survivorMutableContact
     let survivorFingerprint = Self.completeContactFieldFingerprint(
       for: survivor,
-      includeIdentifier: false
+      includeIdentifier: false,
+      hydratedThumbnailData: hydratedThumbnails[mergeOperation.survivorIdentifier]
     )
     let sourceFingerprints = sourceContacts.map { card in
-      Self.completeContactFieldFingerprint(for: card, includeIdentifier: true)
+      Self.completeContactFieldFingerprint(
+        for: card,
+        includeIdentifier: true,
+        hydratedThumbnailData: hydratedThumbnails[card.identifier]
+      )
     }.sorted().joined(separator: "|")
 
     let absorbedIDs = mergeOperation.absorbedIdentifiers.sorted().joined(separator: ",")
@@ -293,7 +303,8 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
 
   private static func completeContactFieldFingerprint(
     for contact: CNContact,
-    includeIdentifier: Bool
+    includeIdentifier: Bool,
+    hydratedThumbnailData: Data? = nil
   ) -> String {
     var tokens: [String] = []
     if includeIdentifier {
@@ -524,11 +535,22 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
       tokens.append("imgAvail=1")
     }
 
+    let resolvedThumbnailData: Data?
     if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
       let thumbnailData = contact.thumbnailImageData,
       !thumbnailData.isEmpty
     {
-      tokens.append("thumb=\(thumbnailData.count):\(confirmationSHA256Hex(for: thumbnailData))")
+      resolvedThumbnailData = thumbnailData
+    } else if let hydratedThumbnailData, !hydratedThumbnailData.isEmpty {
+      resolvedThumbnailData = hydratedThumbnailData
+    } else {
+      resolvedThumbnailData = nil
+    }
+
+    if let resolvedThumbnailData {
+      tokens.append(
+        "thumb=\(resolvedThumbnailData.count):\(confirmationSHA256Hex(for: resolvedThumbnailData))"
+      )
     }
 
     if contact.isKeyAvailable(CNContactImageDataKey),
@@ -633,7 +655,8 @@ enum DuplicateDetector {
     pinnedRegionCodes: [String] = [],
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
-    scanCache: ContactScanCache? = nil
+    scanCache: ContactScanCache? = nil,
+    thumbnailDataProvider: ((Set<String>) -> [String: Data])? = nil
   ) -> [DuplicateGroup] {
     // 1. Deduplicate CNContact references by identifier (since multi-number contacts stream N rows).
     var uniqueContacts: [CNContact] = []
@@ -830,7 +853,26 @@ enum DuplicateDetector {
       edgesByRoot[root, default: []].append(edge)
     }
 
-    // 5. Build one DuplicateGroup per multi-card component.
+    // 5. Lazily fetch thumbnails only for detected duplicate source cards that need them so
+    // confirmationSignature photo-swap invalidation stays exact without bulk photo fetches.
+    var hydratedThumbnails: [String: Data] = [:]
+    if let thumbnailDataProvider {
+      var neededIDs: Set<String> = []
+      for (_, memberIndices) in membersByRoot where memberIndices.count >= 2 {
+        for memberIndex in memberIndices {
+          let card = uniqueContacts[memberIndex]
+          if ContactStoreService.needsThumbnailFetch(for: card) {
+            neededIDs.insert(card.identifier)
+          }
+        }
+      }
+
+      if !neededIDs.isEmpty {
+        hydratedThumbnails = thumbnailDataProvider(neededIDs)
+      }
+    }
+
+    // 6. Build one DuplicateGroup per multi-card component.
     var groups: [DuplicateGroup] = []
     for (root, memberIndices) in membersByRoot {
       guard memberIndices.count >= 2 else {
@@ -853,7 +895,8 @@ enum DuplicateDetector {
         pinnedRegionCodes: pinnedRegionCodes,
         countryProfile: countryProfile,
         phoneNumberUtility: phoneNumberUtility,
-        scanCache: activeCache
+        scanCache: activeCache,
+        hydratedThumbnails: hydratedThumbnails
       )
       groups.append(group)
     }
@@ -2642,7 +2685,8 @@ enum ContactMerger {
     pinnedRegionCodes: [String] = [],
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
-    scanCache: ContactScanCache? = nil
+    scanCache: ContactScanCache? = nil,
+    hydratedThumbnails: [String: Data] = [:]
   ) -> DuplicateGroup {
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let activeCache: ContactScanCache?
@@ -2711,7 +2755,8 @@ enum ContactMerger {
       mergedPreview: preview,
       mergeOperation: operation,
       customization: effectiveCustomization,
-      isChecked: initiallyChecked
+      isChecked: initiallyChecked,
+      hydratedThumbnails: hydratedThumbnails
     )
   }
 
@@ -2731,7 +2776,8 @@ enum ContactMerger {
       defaultRegionCode: defaultRegionCode,
       pinnedRegionCodes: pinnedRegionCodes,
       countryProfile: countryProfile,
-      phoneNumberUtility: phoneNumberUtility
+      phoneNumberUtility: phoneNumberUtility,
+      hydratedThumbnails: group.hydratedThumbnails
     )
     rebuilt.isChecked = group.isChecked
     return rebuilt

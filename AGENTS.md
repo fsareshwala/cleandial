@@ -30,7 +30,10 @@ repair, card polish, and ghost/incomplete cleanup (previews, checkboxes, undo, `
 - **Contacts Keys & Isolation:** `ContactStoreService.fetchContactRecords()` /
   `ContactStoreService.fetchContacts()` MUST fetch `CNContactTypeKey`, `CNContactPhoneNumbersKey`,
   and `CNContactFormatter.descriptorForRequiredKeys(for: .fullName)`, deferring
-  `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)` and
+  `CNContactViewController.descriptorForRequiredKeys()` to `fetchContactForDetailView(from:)`,
+  `CNContactThumbnailImageDataKey` to `fetchThumbnailImageData(forContactIdentifiers:)` (`.vcf`
+  chunks, `duplicateGroups`, `namelessContact` signatures; `CNContactImageDataAvailableKey` stays
+  fetched), and
   `CNContactImageDataKey` to `mergeDuplicateGroups(_:)` / `captureDeletedSnapshots(for:)` /
   `fetchFullResolutionImageData(for:)` / `applyUndoOperation(_:)` (`revertMerges(_:in:)` if
   `photoWasDonated`). Guard `CNContact`/`CNMutableContact` reads/writes via `isKeyAvailable(_:)`

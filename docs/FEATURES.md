@@ -303,7 +303,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
     `confirmationSignature`s (precomputed once at `DuplicateGroup.init` off `@MainActor` alongside
     country-independent `ignoreSignature`; covers confidence, reason, survivor/absorbed/photo IDs,
     `mergedPreview`, field + 8-subfield postal + photo SHA-256 digests on `survivorMutableContact`
-    and source cards), auto-reconciling/dismissing on edits/filter/refresh/country changes.
+    and source cards; thumbnails lazily hydrated for `imageDataAvailable` cards via
+    `fetchThumbnailImageData(forContactIdentifiers:)` and preserved across
+    `rebuildDuplicateGroup`), auto-reconciling/dismissing on edits/filter/refresh/country changes.
 - **Lossless merge (`ContactMerger`, `ContactStoreService.mergeDuplicateGroups(_:)`):**
   - Updates survivor (`settingLabel`/`settingValue`, `isKeyAvailable(_:)` `AGENTS.md §3`), deletes
     absorbed cards (`CNSaveRequest`), keeps `CNGroup`s best-effort, lazily fetches
@@ -414,7 +416,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
   clears on auth loss), banner, and `UndoHistorySheet` (post-dismiss).
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (loaded, non-busy,
   `totalContactCards > 0`) runs `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` over
-  active/container scope (`CNContactThumbnailImageDataKey` fallback, `AGENTS.md §3`) into
+  active/container scope (lazily fetching `CNContactThumbnailImageDataKey` per 50-contact chunk
+  when absent, `AGENTS.md §3`) into
   `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`, `VCardBackupExporter.defaultFilename()`
   `"CleanDial-Contacts-Backup-yyyy-MM-dd.vcf"`).
 - **Account (`CNContainer`) Filter:** `ContactStoreService.fetchContainers()` lists containers
