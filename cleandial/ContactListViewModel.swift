@@ -118,7 +118,7 @@ final class ContactListViewModel {
   }
   var duplicateGroups: [DuplicateGroup] = [] {
     didSet {
-      duplicateListVersion &+= 1
+      duplicateGroupsRevision &+= 1
       if !isUpdatingSearchIndexesInternally {
         searchIndexes.duplicate.removeAll(keepingCapacity: true)
       }
@@ -206,7 +206,7 @@ final class ContactListViewModel {
 
   private var formatListVersion: Int = 0
   private var countryListVersion: Int = 0
-  private var duplicateListVersion: Int = 0
+  private(set) var duplicateGroupsRevision: Int = 0
   private var invalidListVersion: Int = 0
   private var polishListVersion: Int = 0
   private var incompleteListVersion: Int = 0
@@ -793,7 +793,7 @@ final class ContactListViewModel {
 
   private func memoizedDuplicateSlices() -> PartitionedSliceCache<DuplicateGroup> {
     let currentQuery = searchText
-    let currentVersion = duplicateListVersion
+    let currentVersion = duplicateGroupsRevision
     if let cache = duplicateFilterCache,
       cache.query == currentQuery,
       cache.version == currentVersion

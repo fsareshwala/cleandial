@@ -85,8 +85,12 @@ struct ContactListView: View {
         }
       }
       .sensoryFeedback(.selection, trigger: viewModel.selectedCategory)
-      .onChange(of: viewModel.duplicateGroups.map(\.id)) { _, currentIDs in
-        if let target = duplicatePreviewTarget, !currentIDs.contains(target.id) {
+      .onChange(of: viewModel.duplicateGroupsRevision) {
+        if let target = duplicatePreviewTarget,
+          !viewModel.duplicateGroups.contains(where: { group in
+            return group.id == target.id
+          })
+        {
           pendingConfirmedSingleMerge = false
           viewModel.cancelSingleDuplicateMergeConfirmation()
           duplicatePreviewTarget = nil
