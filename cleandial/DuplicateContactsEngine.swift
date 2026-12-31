@@ -94,8 +94,44 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
   let confidence: DuplicateConfidence
   let mergedPreview: MergedContactPreview
   let mergeOperation: DuplicateMergeOperation
-  var customization: DuplicateMergeCustomization = DuplicateMergeCustomization()
+  var customization: DuplicateMergeCustomization
   var isChecked: Bool
+  let ignoreSignature: String
+  let confirmationSignature: String
+
+  init(
+    id: String,
+    sourceContacts: [CNContact],
+    sourceSummaries: [DuplicateSourceCardSummary],
+    reason: String,
+    confidence: DuplicateConfidence,
+    mergedPreview: MergedContactPreview,
+    mergeOperation: DuplicateMergeOperation,
+    customization: DuplicateMergeCustomization = DuplicateMergeCustomization(),
+    isChecked: Bool
+  ) {
+    self.id = id
+    self.sourceContacts = sourceContacts
+    self.sourceSummaries = sourceSummaries
+    self.reason = reason
+    self.confidence = confidence
+    self.mergedPreview = mergedPreview
+    self.mergeOperation = mergeOperation
+    self.customization = customization
+    self.isChecked = isChecked
+
+    let computedIgnoreSignature = Self.makeIgnoreSignature(from: sourceSummaries)
+    self.ignoreSignature = computedIgnoreSignature
+    self.confirmationSignature = Self.makeConfirmationSignature(
+      ignoreSignature: computedIgnoreSignature,
+      sourceContacts: sourceContacts,
+      sourceSummaries: sourceSummaries,
+      reason: reason,
+      confidence: confidence,
+      mergedPreview: mergedPreview,
+      mergeOperation: mergeOperation
+    )
+  }
 
   var cardCount: Int {
     sourceContacts.count
@@ -117,18 +153,26 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     }
   }
 
-  var ignoreSignature: String {
+  static func makeIgnoreSignature(from sourceSummaries: [DuplicateSourceCardSummary]) -> String {
     let parts = sourceSummaries.map { summary in
       "\(summary.id):\(summary.displayName):\(summary.phoneSummaries.joined(separator: ",")):\(summary.emailSummaries.joined(separator: ","))"
     }
     return parts.sorted().joined(separator: "|")
   }
 
-  /// Validation signature snapshotted when presenting a batch or single-group merge confirmation
-  /// dialog so country re-evaluations, confidence downgrades, merge customizations, or external
-  /// contact edits invalidate stale `DuplicateMergeOperation`s without altering country-independent
-  /// `ignoreSignature` digests stored in `IgnoredSuggestionsStore`.
-  var confirmationSignature: String {
+  /// Computes the validation signature snapshotted when presenting a batch or single-group merge
+  /// confirmation dialog so country re-evaluations, confidence downgrades, merge customizations, or
+  /// external contact edits invalidate stale `DuplicateMergeOperation`s without altering
+  /// country-independent `ignoreSignature` digests stored in `IgnoredSuggestionsStore`.
+  static func makeConfirmationSignature(
+    ignoreSignature: String,
+    sourceContacts: [CNContact],
+    sourceSummaries: [DuplicateSourceCardSummary],
+    reason: String,
+    confidence: DuplicateConfidence,
+    mergedPreview: MergedContactPreview,
+    mergeOperation: DuplicateMergeOperation
+  ) -> String {
     let confidenceToken: String
     switch confidence {
     case .high:

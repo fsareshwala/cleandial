@@ -292,10 +292,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
     empty-org `phoneticOrganizationName`, clearing orphan/incompatible values; captures
     `automaticDisplayName` post-reconciliation.
   - `"Merge N Duplicate Groups"` / `"Merge These N Cards"` CTAs (disabled when busy) snapshot
-    `confirmationSignature`s (`ignoreSignature`, confidence, reason, survivor/absorbed/photo IDs,
+    `confirmationSignature`s (precomputed once at `DuplicateGroup.init` off `@MainActor` alongside
+    country-independent `ignoreSignature`; covers confidence, reason, survivor/absorbed/photo IDs,
     `mergedPreview`, field + 8-subfield postal + photo SHA-256 digests on `survivorMutableContact`
-    and source cards; `ignoreSignature` stays country-independent), auto-reconciling/dismissing on
-    edits/filter/refresh/country changes.
+    and source cards), auto-reconciling/dismissing on edits/filter/refresh/country changes.
 - **Lossless merge (`ContactMerger`, `ContactStoreService.mergeDuplicateGroups(_:)`):**
   - Updates survivor (`settingLabel`/`settingValue`, `isKeyAvailable(_:)` `AGENTS.md §3`), deletes
     absorbed cards (`CNSaveRequest`), keeps `CNGroup`s best-effort, lazily fetches

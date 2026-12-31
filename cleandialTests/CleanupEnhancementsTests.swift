@@ -13902,6 +13902,75 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.incompleteCardItems.first?.id == namelessCardA.identifier)
   }
 
+  @Test func duplicateGroupPrecomputesSignaturesAcrossCheckboxTogglesAndCustomizations() {
+    let primaryCard = makeTestCNContact(
+      givenName: "Elena",
+      familyName: "Vance",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "+1 415-555-0140"),
+        (label: CNLabelWork, value: "+1 415-555-0141"),
+      ],
+      hasPhoto: true
+    )
+    let secondaryCard = makeTestCNContact(
+      givenName: "Elena",
+      familyName: "Vance",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0140")],
+      emails: [(label: CNLabelWork, value: "elena@example.com")]
+    )
+
+    var group = ContactMerger.makeDuplicateGroup(
+      from: [primaryCard, secondaryCard],
+      reason: "Shared phone number",
+      confidence: .high,
+      defaultRegionCode: "US"
+    )
+    let expectedInitialIgnore = DuplicateGroup.makeIgnoreSignature(from: group.sourceSummaries)
+    let expectedInitialConfirmation = DuplicateGroup.makeConfirmationSignature(
+      ignoreSignature: expectedInitialIgnore,
+      sourceContacts: group.sourceContacts,
+      sourceSummaries: group.sourceSummaries,
+      reason: group.reason,
+      confidence: group.confidence,
+      mergedPreview: group.mergedPreview,
+      mergeOperation: group.mergeOperation
+    )
+
+    #expect(group.ignoreSignature == expectedInitialIgnore)
+    #expect(group.confirmationSignature == expectedInitialConfirmation)
+
+    // Checkbox toggling must never mutate either stored signature.
+    group.isChecked = false
+    #expect(group.ignoreSignature == expectedInitialIgnore)
+    #expect(group.confirmationSignature == expectedInitialConfirmation)
+    group.isChecked = true
+    #expect(group.ignoreSignature == expectedInitialIgnore)
+    #expect(group.confirmationSignature == expectedInitialConfirmation)
+
+    // Customizing the merge builds a fresh DuplicateGroup with a recomputed confirmationSignature
+    // while keeping the country-independent ignoreSignature identical.
+    var customization = DuplicateMergeCustomization()
+    customization.preferredSurvivorID = secondaryCard.identifier
+    let rebuilt = ContactMerger.rebuildDuplicateGroup(
+      group,
+      with: customization,
+      defaultRegionCode: "US"
+    )
+    let expectedRebuiltConfirmation = DuplicateGroup.makeConfirmationSignature(
+      ignoreSignature: rebuilt.ignoreSignature,
+      sourceContacts: rebuilt.sourceContacts,
+      sourceSummaries: rebuilt.sourceSummaries,
+      reason: rebuilt.reason,
+      confidence: rebuilt.confidence,
+      mergedPreview: rebuilt.mergedPreview,
+      mergeOperation: rebuilt.mergeOperation
+    )
+
+    #expect(rebuilt.ignoreSignature == expectedInitialIgnore)
+    #expect(rebuilt.confirmationSignature == expectedRebuiltConfirmation)
+    #expect(rebuilt.confirmationSignature != expectedInitialConfirmation)
+  }
+
   @MainActor
   @Test
   func duplicateConfirmationSignatureDetectsSecondaryScalarNonGregorianAndRichMetadataEditsAcrossPrimaryAndAbsorbedCards()
