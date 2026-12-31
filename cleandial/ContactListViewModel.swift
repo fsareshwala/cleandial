@@ -1767,6 +1767,14 @@ final class ContactListViewModel {
     }
   }
 
+  func hasCachedCountrySearchDocument(for itemID: String) -> Bool {
+    if searchIndexes.country[itemID] == nil {
+      return false
+    } else {
+      return true
+    }
+  }
+
   func selectCountryCode(_ regionCode: String, for itemID: String) {
     guard let index = countryCodeItems.firstIndex(where: { $0.id == itemID }) else {
       return
@@ -1775,6 +1783,11 @@ final class ContactListViewModel {
     let upper = regionCode.uppercased()
     let existingMatch = countryCodeItems[index].candidates.first {
       $0.regionCode == upper
+    }
+
+    isUpdatingSearchIndexesInternally = true
+    defer {
+      isUpdatingSearchIndexesInternally = false
     }
 
     if let existingMatch {
@@ -1792,10 +1805,8 @@ final class ContactListViewModel {
     }
 
     let rawPhone = countryCodeItems[index].contact.phoneNumber
-    isUpdatingSearchIndexesInternally = true
     countryCodeItems[index].isUserOverridden = true
     countryCodeItems[index].isChecked = true
-    isUpdatingSearchIndexesInternally = false
     searchIndexes.country.removeValue(forKey: itemID)
     manualCountryOverridesByID[itemID] = SavedCountryOverride(
       rawPhoneNumber: rawPhone,

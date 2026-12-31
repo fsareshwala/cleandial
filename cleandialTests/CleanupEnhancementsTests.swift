@@ -28590,6 +28590,60 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  @MainActor
+  func selectCountryCodePreservesOtherCachedSearchDocumentsAndRefreshesModifiedItem() async throws {
+    let cardA = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "North",
+      phones: [(label: CNLabelWork, value: "800-555-0199")]
+    )
+    let cardB = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "South",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "650-555-0102")]
+    )
+    let mockStore = EnhancementMockStore()
+    mockStore.allRecords =
+      (makePhoneContacts(from: cardA) + makePhoneContacts(from: cardB)).map {
+        StreamedContactRecord.phoneEntry($0)
+      }
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    let ready = await viewModel.awaitPendingEvaluations()
+    #expect(ready)
+
+    let itemA = try #require(viewModel.countryCodeItems.first { $0.contact.name == "Ada North" })
+    let itemB = try #require(viewModel.countryCodeItems.first { $0.contact.name == "Grace South" })
+
+    // Prime searchIndexes.country by performing a search.
+    viewModel.searchText = "united"
+    #expect(viewModel.filteredReadyCountryCodeItems.count == 2)
+    #expect(viewModel.hasCachedCountrySearchDocument(for: itemA.id))
+    #expect(viewModel.hasCachedCountrySearchDocument(for: itemB.id))
+
+    // Override itemA to Canada; itemB's cached doc must remain intact while itemA's is invalidated.
+    viewModel.selectCountryCode("CA", for: itemA.id)
+    #expect(viewModel.operationErrorMessage == nil)
+    #expect(viewModel.hasCachedCountrySearchDocument(for: itemB.id))
+    #expect(viewModel.hasCachedCountrySearchDocument(for: itemA.id) == false)
+
+    // Verify refreshed search results reflect the updated country on itemA and keep itemB intact.
+    viewModel.searchText = "selected canada"
+    #expect(viewModel.filteredReadyCountryCodeItems.map(\.id) == [itemA.id])
+    viewModel.searchText = "south"
+    #expect(viewModel.filteredReadyCountryCodeItems.map(\.id) == [itemB.id])
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,
