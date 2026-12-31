@@ -31707,4 +31707,110 @@ struct DeferredThumbnailFetchTests {
     #expect(thumbnailAlreadyFetched.recorder.violations.isEmpty)
     #expect(emptyThumbButAvailable.recorder.violations.isEmpty)
   }
+
+  @Test("DuplicateDetector slices hydratedThumbnails strictly to each group's member identifiers")
+  func duplicateGroupsSliceHydratedThumbnailsPerGroup() {
+    let photoAda = Data([0x89, 0x50, 0x4E, 0x47, 0x11])
+    let photoGrace = Data([0x89, 0x50, 0x4E, 0x47, 0x22])
+
+    let ada1 = Self.makeSpyContact(
+      id: "ada-1",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0301",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let ada2 = Self.makeSpyContact(
+      id: "ada-2",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0301",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+    let grace1 = Self.makeSpyContact(
+      id: "grace-1",
+      givenName: "Grace",
+      familyName: "Hopper",
+      phone: "+1 415-555-0302",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let grace2 = Self.makeSpyContact(
+      id: "grace-2",
+      givenName: "Grace",
+      familyName: "Hopper",
+      phone: "+1 415-555-0302",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+    let alan1 = Self.makeSpyContact(
+      id: "alan-1",
+      givenName: "Alan",
+      familyName: "Turing",
+      phone: "+1 415-555-0303",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+    let alan2 = Self.makeSpyContact(
+      id: "alan-2",
+      givenName: "Alan",
+      familyName: "Turing",
+      phone: "+1 415-555-0303",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+
+    let groups = DuplicateDetector.detectGroups(
+      from: [
+        ada1.contact,
+        ada2.contact,
+        grace1.contact,
+        grace2.contact,
+        alan1.contact,
+        alan2.contact,
+      ],
+      defaultRegionCode: "US",
+      thumbnailDataProvider: { _ in
+        return [
+          "ada-1": photoAda,
+          "grace-1": photoGrace,
+        ]
+      }
+    )
+
+    #expect(groups.count == 3)
+    #expect(groups[0].mergedPreview.displayName == "Ada Lovelace")
+    #expect(groups[0].hydratedThumbnails == ["ada-1": photoAda])
+    #expect(groups[1].mergedPreview.displayName == "Alan Turing")
+    #expect(groups[1].hydratedThumbnails.isEmpty)
+    #expect(groups[2].mergedPreview.displayName == "Grace Hopper")
+    #expect(groups[2].hydratedThumbnails == ["grace-1": photoGrace])
+
+    // Verify rebuildDuplicateGroup also filters out any stray non-member thumbnail entries.
+    let bloatedGroup = DuplicateGroup(
+      id: groups[0].id,
+      sourceContacts: groups[0].sourceContacts,
+      sourceSummaries: groups[0].sourceSummaries,
+      reason: groups[0].reason,
+      confidence: groups[0].confidence,
+      mergedPreview: groups[0].mergedPreview,
+      mergeOperation: groups[0].mergeOperation,
+      customization: groups[0].customization,
+      isChecked: groups[0].isChecked,
+      hydratedThumbnails: [
+        "ada-1": photoAda,
+        "grace-1": photoGrace,
+        "ada-2": Data(),
+      ]
+    )
+    let rebuilt = ContactMerger.rebuildDuplicateGroup(
+      bloatedGroup,
+      with: DuplicateMergeCustomization(),
+      defaultRegionCode: "US"
+    )
+    #expect(rebuilt.hydratedThumbnails == ["ada-1": photoAda])
+    #expect(rebuilt.confirmationSignature == groups[0].confirmationSignature)
+  }
 }

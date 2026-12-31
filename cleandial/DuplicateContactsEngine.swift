@@ -887,6 +887,10 @@ enum DuplicateDetector {
       )
 
       let memberContacts = memberIndices.map { uniqueContacts[$0] }
+      let groupThumbnails = ContactMerger.sliceHydratedThumbnails(
+        hydratedThumbnails,
+        for: memberContacts
+      )
       let group = ContactMerger.makeDuplicateGroup(
         from: memberContacts,
         reason: primaryReason,
@@ -896,7 +900,7 @@ enum DuplicateDetector {
         countryProfile: countryProfile,
         phoneNumberUtility: phoneNumberUtility,
         scanCache: activeCache,
-        hydratedThumbnails: hydratedThumbnails
+        hydratedThumbnails: groupThumbnails
       )
       groups.append(group)
     }
@@ -2760,6 +2764,24 @@ enum ContactMerger {
     )
   }
 
+  static func sliceHydratedThumbnails(
+    _ hydratedThumbnails: [String: Data],
+    for contacts: [CNContact]
+  ) -> [String: Data] {
+    guard !hydratedThumbnails.isEmpty else {
+      return [:]
+    }
+
+    var sliced: [String: Data] = [:]
+    for contact in contacts {
+      if let data = hydratedThumbnails[contact.identifier], !data.isEmpty {
+        sliced[contact.identifier] = data
+      }
+    }
+
+    return sliced
+  }
+
   static func rebuildDuplicateGroup(
     _ group: DuplicateGroup,
     with customization: DuplicateMergeCustomization,
@@ -2768,6 +2790,10 @@ enum ContactMerger {
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> DuplicateGroup {
+    let groupThumbnails = sliceHydratedThumbnails(
+      group.hydratedThumbnails,
+      for: group.sourceContacts
+    )
     var rebuilt = makeDuplicateGroup(
       from: group.sourceContacts,
       reason: group.reason,
@@ -2777,7 +2803,7 @@ enum ContactMerger {
       pinnedRegionCodes: pinnedRegionCodes,
       countryProfile: countryProfile,
       phoneNumberUtility: phoneNumberUtility,
-      hydratedThumbnails: group.hydratedThumbnails
+      hydratedThumbnails: groupThumbnails
     )
     rebuilt.isChecked = group.isChecked
     return rebuilt
