@@ -24,9 +24,25 @@ struct AddressBookCountryProfile: Sendable {
   let prefix4CountsByRegion: [String: [String: Int]]
   let organizationRegions: [String: [String: Int]]
   let familyNameRegions: [String: [String: Int]]
+  let detectedRegionsSorted: [(regionCode: String, count: Int)]
 
-  var detectedRegionsSorted: [(regionCode: String, count: Int)] {
-    regionCounts
+  init(
+    regionCounts: [String: Int],
+    siblingRegionsByContactID: [String: Set<String>],
+    postalRegionsByContactID: [String: Set<String>],
+    prefix3CountsByRegion: [String: [String: Int]],
+    prefix4CountsByRegion: [String: [String: Int]],
+    organizationRegions: [String: [String: Int]],
+    familyNameRegions: [String: [String: Int]]
+  ) {
+    self.regionCounts = regionCounts
+    self.siblingRegionsByContactID = siblingRegionsByContactID
+    self.postalRegionsByContactID = postalRegionsByContactID
+    self.prefix3CountsByRegion = prefix3CountsByRegion
+    self.prefix4CountsByRegion = prefix4CountsByRegion
+    self.organizationRegions = organizationRegions
+    self.familyNameRegions = familyNameRegions
+    self.detectedRegionsSorted = regionCounts
       .map { (regionCode: $0.key, count: $0.value) }
       .sorted { lhs, rhs in
         if lhs.count != rhs.count {

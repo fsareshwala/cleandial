@@ -33259,4 +33259,36 @@ struct DeferredThumbnailFetchTests {
     #expect(loadAllCount == 1)
     #expect(loaded[group.identifier]?.name == "Family")
   }
+
+  @Test("AddressBookCountryProfile precomputes detectedRegionsSorted with deterministic tie-breaking")
+  func addressBookCountryProfileDetectedRegionsSortedTieBreaking() {
+    let profile = AddressBookCountryProfile(
+      regionCounts: [
+        "GB": 2,
+        "US": 5,
+        "DE": 2,
+        "AU": 2,
+        "JP": 1,
+      ],
+      siblingRegionsByContactID: [:],
+      postalRegionsByContactID: [:],
+      prefix3CountsByRegion: [:],
+      prefix4CountsByRegion: [:],
+      organizationRegions: [:],
+      familyNameRegions: [:]
+    )
+
+    let sortedCodes = profile.detectedRegionsSorted.map(\.regionCode)
+    let sortedCounts = profile.detectedRegionsSorted.map(\.count)
+    #expect(sortedCodes == ["US", "AU", "DE", "GB", "JP"])
+    #expect(sortedCounts == [5, 2, 2, 2, 1])
+
+    let pool = profile.candidateRegionPool(
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: ["JP", "US"],
+      contactHintRegions: Set(["GB", "FR"])
+    )
+    #expect(pool == ["CA", "JP", "US", "FR", "GB", "AU", "DE"])
+    #expect(AddressBookCountryProfile.empty.detectedRegionsSorted.isEmpty)
+  }
 }
