@@ -91,6 +91,7 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var streamDelayNanoseconds: UInt64 = 0
   var simulateMissingDetailContact = false
   var simulatedDeleteResult: SaveOperationResult?
+  var onFetchContainers: (() -> Void)?
   var simulatedMergeResult: SaveOperationResult?
   var simulatedUndoResult: SaveOperationResult?
   var customUndoHandler: ((ContactUndoOperation) -> SaveOperationResult)?
@@ -113,7 +114,12 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   }
 
   func fetchContainers() -> [ContactAccountContainer] {
-    return lock.withLock { containers }
+    let (result, callback) = lock.withLock {
+      return (containers, onFetchContainers)
+    }
+
+    callback?()
+    return result
   }
 
   func fetchContacts() -> AsyncStream<Contact> {
@@ -27800,6 +27806,101 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.filteredInvalidNumberItems.count == 1)
     viewModel.searchText = "x1357"
     #expect(viewModel.filteredInvalidNumberItems.count == 1)
+  }
+
+  @Test @MainActor
+  func resettingDuplicateCustomizationMidFetchInvalidatesSearchIndex() async throws {
+    let acmeCard = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Smith",
+      organizationName: "Acme Corp",
+      phones: [(label: CNLabelWork, value: "+14155550177")],
+      emails: [(label: CNLabelWork, value: "alice@example.com")]
+    )
+    let globexCard = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Smith",
+      organizationName: "Globex Labs",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550177")]
+    )
+
+    let mockStore = EnhancementMockStore()
+    mockStore.allRecords = [acmeCard, globexCard].flatMap { card in
+      makePhoneContacts(from: card).map { StreamedContactRecord.phoneEntry($0) }
+    }
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      preferences: prefs,
+      ignoredStore: ignoredStore
+    )
+
+    await viewModel.getContacts()
+    let initialReady = await viewModel.awaitPendingEvaluations()
+    #expect(initialReady)
+
+    let initialGroup = try #require(viewModel.duplicateGroups.first)
+    let defaultOrgSummary = try #require(initialGroup.mergedPreview.organizationSummary)
+    let defaultToken: String
+    let alternateToken: String
+    let alternateCardID: String
+    if defaultOrgSummary.lowercased().contains("acme") {
+      defaultToken = "acme"
+      alternateToken = "globex"
+      alternateCardID = globexCard.identifier
+    } else {
+      defaultToken = "globex"
+      alternateToken = "acme"
+      alternateCardID = acmeCard.identifier
+    }
+
+    // Customize to prefer the alternate card so organizationSummary switches.
+    var customization = DuplicateMergeCustomization()
+    customization.preferredSurvivorID = alternateCardID
+    viewModel.updateDuplicateGroupCustomization(customization, for: initialGroup.id)
+
+    viewModel.searchText = alternateToken
+    #expect(viewModel.filteredReadyDuplicateGroups.count == 1)
+    viewModel.searchText = defaultToken
+    #expect(viewModel.filteredReadyDuplicateGroups.isEmpty)
+
+    // Reset the customization while the reload's background resolution is in flight.
+    let didReset = DispatchSemaphore(value: 0)
+    var didFire = false
+    mockStore.onFetchContainers = {
+      if didFire {
+        return
+      }
+
+      didFire = true
+      Task { @MainActor in
+        viewModel.updateDuplicateGroupCustomization(
+          DuplicateMergeCustomization(),
+          for: initialGroup.id
+        )
+        didReset.signal()
+      }
+      didReset.wait()
+    }
+
+    await viewModel.getContacts()
+    let reloadReady = await viewModel.awaitPendingEvaluations()
+    #expect(reloadReady)
+    mockStore.onFetchContainers = nil
+
+    // After the mid-fetch reset, the restored default group must match defaultToken immediately
+    // and no longer match alternateToken (proving searchIndexes.duplicate was invalidated).
+    let postResetGroup = try #require(viewModel.duplicateGroups.first)
+    #expect(postResetGroup.customization.isDefault)
+    viewModel.searchText = defaultToken
+    #expect(viewModel.filteredReadyDuplicateGroups.count == 1)
+    #expect(viewModel.filteredReadyDuplicateGroups.first?.id == initialGroup.id)
+    viewModel.searchText = alternateToken
+    #expect(viewModel.filteredReadyDuplicateGroups.isEmpty)
   }
 }
 

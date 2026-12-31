@@ -3227,7 +3227,7 @@ final class ContactListViewModel {
         return Self.localeNameOrder(lhs.contact, rhs.contact)
       }
     }
-    Self.applySavedDuplicateCustomizationsAndChecks(
+    let rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
       customizations: duplicateCustomizationsByID,
       savedChecks: userDuplicateChecksByID,
       defaultRegionCode: defaultCountryRegionCode,
@@ -3289,7 +3289,8 @@ final class ContactListViewModel {
       polishItems: detectedPolish,
       incompleteItems: detectedIncomplete,
       evaluatedCountryConfiguration: resolvedCountryConfiguration,
-      precomputedSearchIndexes: resolved.searchIndexes
+      precomputedSearchIndexes: resolved.searchIndexes,
+      rebuiltDuplicateGroupIDs: rebuiltDuplicateGroupIDs
     )
 
     pruneSavedUserSelections(
@@ -3312,7 +3313,8 @@ final class ContactListViewModel {
     polishItems: [CardPolishItem],
     incompleteItems: [IncompleteCardItem],
     evaluatedCountryConfiguration: EvaluatedCountryConfiguration,
-    precomputedSearchIndexes: SearchIndexes? = nil
+    precomputedSearchIndexes: SearchIndexes? = nil,
+    rebuiltDuplicateGroupIDs: Set<String> = []
   ) {
     isUpdatingSearchIndexesInternally = true
     defer {
@@ -3326,6 +3328,10 @@ final class ContactListViewModel {
 
       for group in duplicates where !group.customization.isDefault {
         indexes.duplicate.removeValue(forKey: group.id)
+      }
+
+      for groupID in rebuiltDuplicateGroupIDs {
+        indexes.duplicate.removeValue(forKey: groupID)
       }
 
       searchIndexes = indexes
@@ -3900,7 +3906,7 @@ final class ContactListViewModel {
       }
 
       var refreshedGroups = rawRefreshedGroups
-      Self.applySavedDuplicateCustomizationsAndChecks(
+      let rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
         customizations: duplicateCustomizationsByID,
         savedChecks: userDuplicateChecksByID,
         defaultRegionCode: defaultRegion,
@@ -3930,7 +3936,8 @@ final class ContactListViewModel {
         polishItems: refreshedPolish,
         incompleteItems: refreshedIncomplete,
         evaluatedCountryConfiguration: evaluatedConfiguration,
-        precomputedSearchIndexes: builtSearchIndexes
+        precomputedSearchIndexes: builtSearchIndexes,
+        rebuiltDuplicateGroupIDs: rebuiltDuplicateGroupIDs
       )
     }
   }
@@ -4088,6 +4095,7 @@ final class ContactListViewModel {
     return (items, invalids)
   }
 
+  @discardableResult
   nonisolated private static func applySavedDuplicateCustomizationsAndChecks(
     customizations: [String: DuplicateMergeCustomization],
     savedChecks: [String: SavedDuplicateCheck],
@@ -4095,7 +4103,8 @@ final class ContactListViewModel {
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
     to groups: inout [DuplicateGroup]
-  ) {
+  ) -> Set<String> {
+    var rebuiltGroupIDs: Set<String> = []
     for index in groups.indices {
       let groupID = groups[index].id
       let desiredCustomization = customizations[groupID] ?? DuplicateMergeCustomization()
@@ -4107,6 +4116,7 @@ final class ContactListViewModel {
           pinnedRegionCodes: pinnedRegionCodes,
           countryProfile: countryProfile
         )
+        rebuiltGroupIDs.insert(groupID)
       }
 
       guard let previous = savedChecks[groupID] else {
@@ -4119,6 +4129,8 @@ final class ContactListViewModel {
         groups[index].isChecked = previous.isChecked
       }
     }
+
+    return rebuiltGroupIDs
   }
 
   nonisolated private static func applySavedCardPolishChecks(
