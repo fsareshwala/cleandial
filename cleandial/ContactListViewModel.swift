@@ -2046,11 +2046,23 @@ final class ContactListViewModel {
 
   private func executeDuplicateMergeGroups(_ groupsToMerge: [DuplicateGroup]) async {
     let survivorIdentifiers = Set(groupsToMerge.map(\.mergeOperation.survivorIdentifier))
-    let survivorGroupIDsByID = await contactStore.fetchGroupIdentifiers(
-      forContactIdentifiers: survivorIdentifiers
-    )
+    let groupSnapshot = await contactStore.loadGroupMembershipSnapshot()
     guard !Task.isCancelled else {
       return
+    }
+
+    let survivorGroupIDsByID: [String: Set<String>]
+    if let groupSnapshot {
+      survivorGroupIDsByID = groupSnapshot.groupIdentifiers(
+        forContactIdentifiers: survivorIdentifiers
+      )
+    } else {
+      survivorGroupIDsByID = await contactStore.fetchGroupIdentifiers(
+        forContactIdentifiers: survivorIdentifiers
+      )
+      guard !Task.isCancelled else {
+        return
+      }
     }
 
     var preparedGroups: [(group: DuplicateGroup, survivor: CNContact, absorbed: [CNContact])] = []
@@ -2076,7 +2088,10 @@ final class ContactListViewModel {
     if allAbsorbed.isEmpty {
       snapshotsByTargetID = [:]
     } else {
-      let allAbsorbedSnapshots = await contactStore.captureDeletedSnapshots(for: allAbsorbed)
+      let allAbsorbedSnapshots = await contactStore.captureDeletedSnapshots(
+        for: allAbsorbed,
+        groupMembershipSnapshot: groupSnapshot
+      )
       guard !Task.isCancelled else {
         return
       }
@@ -2149,7 +2164,10 @@ final class ContactListViewModel {
     }
 
     let operations = groupsToMerge.map(\.mergeOperation)
-    let result = await contactStore.mergeDuplicateGroups(operations)
+    let result = await contactStore.mergeDuplicateGroups(
+      operations,
+      groupMembershipSnapshot: groupSnapshot
+    )
     if result.succeededCount > 0 {
       let recordedUndoSnapshots: [MergeGroupUndoSnapshot]
       if result.failedCount == 0 {

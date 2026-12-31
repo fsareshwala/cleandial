@@ -97,6 +97,11 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var customUndoHandler: ((ContactUndoOperation) -> SaveOperationResult)?
   var customDeletedSnapshotsByID: [String: (containerID: String?, groupIDs: [String])] = [:]
   var customDeletedSnapshotBatchHandler: (([CNContact]) -> [DeletedContactUndoSnapshot])?
+  var simulatedGroupMembershipSnapshot: ContactGroupMembershipSnapshot?
+  private(set) var loadGroupSnapshotCallCount = 0
+  private(set) var fetchGroupIdentifiersCallCount = 0
+  private(set) var snapshotPassedToCaptureDeletedCount = 0
+  private(set) var snapshotPassedToMergeCount = 0
   private(set) var capturedDeletedSnapshotBatches: [[String]] = []
   private(set) var savedModifiedBatches: [[CNMutableContact]] = []
   private(set) var deletedBatches: [[CNContact]] = []
@@ -216,6 +221,53 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
         succeededIdentifiers: Set(contacts.map(\.identifier))
       )
     }
+  }
+
+  func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
+    return lock.withLock {
+      loadGroupSnapshotCallCount += 1
+      return simulatedGroupMembershipSnapshot
+    }
+  }
+
+  func fetchGroupIdentifiers(
+    forContactIdentifiers identifiers: Set<String>
+  ) async -> [String: Set<String>] {
+    return lock.withLock {
+      fetchGroupIdentifiersCallCount += 1
+      var result: [String: Set<String>] = [:]
+      for identifier in identifiers {
+        result[identifier] = Set(customDeletedSnapshotsByID[identifier]?.groupIDs ?? [])
+      }
+
+      return result
+    }
+  }
+
+  func mergeDuplicateGroups(
+    _ operations: [DuplicateMergeOperation],
+    groupMembershipSnapshot: ContactGroupMembershipSnapshot?
+  ) async -> SaveOperationResult {
+    lock.withLock {
+      if groupMembershipSnapshot != nil {
+        snapshotPassedToMergeCount += 1
+      }
+    }
+
+    return await mergeDuplicateGroups(operations)
+  }
+
+  func captureDeletedSnapshots(
+    for contacts: [CNContact],
+    groupMembershipSnapshot: ContactGroupMembershipSnapshot?
+  ) async -> [DeletedContactUndoSnapshot] {
+    lock.withLock {
+      if groupMembershipSnapshot != nil {
+        snapshotPassedToCaptureDeletedCount += 1
+      }
+    }
+
+    return await captureDeletedSnapshots(for: contacts)
   }
 
   func mergeDuplicateGroups(_ operations: [DuplicateMergeOperation]) async -> SaveOperationResult {
@@ -27901,6 +27953,123 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.filteredReadyDuplicateGroups.first?.id == initialGroup.id)
     viewModel.searchText = alternateToken
     #expect(viewModel.filteredReadyDuplicateGroups.isEmpty)
+  }
+
+  @Test @MainActor
+  func duplicateMergeReusesSingleGroupMembershipSnapshotAcrossAllSteps() async throws {
+    let primaryCard = makeTestCNContact(
+      givenName: "Dana",
+      familyName: "Scully",
+      phones: [(label: CNLabelWork, value: "+14155550188")],
+      emails: [(label: CNLabelWork, value: "dana.scully@example.com")]
+    )
+    let secondaryCard = makeTestCNContact(
+      givenName: "Dana",
+      familyName: "Scully",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550188")]
+    )
+
+    let workGroup = CNMutableGroup()
+    workGroup.name = "FBI"
+    let snapshotGroup = workGroup.copy() as! CNGroup
+
+    let mockStore = EnhancementMockStore()
+    mockStore.allRecords = [primaryCard, secondaryCard].flatMap { card in
+      makePhoneContacts(from: card).map { StreamedContactRecord.phoneEntry($0) }
+    }
+    mockStore.simulatedGroupMembershipSnapshot = ContactGroupMembershipSnapshot(
+      groupsByContactID: [
+        primaryCard.identifier: [snapshotGroup],
+        secondaryCard.identifier: [snapshotGroup],
+      ]
+    )
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults)
+    )
+
+    await viewModel.getContacts()
+    let ready = await viewModel.awaitPendingEvaluations()
+    #expect(ready)
+
+    let group = try #require(viewModel.duplicateGroups.first)
+    await viewModel.mergeSingleDuplicateGroup(
+      id: group.id,
+      expectedSignature: group.confirmationSignature
+    )
+
+    #expect(mockStore.loadGroupSnapshotCallCount == 1)
+    #expect(mockStore.fetchGroupIdentifiersCallCount == 0)
+    #expect(mockStore.snapshotPassedToCaptureDeletedCount == 1)
+    #expect(mockStore.snapshotPassedToMergeCount == 1)
+
+    let undoEntry = try #require(viewModel.undoStack.last)
+    guard case .revertDuplicateMerges(let merges) = undoEntry.operation else {
+      Issue.record("Expected revertDuplicateMerges undo entry")
+      return
+    }
+
+    let mergeSnapshot = try #require(merges.first)
+    #expect(mergeSnapshot.originalSurvivorGroupIdentifiers == [snapshotGroup.identifier])
+  }
+
+  @Test
+  func removeMemberFromGroupWithFallbackSkipsContainerScanWhenDirectRemovalSucceeds() {
+    var didFindContainer = false
+    var didRemoveConstituent = false
+    let didFallBack = ContactStoreService.removeMemberFromGroupWithFallback(
+      directRemove: {
+        return true
+      },
+      findContainerID: {
+        didFindContainer = true
+        return "container-1"
+      },
+      removeMatchingConstituent: { _ in
+        didRemoveConstituent = true
+      }
+    )
+
+    #expect(didFallBack == false)
+    #expect(didFindContainer == false)
+    #expect(didRemoveConstituent == false)
+
+    var fallbackContainerIDs: [String] = []
+    let didFallBackOnFailure = ContactStoreService.removeMemberFromGroupWithFallback(
+      directRemove: {
+        return false
+      },
+      findContainerID: {
+        return "container-unified"
+      },
+      removeMatchingConstituent: { containerID in
+        fallbackContainerIDs.append(containerID)
+      }
+    )
+
+    #expect(didFallBackOnFailure == true)
+    #expect(fallbackContainerIDs == ["container-unified"])
+
+    var calledWhenNoContainer = false
+    let didFallBackWithoutContainer = ContactStoreService.removeMemberFromGroupWithFallback(
+      directRemove: {
+        return false
+      },
+      findContainerID: {
+        return nil
+      },
+      removeMatchingConstituent: { _ in
+        calledWhenNoContainer = true
+      }
+    )
+
+    #expect(didFallBackWithoutContainer == true)
+    #expect(calledWhenNoContainer == false)
   }
 }
 
