@@ -317,9 +317,7 @@ enum VCardBackupExporter {
         if let thumbnailProvider {
           var neededIDs: Set<String> = []
           for source in slice where ContactStoreService.needsThumbnailFetch(for: source) {
-            if !hasNonEmptyFullImageData(source) {
-              neededIDs.insert(source.identifier)
-            }
+            neededIDs.insert(source.identifier)
           }
 
           if !neededIDs.isEmpty {
@@ -505,17 +503,6 @@ enum VCardBackupExporter {
     }
 
     return fresh
-  }
-
-  private static func hasNonEmptyFullImageData(_ source: CNContact) -> Bool {
-    if source.isKeyAvailable(CNContactImageDataKey),
-      let fullImage = source.imageData,
-      !fullImage.isEmpty
-    {
-      return true
-    }
-
-    return false
   }
 
   private static func resolvedExportPhotoData(

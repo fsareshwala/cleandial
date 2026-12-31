@@ -384,18 +384,27 @@ struct ContactStoreService: ContactStoreProviding {
     ]
   }
 
-  /// Returns true when a contact reports having a photo on disk while its thumbnail payload has
-  /// not yet been fetched.
+  /// Returns true when a contact lacks non-empty image and thumbnail bytes and either reports
+  /// `imageDataAvailable == true` or did not fetch `CNContactImageDataAvailableKey` (defensive
+  /// fallback for partial-key mocks).
   static func needsThumbnailFetch(for contact: CNContact) -> Bool {
-    if !contact.isKeyAvailable(CNContactImageDataAvailableKey) {
+    if contact.isKeyAvailable(CNContactImageDataKey),
+      let fullImage = contact.imageData,
+      !fullImage.isEmpty
+    {
       return false
     }
 
-    if !contact.imageDataAvailable {
+    if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
+      let thumbnail = contact.thumbnailImageData,
+      !thumbnail.isEmpty
+    {
       return false
     }
 
-    if contact.isKeyAvailable(CNContactThumbnailImageDataKey) {
+    if contact.isKeyAvailable(CNContactImageDataAvailableKey),
+      !contact.imageDataAvailable
+    {
       return false
     }
 

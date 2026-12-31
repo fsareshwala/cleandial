@@ -31497,4 +31497,214 @@ struct DeferredThumbnailFetchTests {
     #expect(parsed[0].organizationName == "Acme\nEND:VCARD\nCorp")
     #expect(parsed[0].imageData == sentinelBytes)
   }
+
+  private static func makePartialAvailabilitySpy(
+    id: String,
+    givenName: String,
+    familyName: String,
+    phone: String,
+    includeAvailabilityKey: Bool,
+    imageDataAvailable: Bool = false,
+    includeImageDataKey: Bool = false,
+    imageData: Data? = nil,
+    includeThumbnailKey: Bool = false,
+    thumbnailImageData: Data? = nil
+  ) -> (contact: CNMutableContact, recorder: PartialKeyViolationRecorder) {
+    let recorder = PartialKeyViolationRecorder()
+    var backing = PartialKeyContactBacking()
+    backing.contactType = .person
+    backing.givenName = givenName
+    backing.familyName = familyName
+    backing.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: phone)
+      )
+    ]
+    backing.imageDataAvailable = imageDataAvailable
+    backing.imageData = imageData
+    backing.thumbnailImageData = thumbnailImageData
+
+    var keys: Set<String> = [
+      CNContactTypeKey,
+      CNContactGivenNameKey,
+      CNContactFamilyNameKey,
+      CNContactPhoneNumbersKey,
+    ]
+    if includeAvailabilityKey {
+      keys.insert(CNContactImageDataAvailableKey)
+    }
+
+    if includeImageDataKey {
+      keys.insert(CNContactImageDataKey)
+    }
+
+    if includeThumbnailKey {
+      keys.insert(CNContactThumbnailImageDataKey)
+    }
+
+    let contact = PartialKeySpyMutableContact(
+      customIdentifier: id,
+      availableKeys: keys,
+      backing: backing,
+      recorder: recorder
+    )
+    return (contact, recorder)
+  }
+
+  @Test("Lazy thumbnail fetch skips imageDataAvailable == false and non-empty image/thumbnail keys across callers")
+  func lazyThumbnailFetchFiltersByAvailabilityAndExistingPayload() throws {
+    let existingPhoto = try Self.makeValidJPEGData(color: .magenta)
+
+    let noPhotoFlagFalse = Self.makePartialAvailabilitySpy(
+      id: "avail-false",
+      givenName: "NoPhoto",
+      familyName: "User",
+      phone: "+1 415-555-0200",
+      includeAvailabilityKey: true,
+      imageDataAvailable: false
+    )
+    let photoFlagTrue = Self.makePartialAvailabilitySpy(
+      id: "avail-true",
+      givenName: "NoPhoto",
+      familyName: "User",
+      phone: "+1 415-555-0200",
+      includeAvailabilityKey: true,
+      imageDataAvailable: true
+    )
+    let availabilityUnfetched = Self.makePartialAvailabilitySpy(
+      id: "avail-unfetched",
+      givenName: "NoPhoto",
+      familyName: "User",
+      phone: "+1 415-555-0200",
+      includeAvailabilityKey: false
+    )
+    let fullImageAlreadyFetched = Self.makePartialAvailabilitySpy(
+      id: "full-present",
+      givenName: "NoPhoto",
+      familyName: "User",
+      phone: "+1 415-555-0200",
+      includeAvailabilityKey: false,
+      includeImageDataKey: true,
+      imageData: existingPhoto
+    )
+    let thumbnailAlreadyFetched = Self.makePartialAvailabilitySpy(
+      id: "thumb-present",
+      givenName: "NoPhoto",
+      familyName: "User",
+      phone: "+1 415-555-0200",
+      includeAvailabilityKey: true,
+      imageDataAvailable: true,
+      includeThumbnailKey: true,
+      thumbnailImageData: existingPhoto
+    )
+    let emptyThumbButAvailable = Self.makePartialAvailabilitySpy(
+      id: "thumb-empty",
+      givenName: "NoPhoto",
+      familyName: "User",
+      phone: "+1 415-555-0200",
+      includeAvailabilityKey: true,
+      imageDataAvailable: true,
+      includeThumbnailKey: true,
+      thumbnailImageData: Data()
+    )
+
+    let allDuplicateCards = [
+      noPhotoFlagFalse.contact,
+      photoFlagTrue.contact,
+      availabilityUnfetched.contact,
+      fullImageAlreadyFetched.contact,
+      thumbnailAlreadyFetched.contact,
+      emptyThumbButAvailable.contact,
+    ]
+    let expectedRequested = Set(["avail-true", "avail-unfetched", "thumb-empty"])
+
+    var vcardRequested: Set<String> = []
+    _ = try VCardBackupExporter.makeVCardData(
+      from: allDuplicateCards,
+      chunkSize: 50,
+      thumbnailProvider: { ids in
+        vcardRequested.formUnion(ids)
+        return [:]
+      }
+    )
+    #expect(vcardRequested == expectedRequested)
+
+    var duplicateRequested: Set<String> = []
+    _ = DuplicateDetector.detectGroups(
+      from: allDuplicateCards,
+      defaultRegionCode: "US",
+      thumbnailDataProvider: { ids in
+        duplicateRequested.formUnion(ids)
+        return [:]
+      }
+    )
+    #expect(duplicateRequested == expectedRequested)
+
+    let namelessFalse = Self.makePartialAvailabilitySpy(
+      id: "n-false",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0201",
+      includeAvailabilityKey: true,
+      imageDataAvailable: false
+    )
+    let namelessTrue = Self.makePartialAvailabilitySpy(
+      id: "n-true",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0202",
+      includeAvailabilityKey: true,
+      imageDataAvailable: true
+    )
+    let namelessUnfetched = Self.makePartialAvailabilitySpy(
+      id: "n-unfetched",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0203",
+      includeAvailabilityKey: false
+    )
+    let namelessFullImage = Self.makePartialAvailabilitySpy(
+      id: "n-full",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0204",
+      includeAvailabilityKey: false,
+      includeImageDataKey: true,
+      imageData: existingPhoto
+    )
+    let namelessThumb = Self.makePartialAvailabilitySpy(
+      id: "n-thumb",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0205",
+      includeAvailabilityKey: true,
+      imageDataAvailable: true,
+      includeThumbnailKey: true,
+      thumbnailImageData: existingPhoto
+    )
+
+    var incompleteRequested: Set<String> = []
+    _ = IncompleteCardsEngine.detectItems(
+      from: [
+        namelessFalse.contact,
+        namelessTrue.contact,
+        namelessUnfetched.contact,
+        namelessFullImage.contact,
+        namelessThumb.contact,
+      ],
+      thumbnailDataProvider: { ids in
+        incompleteRequested.formUnion(ids)
+        return [:]
+      }
+    )
+    #expect(incompleteRequested == Set(["n-true", "n-unfetched"]))
+
+    #expect(noPhotoFlagFalse.recorder.violations.isEmpty)
+    #expect(photoFlagTrue.recorder.violations.isEmpty)
+    #expect(availabilityUnfetched.recorder.violations.isEmpty)
+    #expect(fullImageAlreadyFetched.recorder.violations.isEmpty)
+    #expect(thumbnailAlreadyFetched.recorder.violations.isEmpty)
+    #expect(emptyThumbButAvailable.recorder.violations.isEmpty)
+  }
 }
