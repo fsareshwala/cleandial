@@ -34779,7 +34779,16 @@ struct DeferredThumbnailFetchTests {
     }
     await store.waitUntilUndoStarts()
 
+    // Mutating entry points are rejected while undoLastAction is in flight.
     await viewModel3.removeSelectedIncompleteCards()
+    #expect(viewModel3.undoStack.count == 1)
+
+    // Prepending an entry directly still tests ID-based relocation after suspension.
+    viewModel3.pushUndoEntry(
+      title: "Prepended",
+      detail: "Simulated concurrent prepend",
+      operation: .makeRestoreModified([ghostC2])
+    )
     #expect(viewModel3.undoStack.count == 2)
     let prependedEntryID = viewModel3.undoStack[0].id
     let prependedBannerTitle = viewModel3.latestUndoBannerTitle
@@ -35111,5 +35120,293 @@ struct DeferredThumbnailFetchTests {
     } else {
       Issue.record("Expected empty survivor identifier in undo snapshots.")
     }
+  }
+
+  @MainActor
+  @Test func mutationsAreRejectedWhileUndoLastActionIsSuspendedInFlight() async {
+    final class SuspendingUndoStore: ContactStoreProviding, @unchecked Sendable {
+      private let lock = NSLock()
+      var records: [StreamedContactRecord] = []
+      var savedFormattedCount = 0
+      var savedPhoneUpdateCount = 0
+      var savedModifiedCount = 0
+      var deletedCount = 0
+      var mergeCount = 0
+      var undoCallCount = 0
+      private var undoStartedContinuation: CheckedContinuation<Void, Never>?
+      private var releaseUndoContinuation: CheckedContinuation<Void, Never>?
+      private var didStartUndo = false
+      private var shouldReleaseUndo = false
+
+      func waitForUndoStart() async {
+        await withCheckedContinuation { continuation in
+          let alreadyStarted = lock.withLock {
+            if didStartUndo {
+              return true
+            }
+
+            undoStartedContinuation = continuation
+            return false
+          }
+
+          if alreadyStarted {
+            continuation.resume()
+          }
+        }
+      }
+
+      func releaseUndo() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          shouldReleaseUndo = true
+          let pending = releaseUndoContinuation
+          releaseUndoContinuation = nil
+          return pending
+        }
+
+        continuation?.resume()
+      }
+
+      func authorizationStatus() -> CNAuthorizationStatus {
+        return .authorized
+      }
+
+      func requestAccess() async throws -> Bool {
+        return true
+      }
+
+      func fetchContainers() -> [ContactAccountContainer] {
+        return []
+      }
+
+      func fetchContacts() -> AsyncStream<Contact> {
+        return AsyncStream { continuation in
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
+        return fetchContactRecords(inContainer: nil, defaultRegionCode: nil)
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        return fetchContactRecords(inContainer: containerIdentifier, defaultRegionCode: nil)
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?,
+        defaultRegionCode: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        let snapshot = lock.withLock {
+          return records
+        }
+
+        return AsyncStream { continuation in
+          for record in snapshot {
+            continuation.yield(record)
+          }
+
+          continuation.finish()
+        }
+      }
+
+      func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
+        return fallback
+      }
+
+      func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+        return await saveFormattedContacts(contacts, defaultRegionCode: nil)
+      }
+
+      func saveFormattedContacts(
+        _ contacts: [Contact],
+        defaultRegionCode: String?
+      ) async -> SaveOperationResult {
+        lock.withLock {
+          savedFormattedCount += 1
+        }
+
+        return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+      }
+
+      func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+        return await savePhoneNumberUpdates(updates, defaultRegionCode: nil)
+      }
+
+      func savePhoneNumberUpdates(
+        _ updates: [PhoneNumberUpdate],
+        defaultRegionCode: String?
+      ) async -> SaveOperationResult {
+        lock.withLock {
+          savedPhoneUpdateCount += 1
+        }
+
+        return SaveOperationResult(succeededCount: updates.count, failedCount: 0)
+      }
+
+      func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+        lock.withLock {
+          savedModifiedCount += 1
+        }
+
+        return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+      }
+
+      func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+        lock.withLock {
+          deletedCount += 1
+        }
+
+        return SaveOperationResult(succeededCount: contacts.count, failedCount: 0)
+      }
+
+      func mergeDuplicateGroups(
+        _ operations: [DuplicateMergeOperation]
+      ) async -> SaveOperationResult {
+        lock.withLock {
+          mergeCount += 1
+        }
+
+        return SaveOperationResult(succeededCount: operations.count, failedCount: 0)
+      }
+
+      func captureDeletedSnapshots(
+        for contacts: [CNContact]
+      ) async -> [DeletedContactUndoSnapshot] {
+        return []
+      }
+
+      func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+        let startCont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          undoCallCount += 1
+          didStartUndo = true
+          let pending = undoStartedContinuation
+          undoStartedContinuation = nil
+          return pending
+        }
+
+        startCont?.resume()
+
+        await withCheckedContinuation { continuation in
+          let alreadyReleased = lock.withLock {
+            if shouldReleaseUndo {
+              return true
+            }
+
+            releaseUndoContinuation = continuation
+            return false
+          }
+
+          if alreadyReleased {
+            continuation.resume()
+          }
+        }
+
+        return SaveOperationResult(succeededCount: 1, failedCount: 0)
+      }
+    }
+
+    let unformatted = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Formatter",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550100")]
+    )
+    let bareCountry = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Country",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "4155550101")]
+    )
+    let ghost = makeTestCNContact(givenName: "", familyName: "")
+    let dupA = makeTestCNContact(
+      givenName: "Cara",
+      familyName: "Twin",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550102")]
+    )
+    let dupB = makeTestCNContact(
+      givenName: "Cara",
+      familyName: "Twin",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550102")]
+    )
+    let polish = makeTestCNContact(
+      givenName: "dana",
+      familyName: "smith",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550103")]
+    )
+    let invalid = makeTestCNContact(
+      givenName: "Eve",
+      familyName: "Invalid",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550104; +14155550105")]
+    )
+
+    let store = SuspendingUndoStore()
+    store.records =
+      makePhoneContacts(from: unformatted).map { .phoneEntry($0) }
+      + makePhoneContacts(from: bareCountry).map { .phoneEntry($0) }
+      + [.phonelessContact(ghost)]
+      + makePhoneContacts(from: dupA).map { .phoneEntry($0) }
+      + makePhoneContacts(from: dupB).map { .phoneEntry($0) }
+      + makePhoneContacts(from: polish).map { .phoneEntry($0) }
+      + makePhoneContacts(from: invalid).map { .phoneEntry($0) }
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+    // Seed an undo entry using a real save before suspending undo.
+    await viewModel.saveContacts()
+    #expect(viewModel.undoStack.count == 1)
+    let seededUndoID = viewModel.undoStack[0].id
+    let savedFormattedBeforeUndo = store.savedFormattedCount
+
+    let undoTask = Task {
+      await viewModel.undoLastAction()
+    }
+
+    await store.waitForUndoStart()
+    #expect(viewModel.isApplyingUndo == true)
+    #expect(viewModel.isBusy == true)
+
+    await viewModel.saveContacts()
+    await viewModel.saveCountryCodes()
+    await viewModel.saveCardPolish()
+    await viewModel.mergeSelectedDuplicates()
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    await viewModel.confirmPendingSingleDuplicateMerge()
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    await viewModel.removeSelectedIncompleteCards()
+    if let firstGroup = viewModel.duplicateGroups.first {
+      await viewModel.mergeSingleDuplicateGroup(id: firstGroup.id)
+      await viewModel.executeDuplicateMergeGroups([firstGroup])
+    }
+
+    if let firstInvalid = viewModel.invalidNumberItems.first {
+      await viewModel.applyInvalidRepair(for: firstInvalid.id)
+    }
+
+    // Re-entrant undo call must also be rejected without deadlocking.
+    await viewModel.undoLastAction()
+
+    #expect(store.savedFormattedCount == savedFormattedBeforeUndo)
+    #expect(store.savedPhoneUpdateCount == 0)
+    #expect(store.savedModifiedCount == 0)
+    #expect(store.deletedCount == 0)
+    #expect(store.mergeCount == 0)
+    #expect(store.undoCallCount == 1)
+    #expect(viewModel.undoStack.count == 1)
+    #expect(viewModel.undoStack[0].id == seededUndoID)
+
+    store.releaseUndo()
+    await undoTask.value
+
+    #expect(viewModel.isApplyingUndo == false)
+    #expect(viewModel.undoStack.isEmpty)
   }
 }

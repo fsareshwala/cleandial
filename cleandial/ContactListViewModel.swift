@@ -1651,7 +1651,7 @@ final class ContactListViewModel {
     }
   }
 
-  private func pushUndoEntry(
+  func pushUndoEntry(
     title: String,
     detail: String,
     operation: ContactUndoOperation
@@ -2025,7 +2025,15 @@ final class ContactListViewModel {
   }
 
   func confirmPendingSingleDuplicateMerge() async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2041,7 +2049,15 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchDuplicateMerge() async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2073,7 +2089,15 @@ final class ContactListViewModel {
   }
 
   func mergeSelectedDuplicates(confirmedGroupIDs: Set<String>? = nil) async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2094,7 +2118,15 @@ final class ContactListViewModel {
   }
 
   func mergeSingleDuplicateGroup(id groupID: String, expectedSignature: String? = nil) async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2114,6 +2146,10 @@ final class ContactListViewModel {
   }
 
   func executeDuplicateMergeGroups(_ groupsToMerge: [DuplicateGroup]) async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     var preparedGroups: [(group: DuplicateGroup, survivor: CNContact, absorbed: [CNContact])] = []
     preparedGroups.reserveCapacity(groupsToMerge.count)
     var allAbsorbed: [CNContact] = []
@@ -2139,7 +2175,7 @@ final class ContactListViewModel {
 
     let survivorIdentifiers = Set(preparedGroups.map(\.group.mergeOperation.survivorIdentifier))
     let groupSnapshot = await contactStore.loadGroupMembershipSnapshot()
-    guard !Task.isCancelled else {
+    guard !Task.isCancelled && !isApplyingUndo else {
       return
     }
 
@@ -2152,7 +2188,7 @@ final class ContactListViewModel {
       survivorGroupIDsByID = await contactStore.fetchGroupIdentifiers(
         forContactIdentifiers: survivorIdentifiers
       )
-      guard !Task.isCancelled else {
+      guard !Task.isCancelled && !isApplyingUndo else {
         return
       }
     }
@@ -2165,7 +2201,7 @@ final class ContactListViewModel {
         for: allAbsorbed,
         groupMembershipSnapshot: groupSnapshot
       )
-      guard !Task.isCancelled else {
+      guard !Task.isCancelled && !isApplyingUndo else {
         return
       }
 
@@ -2220,7 +2256,7 @@ final class ContactListViewModel {
       fullResPhotosByID = await contactStore.fetchFullResolutionImageData(
         forContacts: survivorsNeedingFullResPhoto
       )
-      guard !Task.isCancelled else {
+      guard !Task.isCancelled && !isApplyingUndo else {
         return
       }
     }
@@ -2261,7 +2297,7 @@ final class ContactListViewModel {
       )
     }
 
-    guard !Task.isCancelled else {
+    guard !Task.isCancelled && !isApplyingUndo else {
       return
     }
 
@@ -2314,7 +2350,15 @@ final class ContactListViewModel {
   // MARK: - Inline Invalid Number Repair Actions
 
   func applyInvalidRepair(for itemID: String) async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2399,7 +2443,15 @@ final class ContactListViewModel {
   }
 
   func saveCardPolish() async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2534,7 +2586,15 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchIncompleteRemoval() async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2566,7 +2626,15 @@ final class ContactListViewModel {
   }
 
   func removeSelectedIncompleteCards(confirmedItemIDs: Set<String>? = nil) async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2587,9 +2655,13 @@ final class ContactListViewModel {
   }
 
   private func executeIncompleteCardRemoval(_ selectedItems: [IncompleteCardItem]) async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     let targets = selectedItems.map(\.contact)
     let undoSnapshots = await contactStore.captureDeletedSnapshots(for: targets)
-    guard !Task.isCancelled else {
+    guard !Task.isCancelled && !isApplyingUndo else {
       return
     }
 
@@ -2635,7 +2707,15 @@ final class ContactListViewModel {
   // MARK: - Contact Loading & Saving
 
   func saveContacts() async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 
@@ -2695,7 +2775,15 @@ final class ContactListViewModel {
   }
 
   func saveCountryCodes() async {
+    guard !isApplyingUndo else {
+      return
+    }
+
     guard await awaitPendingEvaluations() else {
+      return
+    }
+
+    guard !isApplyingUndo else {
       return
     }
 

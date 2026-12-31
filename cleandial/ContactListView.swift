@@ -1593,7 +1593,7 @@ struct ContactListView: View {
   }
 
   private func executeBatchDuplicateMerge() {
-    guard !isOperationInProgress else {
+    guard !isOperationInProgress && !viewModel.isBusy else {
       return
     }
 
@@ -1606,7 +1606,7 @@ struct ContactListView: View {
   }
 
   private func executeConfirmedSingleGroupMerge() {
-    guard !isOperationInProgress else {
+    guard !isOperationInProgress && !viewModel.isBusy else {
       return
     }
 
@@ -1619,7 +1619,7 @@ struct ContactListView: View {
   }
 
   private func executeBatchIncompleteRemoval() {
-    guard !isOperationInProgress else {
+    guard !isOperationInProgress && !viewModel.isBusy else {
       return
     }
 
