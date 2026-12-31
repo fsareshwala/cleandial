@@ -28071,6 +28071,83 @@ struct CleanupEnhancementsTests {
     #expect(didFallBackWithoutContainer == true)
     #expect(calledWhenNoContainer == false)
   }
+
+  @Test @MainActor
+  func preparedSearchDocumentDedupesStrippedFieldsAndLazyIndexingStaysFreshAcrossReloads() async {
+    let cleanDoc = ContactListViewModel.PreparedSearchDocument(
+      fields: ["Alice Smith", "ext. 42", "home", "415-555-0100 ext. 42"]
+    )
+    #expect(cleanDoc.strippedLowercasedFields.isEmpty)
+    #expect(cleanDoc.digitFields == ["415555010042"])
+    #expect(cleanDoc.extensionTokens == ["42"])
+    #expect(cleanDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "al\u{200B}ice")))
+    #expect(cleanDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "ext 42")))
+    #expect(cleanDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "415555")))
+
+    let invisibleDoc = ContactListViewModel.PreparedSearchDocument(
+      fields: ["Al\u{200B}ice", "ext. 42"]
+    )
+    #expect(invisibleDoc.strippedLowercasedFields == ["alice"])
+    #expect(invisibleDoc.extensionTokens.isEmpty)
+    #expect(invisibleDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "alice")))
+    #expect(invisibleDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "ext 42")) == false)
+
+    // Verify Unicode decimal digits still qualify for >= 3-digit phone/extension indexing.
+    let fullwidthDoc = ContactListViewModel.PreparedSearchDocument(
+      fields: ["４１５-５５５-０１００ ext. ９９"]
+    )
+    #expect(fullwidthDoc.extensionTokens == ["99"])
+    #expect(fullwidthDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "ext 99")))
+
+    // Verify "" -> non-empty -> "" -> reload (data changed) never returns stale cached matches.
+    let initialCard = makeTestCNContact(
+      givenName: "Zelda",
+      familyName: "Initial",
+      phones: [(label: CNLabelWork, value: "+14155550123")]
+    )
+    let reloadedCard = makeTestCNContact(
+      givenName: "Link",
+      familyName: "Reloaded",
+      phones: [(label: CNLabelWork, value: "+14155550123")]
+    )
+
+    let mockStore = EnhancementMockStore()
+    mockStore.allRecords = makePhoneContacts(from: initialCard).map {
+      StreamedContactRecord.phoneEntry($0)
+    }
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults)
+    )
+
+    // Initial load with empty searchText (skips eager indexing).
+    await viewModel.getContacts()
+    let ready1 = await viewModel.awaitPendingEvaluations()
+    #expect(ready1)
+
+    // Transition "" -> non-empty (lazy indexing on first keystroke).
+    viewModel.searchText = "zelda"
+    #expect(viewModel.filteredContactsNeedingFormatting.count == 1)
+
+    // Transition non-empty -> "" -> reload with updated contacts.
+    viewModel.searchText = ""
+    mockStore.allRecords = makePhoneContacts(from: reloadedCard).map {
+      StreamedContactRecord.phoneEntry($0)
+    }
+    await viewModel.getContacts()
+    let ready2 = await viewModel.awaitPendingEvaluations()
+    #expect(ready2)
+
+    viewModel.searchText = "zelda"
+    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
+    viewModel.searchText = "link"
+    #expect(viewModel.filteredContactsNeedingFormatting.count == 1)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

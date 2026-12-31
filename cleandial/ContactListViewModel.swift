@@ -296,8 +296,23 @@ final class ContactListViewModel {
 
         trimmedFields.append(trimmedField)
         let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(trimmedField)
-        if !stripped.isEmpty {
+        if !stripped.isEmpty && stripped != trimmedField {
           strippedFields.append(stripped)
+        }
+
+        var decimalDigitCount = 0
+        for scalar in field.unicodeScalars {
+          if (scalar.value >= 48 && scalar.value <= 57) || scalar.properties.numericType == .decimal
+          {
+            decimalDigitCount += 1
+            if decimalDigitCount >= 3 {
+              break
+            }
+          }
+        }
+
+        guard decimalDigitCount >= 3 else {
+          continue
         }
 
         let sanitizedField = CountryCodeResolver.sanitizeRawPhoneString(field)
@@ -344,6 +359,14 @@ final class ContactListViewModel {
       }
 
       if !query.strippedQuery.isEmpty {
+        if query.strippedQuery != query.rawTrimmedLowercased {
+          for field in trimmedLowercasedFields {
+            if field.contains(query.strippedQuery) {
+              return true
+            }
+          }
+        }
+
         for field in strippedLowercasedFields {
           if field.contains(query.strippedQuery) {
             return true
@@ -3080,6 +3103,7 @@ final class ContactListViewModel {
       let savedDuplicateCustomizations = duplicateCustomizationsByID
       let savedPolishChecks = userCardPolishChecksByID
       let savedIncompleteChecks = userIncompleteChecksByID
+      let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
       let storeRef = contactStore
       let validSnapshot = stagedValidContacts
 
@@ -3165,14 +3189,19 @@ final class ContactListViewModel {
           return nil
         }
 
-        let builtSearchIndexes = Self.buildSearchIndexes(
-          validContacts: sortedValid,
-          countryItems: items,
-          duplicateGroups: groups,
-          invalidItems: analyzedInvalids,
-          polishItems: polish,
-          incompleteItems: incomplete
-        )
+        let builtSearchIndexes: SearchIndexes
+        if shouldPrebuildSearchIndexes {
+          builtSearchIndexes = Self.buildSearchIndexes(
+            validContacts: sortedValid,
+            countryItems: items,
+            duplicateGroups: groups,
+            invalidItems: analyzedInvalids,
+            polishItems: polish,
+            incompleteItems: incomplete
+          )
+        } else {
+          builtSearchIndexes = .empty
+        }
 
         return BackgroundResolutionResult(
           profile: builtProfile,
@@ -3759,6 +3788,7 @@ final class ContactListViewModel {
     let savedDuplicateCustomizations = duplicateCustomizationsByID
     let savedPolishChecks = userCardPolishChecksByID
     let savedIncompleteChecks = userIncompleteChecksByID
+    let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
 
     reevaluationTask = Task { @MainActor in
       defer {
@@ -3847,14 +3877,19 @@ final class ContactListViewModel {
           return nil
         }
 
-        let builtSearchIndexes = Self.buildSearchIndexes(
-          validContacts: cachedValid,
-          countryItems: newItems,
-          duplicateGroups: groups,
-          invalidItems: analyzedInvalids,
-          polishItems: polish,
-          incompleteItems: incomplete
-        )
+        let builtSearchIndexes: SearchIndexes
+        if shouldPrebuildSearchIndexes {
+          builtSearchIndexes = Self.buildSearchIndexes(
+            validContacts: cachedValid,
+            countryItems: newItems,
+            duplicateGroups: groups,
+            invalidItems: analyzedInvalids,
+            polishItems: polish,
+            incompleteItems: incomplete
+          )
+        } else {
+          builtSearchIndexes = .empty
+        }
 
         return (
           newItems,
