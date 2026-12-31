@@ -1812,6 +1812,10 @@ enum CardPolishEngine {
         || scalar.properties.isWhitespace
       {
         return false
+      } else if previousWasSpace && value >= 0x80 {
+        // Non-ASCII scalars (combining marks, variation selectors, spacing marks, etc.) can
+        // extend a preceding U+0020 grapheme cluster; delegate to the exact slow path.
+        return false
       } else {
         previousWasSpace = false
         previousWasJoiner = false

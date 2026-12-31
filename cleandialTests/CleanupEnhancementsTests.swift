@@ -29183,6 +29183,14 @@ struct CleanupEnhancementsTests {
       ("Ada\u{200B}Lovelace", "AdaLovelace"),
       ("Ada \u{FEFF} Lovelace", "Ada Lovelace"),
       ("Ada\u{202A} \u{202C}Lovelace", "Ada Lovelace"),
+      ("Hello 世界", "Hello 世界"),
+      ("👩‍💻 Engineer", "👩‍💻 Engineer"),
+      ("Ada 👋", "Ada 👋"),
+      ("A\u{0020}\u{0301}B", "A B"),
+      ("A\u{0020}\u{0301}", "A"),
+      ("A\u{0020}\u{FE0F}B", "A B"),
+      ("A\u{0020}\u{0301}\u{0020}B", "A B"),
+      ("A\u{0020}\u{0301}\u{200C}B", "A B"),
     ]
 
     for testCase in cases {
@@ -29194,6 +29202,43 @@ struct CleanupEnhancementsTests {
         .joined(separator: " ")
       #expect(actual == testCase.expected)
       #expect(actual == reference)
+    }
+
+    // Verify zero divergences against the slow path across all Unicode scalars following U+0020
+    // and preceding U+0020.
+    for codePoint in UInt32(0)...UInt32(0x10FFFF) {
+      guard let scalar = UnicodeScalar(codePoint) else {
+        continue
+      }
+
+      if codePoint < 0x80 || scalar.properties.isGraphemeExtend
+        || scalar.properties.isVariationSelector
+        || scalar.properties.generalCategory == .spacingMark
+        || scalar.properties.generalCategory == .format
+        || scalar.properties.isEmojiModifier
+      {
+        var afterSpace = "A\u{0020}"
+        afterSpace.unicodeScalars.append(scalar)
+        afterSpace.append("B")
+        let actualAfter = CardPolishEngine.collapseWhitespace(afterSpace)
+        let refAfter = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(afterSpace)
+          .split(whereSeparator: { $0.isWhitespace })
+          .map { CountryCodeResolver.trimInvisibleAndWhitespace(String($0)) }
+          .filter { !$0.isEmpty }
+          .joined(separator: " ")
+        #expect(actualAfter == refAfter)
+
+        var beforeSpace = "A"
+        beforeSpace.unicodeScalars.append(scalar)
+        beforeSpace.append("\u{0020}B")
+        let actualBefore = CardPolishEngine.collapseWhitespace(beforeSpace)
+        let refBefore = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(beforeSpace)
+          .split(whereSeparator: { $0.isWhitespace })
+          .map { CountryCodeResolver.trimInvisibleAndWhitespace(String($0)) }
+          .filter { !$0.isEmpty }
+          .joined(separator: " ")
+        #expect(actualBefore == refBefore)
+      }
     }
   }
 
