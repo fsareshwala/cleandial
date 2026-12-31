@@ -7992,7 +7992,7 @@ enum ContactMerger {
     return foldToken(address.country)
   }
 
-  private static func addressesRepresentSameLocation(
+  static func addressesRepresentSameLocation(
     _ a: CNPostalAddress,
     _ b: CNPostalAddress
   ) -> Bool {
@@ -8041,9 +8041,30 @@ enum ContactMerger {
       return false
     }
 
+    let countrySlotA: String
+    if countryA.isEmpty {
+      countrySlotA = foldToken(a.isoCountryCode)
+    } else {
+      countrySlotA = countryA
+    }
+
+    let countrySlotB: String
+    if countryB.isEmpty {
+      countrySlotB = foldToken(b.isoCountryCode)
+    } else {
+      countrySlotB = countryB
+    }
+
     // Identical non-empty canonical address tuples always represent the same location and must
     // collapse so MergedContactPreview never emits duplicate selectionKey rows.
-    if canonicalPostalAddressSelectionKey(a) == canonicalPostalAddressSelectionKey(b) {
+    if streetA == streetB
+      && subLocalityA == subLocalityB
+      && cityA == cityB
+      && subAdminA == subAdminB
+      && stateA == stateB
+      && zipA == zipB
+      && countrySlotA == countrySlotB
+    {
       return true
     }
 

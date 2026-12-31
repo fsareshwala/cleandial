@@ -28644,6 +28644,99 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func addressesRepresentSameLocationMatchesSelectionKeyAcrossFullPartialEmptyAndConflicting() {
+    func makeAddress(
+      street: String = "",
+      subLocality: String = "",
+      city: String = "",
+      subAdmin: String = "",
+      state: String = "",
+      postal: String = "",
+      country: String = "",
+      iso: String = ""
+    ) -> CNPostalAddress {
+      let addr = CNMutablePostalAddress()
+      addr.street = street
+      addr.subLocality = subLocality
+      addr.city = city
+      addr.subAdministrativeArea = subAdmin
+      addr.state = state
+      addr.postalCode = postal
+      addr.country = country
+      addr.isoCountryCode = iso
+      return addr.copy() as! CNPostalAddress
+    }
+
+    // Empty addresses never represent the same location.
+    let empty = makeAddress()
+    #expect(ContactMerger.addressesRepresentSameLocation(empty, empty) == false)
+
+    // Full matching addresses (case/whitespace/UK->GB variations).
+    let fullA = makeAddress(
+      street: "10 Downing Street",
+      subLocality: "Westminster",
+      city: "London",
+      subAdmin: "Greater London",
+      state: "England",
+      postal: "SW1A 2AA",
+      country: "United Kingdom",
+      iso: "UK"
+    )
+    let fullB = makeAddress(
+      street: "10  downing street",
+      subLocality: "westminster",
+      city: "LONDON",
+      subAdmin: "greater london",
+      state: "england",
+      postal: "sw1a 2aa",
+      country: "GB",
+      iso: "gb"
+    )
+    #expect(ContactMerger.addressesRepresentSameLocation(fullA, fullB))
+    #expect(
+      ContactMerger.canonicalPostalAddressSelectionKey(fullA)
+        == ContactMerger.canonicalPostalAddressSelectionKey(fullB)
+    )
+
+    // Partial matching address with unresolved isoCountryCode fallback (must match selectionKey parity).
+    let isoOnlyA = makeAddress(iso: "ZZ")
+    let isoOnlyB = makeAddress(iso: "zz")
+    let isoOnlyC = makeAddress(iso: "XX")
+    #expect(ContactMerger.addressesRepresentSameLocation(isoOnlyA, isoOnlyB))
+    #expect(
+      ContactMerger.canonicalPostalAddressSelectionKey(isoOnlyA)
+        == ContactMerger.canonicalPostalAddressSelectionKey(isoOnlyB)
+    )
+    #expect(ContactMerger.addressesRepresentSameLocation(isoOnlyA, isoOnlyC) == false)
+    #expect(
+      ContactMerger.canonicalPostalAddressSelectionKey(isoOnlyA)
+        != ContactMerger.canonicalPostalAddressSelectionKey(isoOnlyC)
+    )
+
+    // Conflicting subfields must return false.
+    let sfAddress = makeAddress(
+      street: "1 Market St",
+      city: "San Francisco",
+      state: "CA",
+      postal: "94105",
+      country: "US"
+    )
+    let laAddress = makeAddress(
+      street: "1 Market St",
+      city: "Los Angeles",
+      state: "CA",
+      postal: "90001",
+      country: "US"
+    )
+    #expect(ContactMerger.addressesRepresentSameLocation(sfAddress, laAddress) == false)
+
+    // Partial matching street + postal without city.
+    let partialA = makeAddress(street: "1 Market St", postal: "94105")
+    let partialB = makeAddress(street: "1 market st", postal: "94105")
+    #expect(ContactMerger.addressesRepresentSameLocation(partialA, partialB))
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,
