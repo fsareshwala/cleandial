@@ -179,6 +179,30 @@ enum CardPolishEngine {
     return items
   }
 
+  private struct NamePolishOutcome {
+    let changes: [CardPolishChange]
+    let didChange: Bool
+    let didChangePersonName: Bool
+    let didChangeOrg: Bool
+    let requiresReview: Bool
+    let casedGiven: String
+    let casedMiddle: String
+    let casedFamily: String
+    let newOrg: String
+
+    static let unchanged = NamePolishOutcome(
+      changes: [],
+      didChange: false,
+      didChangePersonName: false,
+      didChangeOrg: false,
+      requiresReview: false,
+      casedGiven: "",
+      casedMiddle: "",
+      casedFamily: "",
+      newOrg: ""
+    )
+  }
+
   private static func analyzeContact(
     _ contact: CNContact,
     defaultRegionCode: String,
@@ -187,18 +211,12 @@ enum CardPolishEngine {
     phoneNumberUtility: PhoneNumberUtility,
     scanCache: ContactScanCache?
   ) -> CardPolishItem? {
-    guard let mutable = contact.mutableCopy() as? CNMutableContact else {
-      return nil
-    }
-
     var changes: [CardPolishChange] = []
     var requiresReview = false
 
     // 1. Same-card duplicate phone numbers & smart phone label upgrades.
-    if contact.isKeyAvailable(CNContactPhoneNumbersKey)
-      && mutable.isKeyAvailable(CNContactPhoneNumbersKey)
-      && !contact.phoneNumbers.isEmpty
-    {
+    var updatedPhonesToApply: [CNLabeledValue<CNPhoneNumber>]?
+    if contact.isKeyAvailable(CNContactPhoneNumbersKey) && !contact.phoneNumbers.isEmpty {
       let phoneOutcome = polishPhoneNumbers(
         on: contact,
         defaultRegionCode: defaultRegionCode,
@@ -208,25 +226,23 @@ enum CardPolishEngine {
         scanCache: scanCache
       )
       if phoneOutcome.didChange {
-        mutable.phoneNumbers = phoneOutcome.updatedPhones
+        updatedPhonesToApply = phoneOutcome.updatedPhones
         changes.append(contentsOf: phoneOutcome.changes)
       }
     }
 
     // 2. Same-card duplicate emails, whitespace trimming & ALL-CAPS email normalization.
-    if contact.isKeyAvailable(CNContactEmailAddressesKey)
-      && mutable.isKeyAvailable(CNContactEmailAddressesKey)
-      && !contact.emailAddresses.isEmpty
-    {
+    var updatedEmailsToApply: [CNLabeledValue<NSString>]?
+    if contact.isKeyAvailable(CNContactEmailAddressesKey) && !contact.emailAddresses.isEmpty {
       let emailOutcome = polishEmails(contact.emailAddresses)
       if emailOutcome.didChange {
-        mutable.emailAddresses = emailOutcome.updatedEmails
+        updatedEmailsToApply = emailOutcome.updatedEmails
         changes.append(contentsOf: emailOutcome.changes)
       }
     }
 
     // 3. Name whitespace, ALL-CAPS / all-lowercase normalization & single-field name splitting.
-    let nameOutcome = polishNameFields(on: contact, mutable: mutable)
+    let nameOutcome = polishNameFields(on: contact)
     if nameOutcome.didChange {
       changes.append(contentsOf: nameOutcome.changes)
       if nameOutcome.requiresReview {
@@ -236,6 +252,32 @@ enum CardPolishEngine {
 
     guard !changes.isEmpty else {
       return nil
+    }
+
+    guard let mutable = contact.mutableCopy() as? CNMutableContact else {
+      return nil
+    }
+
+    if let updatedPhonesToApply, mutable.isKeyAvailable(CNContactPhoneNumbersKey) {
+      mutable.phoneNumbers = updatedPhonesToApply
+    }
+
+    if let updatedEmailsToApply, mutable.isKeyAvailable(CNContactEmailAddressesKey) {
+      mutable.emailAddresses = updatedEmailsToApply
+    }
+
+    if nameOutcome.didChangePersonName
+      && mutable.isKeyAvailable(CNContactGivenNameKey)
+      && mutable.isKeyAvailable(CNContactMiddleNameKey)
+      && mutable.isKeyAvailable(CNContactFamilyNameKey)
+    {
+      mutable.givenName = nameOutcome.casedGiven
+      mutable.middleName = nameOutcome.casedMiddle
+      mutable.familyName = nameOutcome.casedFamily
+    }
+
+    if nameOutcome.didChangeOrg && mutable.isKeyAvailable(CNContactOrganizationNameKey) {
+      mutable.organizationName = nameOutcome.newOrg
     }
 
     let originalTitle = displayTitle(for: contact)
@@ -1080,19 +1122,13 @@ enum CardPolishEngine {
 
   // MARK: - Name Casing, Whitespace & Single-Field Splitting
 
-  private static func polishNameFields(
-    on contact: CNContact,
-    mutable: CNMutableContact
-  ) -> (changes: [CardPolishChange], didChange: Bool, requiresReview: Bool) {
+  private static func polishNameFields(on contact: CNContact) -> NamePolishOutcome {
     guard
       contact.isKeyAvailable(CNContactGivenNameKey),
       contact.isKeyAvailable(CNContactMiddleNameKey),
-      contact.isKeyAvailable(CNContactFamilyNameKey),
-      mutable.isKeyAvailable(CNContactGivenNameKey),
-      mutable.isKeyAvailable(CNContactMiddleNameKey),
-      mutable.isKeyAvailable(CNContactFamilyNameKey)
+      contact.isKeyAvailable(CNContactFamilyNameKey)
     else {
-      return ([], false, false)
+      return .unchanged
     }
 
     let isOrgCard: Bool
@@ -1179,17 +1215,10 @@ enum CardPolishEngine {
       contact.isKeyAvailable(CNContactOrganizationNameKey) && newOrg != origOrg
 
     guard didChangePersonName || didChangeOrg else {
-      return ([], false, false)
+      return .unchanged
     }
 
     let beforeName = formatRawPersonPreview(given: origGiven, middle: origMiddle, family: origFamily)
-    mutable.givenName = casedGiven
-    mutable.middleName = casedMiddle
-    mutable.familyName = casedFamily
-    if didChangeOrg && mutable.isKeyAvailable(CNContactOrganizationNameKey) {
-      mutable.organizationName = newOrg
-    }
-
     let afterName = formatStructuredPersonPreview(
       given: casedGiven,
       middle: casedMiddle,
@@ -1284,7 +1313,17 @@ enum CardPolishEngine {
       }
     }
 
-    return (changes, true, requiresReview)
+    return NamePolishOutcome(
+      changes: changes,
+      didChange: true,
+      didChangePersonName: didChangePersonName,
+      didChangeOrg: didChangeOrg,
+      requiresReview: requiresReview,
+      casedGiven: casedGiven,
+      casedMiddle: casedMiddle,
+      casedFamily: casedFamily,
+      newOrg: newOrg
+    )
   }
 
   private static func splitSingleFieldPersonName(

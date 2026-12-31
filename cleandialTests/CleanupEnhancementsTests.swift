@@ -28230,6 +28230,75 @@ struct CleanupEnhancementsTests {
 
     #expect(splitNumbers == ["+1 415-555-0111", "+1 415-555-0122"])
   }
+
+  @Test
+  func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
+    let availableKeys: Set<String> = [
+      CNContactTypeKey,
+      CNContactGivenNameKey,
+      CNContactMiddleNameKey,
+      CNContactFamilyNameKey,
+      CNContactPhoneNumbersKey,
+      CNContactEmailAddressesKey,
+    ]
+
+    // Clean card: mutableCopy must never be invoked.
+    let cleanRecorder = PartialKeyViolationRecorder()
+    var cleanBacking = PartialKeyContactBacking()
+    cleanBacking.givenName = "Marie"
+    cleanBacking.familyName = "Curie"
+    cleanBacking.phoneNumbers = [
+      CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 415-555-0101")),
+    ]
+    cleanBacking.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "marie@example.com" as NSString),
+    ]
+    let cleanContact = PartialKeySpyMutableContact(
+      customIdentifier: "clean-card",
+      availableKeys: availableKeys,
+      backing: cleanBacking,
+      recorder: cleanRecorder
+    )
+
+    let cleanItems = CardPolishEngine.detectItems(
+      from: [cleanContact],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    #expect(cleanItems.isEmpty)
+    #expect(cleanRecorder.mutableCopyCount == 0)
+    #expect(cleanRecorder.violations.isEmpty)
+
+    // Polishable card: mutableCopy IS invoked once, changes apply cleanly, and no unfetched key
+    // is touched.
+    let dirtyRecorder = PartialKeyViolationRecorder()
+    var dirtyBacking = PartialKeyContactBacking()
+    dirtyBacking.givenName = "NIKOLA"
+    dirtyBacking.familyName = "TESLA"
+    dirtyBacking.emailAddresses = [
+      CNLabeledValue(label: CNLabelWork, value: "NIKOLA@EXAMPLE.COM" as NSString),
+    ]
+    let dirtyContact = PartialKeySpyMutableContact(
+      customIdentifier: "dirty-card",
+      availableKeys: availableKeys,
+      backing: dirtyBacking,
+      recorder: dirtyRecorder
+    )
+
+    let dirtyItems = CardPolishEngine.detectItems(
+      from: [dirtyContact],
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let item = try #require(dirtyItems.first)
+    #expect(dirtyRecorder.mutableCopyCount == 1)
+    #expect(dirtyRecorder.violations.isEmpty)
+    #expect(item.updatedMutableContact.givenName == "Nikola")
+    #expect(item.updatedMutableContact.familyName == "Tesla")
+    #expect(item.updatedMutableContact.emailAddresses.first?.value as String? == "nikola@example.com")
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
@@ -28237,6 +28306,7 @@ struct CleanupEnhancementsTests {
 private final class PartialKeyViolationRecorder: @unchecked Sendable {
   private let lock = NSLock()
   private var recordedViolations: [String] = []
+  private var recordedMutableCopyCount = 0
 
   var violations: [String] {
     lock.lock()
@@ -28247,9 +28317,24 @@ private final class PartialKeyViolationRecorder: @unchecked Sendable {
     return recordedViolations
   }
 
+  var mutableCopyCount: Int {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    return recordedMutableCopyCount
+  }
+
   func record(_ violation: String) {
     lock.lock()
     recordedViolations.append(violation)
+    lock.unlock()
+  }
+
+  func recordMutableCopy() {
+    lock.lock()
+    recordedMutableCopyCount += 1
     lock.unlock()
   }
 }
@@ -28337,6 +28422,7 @@ private final class PartialKeySpyMutableContact: CNMutableContact {
   }
 
   override func mutableCopy(with zone: NSZone? = nil) -> Any {
+    recorder.recordMutableCopy()
     return PartialKeySpyMutableContact(
       customIdentifier: customIdentifier,
       availableKeys: availableKeys,
