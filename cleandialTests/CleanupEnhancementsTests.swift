@@ -99,6 +99,7 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var customDeletedSnapshotBatchHandler: (([CNContact]) -> [DeletedContactUndoSnapshot])?
   var simulatedGroupMembershipSnapshot: ContactGroupMembershipSnapshot?
   var simulatedThumbnailsByID: [String: Data] = [:]
+  var onFetchThumbnailImageData: (() -> Void)?
   private(set) var thumbnailFetchRequests: [Set<String>] = []
   private(set) var loadGroupSnapshotCallCount = 0
   private(set) var fetchGroupIdentifiersCallCount = 0
@@ -349,17 +350,20 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   }
 
   func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
-    return lock.withLock {
+    let (result, callback): ([String: Data], (() -> Void)?) = lock.withLock {
       thumbnailFetchRequests.append(identifiers)
-      var result: [String: Data] = [:]
+      var dataByID: [String: Data] = [:]
       for identifier in identifiers {
         if let data = simulatedThumbnailsByID[identifier] {
-          result[identifier] = data
+          dataByID[identifier] = data
         }
       }
 
-      return result
+      return (dataByID, onFetchThumbnailImageData)
     }
+
+    callback?()
+    return result
   }
 
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
@@ -31388,7 +31392,7 @@ struct DeferredThumbnailFetchTests {
     return keys
   }
 
-  private static func makeSpyContact(
+  fileprivate static func makeSpyContact(
     id: String,
     givenName: String,
     familyName: String,
@@ -36916,5 +36920,376 @@ struct DeferredThumbnailFetchTests {
     #expect(dup1.recorder.violations.isEmpty)
     #expect(dup2.recorder.violations.isEmpty)
     #expect(barePhoneCard.recorder.violations.isEmpty)
+  }
+}
+
+@Suite("Off-Thread Ignore Digest Filtering")
+struct OffThreadIgnoreDigestFilteringTests {
+  private static func makePhoneRecord(
+    givenName: String,
+    familyName: String,
+    phone: String
+  ) -> StreamedContactRecord {
+    let contact = makeTestCNContact(
+      givenName: givenName,
+      familyName: familyName,
+      phones: [(label: CNLabelPhoneNumberMobile, value: phone)]
+    )
+    let entry = Contact(
+      deviceContact: contact,
+      devicePhoneNumber: contact.phoneNumbers[0],
+      defaultRegionCode: "US"
+    )
+    return .phoneEntry(entry)
+  }
+
+  @MainActor
+  @Test func offThreadIgnoreFilteringMatchesAllSixCategories() async throws {
+    let fmt1 = Self.makePhoneRecord(
+      givenName: "Format",
+      familyName: "Alpha",
+      phone: "+14155550101"
+    )
+    let fmt2 = Self.makePhoneRecord(
+      givenName: "Format",
+      familyName: "Beta",
+      phone: "+14155550102"
+    )
+    let cc1 = Self.makePhoneRecord(
+      givenName: "Country",
+      familyName: "Alpha",
+      phone: "415-555-0111"
+    )
+    let cc2 = Self.makePhoneRecord(
+      givenName: "Country",
+      familyName: "Beta",
+      phone: "415-555-0112"
+    )
+    let dupA1 = Self.makePhoneRecord(
+      givenName: "DupOne",
+      familyName: "Same",
+      phone: "+1 415-555-0121"
+    )
+    let dupA2 = Self.makePhoneRecord(
+      givenName: "DupOne",
+      familyName: "Same",
+      phone: "+1 415-555-0121"
+    )
+    let dupB1 = Self.makePhoneRecord(
+      givenName: "DupTwo",
+      familyName: "Same",
+      phone: "+1 415-555-0122"
+    )
+    let dupB2 = Self.makePhoneRecord(
+      givenName: "DupTwo",
+      familyName: "Same",
+      phone: "+1 415-555-0122"
+    )
+    let inv1 = Self.makePhoneRecord(
+      givenName: "Invalid",
+      familyName: "Alpha",
+      phone: "123"
+    )
+    let inv2 = Self.makePhoneRecord(
+      givenName: "Invalid",
+      familyName: "Beta",
+      phone: "456"
+    )
+    let polish1 = makeTestCNContact(givenName: "POLISH", familyName: "ALPHA")
+    let polish2 = makeTestCNContact(givenName: "POLISH", familyName: "BETA")
+    let ghost1 = makeTestCNContact()
+    let ghost2 = makeTestCNContact()
+
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      fmt1,
+      fmt2,
+      cc1,
+      cc2,
+      dupA1,
+      dupA2,
+      dupB1,
+      dupB2,
+      inv1,
+      inv2,
+      .phonelessContact(polish1),
+      .phonelessContact(polish2),
+      .phonelessContact(ghost1),
+      .phonelessContact(ghost2),
+    ]
+
+    // Baseline scan with no ignored digests, then ignore 1 item per category on MainActor.
+    let baselineDefaults = makeIsolatedDefaults()
+    let baselinePrefs = CountryCodePreferences(userDefaults: baselineDefaults)
+    baselinePrefs.saveDefaultRegionCode("US")
+    let baselineIgnoredStore = IgnoredSuggestionsStore(userDefaults: baselineDefaults)
+    let baselineVM = ContactListViewModel(
+      contactStore: store,
+      preferences: baselinePrefs,
+      ignoredStore: baselineIgnoredStore,
+      loadOnInit: false
+    )
+    await baselineVM.getContacts()
+    #expect(baselineVM.lastPublishUsedOffThreadIgnoreFilter == true)
+
+    let ignoredFormat = try #require(
+      baselineVM.contactsNeedingFormatting.first(where: { $0.name == "Format Alpha" })
+    )
+    let ignoredCountry = try #require(
+      baselineVM.countryCodeItems.first(where: { $0.contact.name == "Country Alpha" })
+    )
+    let ignoredDup = try #require(
+      baselineVM.duplicateGroups.first(where: { $0.mergedPreview.displayName == "DupOne Same" })
+    )
+    let ignoredInvalid = try #require(
+      baselineVM.invalidNumberItems.first(where: { $0.contact.name == "Invalid Alpha" })
+    )
+    let ignoredPolish = try #require(
+      baselineVM.cardPolishItems.first(where: { $0.displayName == "POLISH ALPHA" })
+    )
+    let ignoredIncomplete = try #require(
+      baselineVM.incompleteCardItems.first(where: { $0.id == ghost1.identifier })
+    )
+
+    baselineVM.ignoreFormatContact(ignoredFormat)
+    baselineVM.ignoreCountryCodeItem(ignoredCountry)
+    baselineVM.ignoreDuplicateGroup(ignoredDup)
+    baselineVM.ignoreInvalidItem(ignoredInvalid)
+    baselineVM.ignoreCardPolishItem(ignoredPolish)
+    baselineVM.ignoreIncompleteCardItem(ignoredIncomplete)
+
+    // Pre-seed a fresh ViewModel with the exact same 6 digests so filtering runs off MainActor.
+    let offThreadDefaults = makeIsolatedDefaults()
+    let offThreadPrefs = CountryCodePreferences(userDefaults: offThreadDefaults)
+    offThreadPrefs.saveDefaultRegionCode("US")
+    let offThreadIgnoredStore = IgnoredSuggestionsStore(userDefaults: offThreadDefaults)
+    for digest in baselineIgnoredStore.loadDigests() {
+      _ = offThreadIgnoredStore.addDigest(digest)
+    }
+
+    let offThreadVM = ContactListViewModel(
+      contactStore: store,
+      preferences: offThreadPrefs,
+      ignoredStore: offThreadIgnoredStore,
+      loadOnInit: false
+    )
+    await offThreadVM.getContacts()
+
+    #expect(offThreadVM.lastPublishUsedOffThreadIgnoreFilter == true)
+    #expect(offThreadVM.activeIgnoredItems.count == 6)
+    #expect(
+      offThreadVM.activeIgnoredItems.map(\.digest)
+        == baselineVM.activeIgnoredItems.map(\.digest)
+    )
+    #expect(
+      offThreadVM.contactsNeedingFormatting.map(\.id)
+        == baselineVM.contactsNeedingFormatting.map(\.id)
+    )
+    #expect(
+      offThreadVM.countryCodeItems.map(\.id)
+        == baselineVM.countryCodeItems.map(\.id)
+    )
+    #expect(
+      offThreadVM.duplicateGroups.map(\.id)
+        == baselineVM.duplicateGroups.map(\.id)
+    )
+    #expect(
+      offThreadVM.invalidContacts.map(\.id)
+        == baselineVM.invalidContacts.map(\.id)
+    )
+    #expect(
+      offThreadVM.cardPolishItems.map(\.id)
+        == baselineVM.cardPolishItems.map(\.id)
+    )
+    #expect(
+      offThreadVM.incompleteCardItems.map(\.id)
+        == baselineVM.incompleteCardItems.map(\.id)
+    )
+
+    // Re-evaluating with a different default country also filters off MainActor with identical
+    // category order and ignored digest counts.
+    offThreadVM.setDefaultCountryRegionCode("CA")
+    let didFinishReeval = await offThreadVM.awaitPendingEvaluations()
+    #expect(didFinishReeval == true)
+    #expect(offThreadVM.lastPublishUsedOffThreadIgnoreFilter == true)
+    #expect(offThreadVM.activeIgnoredItems.count == 6)
+    #expect(
+      offThreadVM.activeIgnoredItems.map(\.category) == [
+        .formatNumbers,
+        .countryCodes,
+        .duplicates,
+        .invalidContacts,
+        .cardPolish,
+        .incompleteCards,
+      ]
+    )
+  }
+
+  @MainActor
+  @Test func ignoreFilteringFallsBackToMainActorWhenIgnoredDigestsChangeMidFlight() async throws {
+    let fmt1 = Self.makePhoneRecord(
+      givenName: "Mid",
+      familyName: "FlightOne",
+      phone: "+14155550131"
+    )
+    let fmt2 = Self.makePhoneRecord(
+      givenName: "Mid",
+      familyName: "FlightTwo",
+      phone: "+14155550132"
+    )
+    let fmt3 = Self.makePhoneRecord(
+      givenName: "Mid",
+      familyName: "FlightThree",
+      phone: "+14155550133"
+    )
+    // GB landline only matches +44 under GB default region, triggering thumbnail fetch during
+    // cached country re-evaluation (not during initial US scan). Attach photo availability without
+    // inline thumbnail payload so DuplicateDetector invokes store.fetchThumbnailImageData when
+    // the GB duplicate group forms during re-evaluation.
+    let gbBareWithPhotoFlag = DeferredThumbnailFetchTests.makeSpyContact(
+      id: "gb-bare-photo",
+      givenName: "Alice",
+      familyName: "One",
+      phone: "020 7946 0958",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let gbExplicitWithPhotoFlag = DeferredThumbnailFetchTests.makeSpyContact(
+      id: "gb-explicit-photo",
+      givenName: "Bob",
+      familyName: "Two",
+      phone: "+44 20 7946 0958",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      fmt1,
+      fmt2,
+      fmt3,
+      .phonelessContact(gbBareWithPhotoFlag.contact),
+      .phonelessContact(gbExplicitWithPhotoFlag.contact),
+    ]
+    store.simulatedThumbnailsByID = [
+      "gb-bare-photo": Data([0xFF, 0xD8, 0xFF, 0x41]),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+    #expect(viewModel.lastPublishUsedOffThreadIgnoreFilter == true)
+    #expect(viewModel.duplicateGroups.isEmpty)
+    #expect(store.thumbnailFetchRequests.isEmpty)
+
+    // 1. Mid-flight mutation during fetchContacts() triggers MainActor fallback.
+    let enteredFetch = AsyncStream.makeStream(of: Void.self)
+    let releaseFetch = DispatchSemaphore(value: 0)
+    let fetchGateLock = NSLock()
+    var didPauseFetch = false
+    store.onFetchContainers = {
+      let shouldPause = fetchGateLock.withLock { () -> Bool in
+        if didPauseFetch {
+          return false
+        }
+
+        didPauseFetch = true
+        return true
+      }
+
+      if shouldPause {
+        enteredFetch.continuation.yield(())
+        enteredFetch.continuation.finish()
+        _ = releaseFetch.wait(timeout: .now() + 5)
+      }
+    }
+
+    let target1 = try #require(
+      viewModel.contactsNeedingFormatting.first(where: { $0.name == "Mid FlightOne" })
+    )
+    let reloadTask = Task {
+      await viewModel.getContacts()
+    }
+    var didEnterFetch = false
+    for await _ in enteredFetch.stream {
+      didEnterFetch = true
+      break
+    }
+
+    #expect(didEnterFetch == true)
+
+    viewModel.ignoreFormatContact(target1)
+    releaseFetch.signal()
+    await reloadTask.value
+    store.onFetchContainers = nil
+
+    #expect(viewModel.lastPublishUsedOffThreadIgnoreFilter == false)
+    #expect(viewModel.contactsNeedingFormatting.contains(where: { $0.id == target1.id }) == false)
+    let expectedDigest1 = IgnoredSuggestionsStore.makeDigest(
+      category: .formatNumbers,
+      targetID: target1.id,
+      signature: target1.phoneNumber
+    )
+    #expect(viewModel.activeIgnoredItems.contains(where: { $0.digest == expectedDigest1 }) == true)
+
+    // 2. Mid-flight mutation during scheduleCachedReevaluation() triggers MainActor fallback.
+    let enteredReeval = AsyncStream.makeStream(of: Void.self)
+    let releaseReeval = DispatchSemaphore(value: 0)
+    let reevalGateLock = NSLock()
+    var didPauseReeval = false
+    store.onFetchThumbnailImageData = {
+      let shouldPause = reevalGateLock.withLock { () -> Bool in
+        if didPauseReeval {
+          return false
+        }
+
+        didPauseReeval = true
+        return true
+      }
+
+      if shouldPause {
+        enteredReeval.continuation.yield(())
+        enteredReeval.continuation.finish()
+        _ = releaseReeval.wait(timeout: .now() + 5)
+      }
+    }
+
+    let target3 = try #require(
+      viewModel.contactsNeedingFormatting.first(where: { $0.name == "Mid FlightThree" })
+    )
+    viewModel.setDefaultCountryRegionCode("GB")
+    var didEnterReeval = false
+    for await _ in enteredReeval.stream {
+      didEnterReeval = true
+      break
+    }
+
+    #expect(didEnterReeval == true)
+
+    viewModel.ignoreFormatContact(target3)
+    releaseReeval.signal()
+    let didFinishReeval = await viewModel.awaitPendingEvaluations()
+    store.onFetchThumbnailImageData = nil
+
+    #expect(didFinishReeval == true)
+    #expect(viewModel.lastPublishUsedOffThreadIgnoreFilter == false)
+    #expect(viewModel.contactsNeedingFormatting.contains(where: { $0.id == target3.id }) == false)
+    let expectedDigest3 = IgnoredSuggestionsStore.makeDigest(
+      category: .formatNumbers,
+      targetID: target3.id,
+      signature: target3.phoneNumber
+    )
+    #expect(viewModel.activeIgnoredItems.contains(where: { $0.digest == expectedDigest3 }) == true)
+    #expect(viewModel.contactsNeedingFormatting.contains(where: { $0.name == "Mid FlightTwo" }) == true)
+    #expect(gbBareWithPhotoFlag.recorder.violations.isEmpty)
+    #expect(gbExplicitWithPhotoFlag.recorder.violations.isEmpty)
   }
 }

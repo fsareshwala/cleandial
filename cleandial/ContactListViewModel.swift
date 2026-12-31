@@ -486,6 +486,8 @@ final class ContactListViewModel {
   private var cachedScanThumbnailsByID: [String: Data] = [:]
   @ObservationIgnored
   private var cachedQueriedThumbnailIDs: Set<String> = []
+  @ObservationIgnored
+  private(set) var lastPublishUsedOffThreadIgnoreFilter = false
 
   private struct SavedPhoneCheck: Sendable {
     let rawPhoneNumber: String
@@ -3261,6 +3263,18 @@ final class ContactListViewModel {
     }
   }
 
+  private struct FilteredIgnoreResults: @unchecked Sendable {
+    let sourceIgnoredDigests: Set<String>
+    var visibleFormatContacts: [Contact]
+    var visibleCountryItems: [CountryCodeItem]
+    var visibleDuplicates: [DuplicateGroup]
+    var visibleInvalids: [Contact]
+    var visibleInvalidMap: [String: InvalidNumberItem]
+    var visiblePolish: [CardPolishItem]
+    var visibleIncomplete: [IncompleteCardItem]
+    var matchedIgnoredItems: [IgnoredCleanupItem]
+  }
+
   private struct BackgroundResolutionResult: @unchecked Sendable {
     let profile: AddressBookCountryProfile
     let sortedValidContacts: [Contact]
@@ -3268,12 +3282,14 @@ final class ContactListViewModel {
     let unresolvedInvalids: [Contact]
     let sortedCombinedInvalids: [Contact]
     let analyzedInvalids: [InvalidNumberItem]
+    let invalidMap: [String: InvalidNumberItem]
     let duplicateGroups: [DuplicateGroup]
     let cardPolishItems: [CardPolishItem]
     let rawIncompleteItems: [IncompleteCardItem]
     let incompleteItems: [IncompleteCardItem]
     let containers: [ContactAccountContainer]
     let searchIndexes: SearchIndexes
+    let filteredResults: FilteredIgnoreResults
     let scanThumbnailsByID: [String: Data]
     let queriedThumbnailIDs: Set<String>
   }
@@ -3385,6 +3401,7 @@ final class ContactListViewModel {
       let savedDuplicateCustomizations = duplicateCustomizationsByID
       let savedPolishChecks = userCardPolishChecksByID
       let savedIncompleteChecks = userIncompleteChecksByID
+      let snapshotIgnoredDigests = ignoredDigests
       let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
       let storeRef = contactStore
       let validSnapshot = stagedValidContacts
@@ -3497,6 +3514,22 @@ final class ContactListViewModel {
           builtSearchIndexes = .empty
         }
 
+        var invalidMap: [String: InvalidNumberItem] = [:]
+        for analyzed in analyzedInvalids {
+          invalidMap[analyzed.id] = analyzed
+        }
+
+        let filteredResults = Self.filterIgnoredResults(
+          ignoredDigests: snapshotIgnoredDigests,
+          stagedValid: sortedValid,
+          countryItems: items,
+          duplicates: groups,
+          invalids: combinedRawInvalids,
+          precomputedInvalidMap: invalidMap,
+          polishItems: polish,
+          incompleteItems: incomplete
+        )
+
         let thumbnailSnapshot = thumbnailMemo.snapshot()
         return BackgroundResolutionResult(
           profile: builtProfile,
@@ -3505,12 +3538,14 @@ final class ContactListViewModel {
           unresolvedInvalids: invalids,
           sortedCombinedInvalids: combinedRawInvalids,
           analyzedInvalids: analyzedInvalids,
+          invalidMap: invalidMap,
           duplicateGroups: groups,
           cardPolishItems: polish,
           rawIncompleteItems: rawIncomplete,
           incompleteItems: incomplete,
           containers: containers,
           searchIndexes: builtSearchIndexes,
+          filteredResults: filteredResults,
           scanThumbnailsByID: thumbnailSnapshot.thumbnailsByID,
           queriedThumbnailIDs: thumbnailSnapshot.queriedIDs
         )
@@ -3624,9 +3659,37 @@ final class ContactListViewModel {
       combinedInvalid = resolved.sortedCombinedInvalids
     }
 
-    var precomputedMap: [String: InvalidNumberItem] = [:]
-    for analyzed in resolved.analyzedInvalids {
-      precomputedMap[analyzed.id] = analyzed
+    let precomputedFiltered: FilteredIgnoreResults?
+    if ignoredDigests == resolved.filteredResults.sourceIgnoredDigests
+      && !didPromoteLiveOverride
+      && rebuiltDuplicateGroupIDs.isEmpty
+    {
+      var adjustedFiltered = resolved.filteredResults
+      applyLiveFormatChecks(to: &adjustedFiltered.visibleFormatContacts)
+      var unusedInvalids: [Contact] = []
+      applyLiveCountryOverridesAndChecks(
+        to: &adjustedFiltered.visibleCountryItems,
+        unresolvedInvalids: &unusedInvalids
+      )
+      Self.applySavedDuplicateCustomizationsAndChecks(
+        customizations: duplicateCustomizationsByID,
+        savedChecks: userDuplicateChecksByID,
+        defaultRegionCode: defaultCountryRegionCode,
+        pinnedRegionCodes: pinnedCountryRegionCodes,
+        countryProfile: resolved.profile,
+        to: &adjustedFiltered.visibleDuplicates
+      )
+      Self.applySavedCardPolishChecks(
+        userCardPolishChecksByID,
+        to: &adjustedFiltered.visiblePolish
+      )
+      Self.applySavedIncompleteChecks(
+        userIncompleteChecksByID,
+        to: &adjustedFiltered.visibleIncomplete
+      )
+      precomputedFiltered = adjustedFiltered
+    } else {
+      precomputedFiltered = nil
     }
 
     publishFilteredResults(
@@ -3634,12 +3697,13 @@ final class ContactListViewModel {
       countryItems: resolvedItems,
       duplicates: detectedDuplicates,
       invalids: combinedInvalid,
-      precomputedInvalidMap: precomputedMap,
+      precomputedInvalidMap: resolved.invalidMap,
       polishItems: detectedPolish,
       incompleteItems: detectedIncomplete,
       evaluatedCountryConfiguration: resolvedCountryConfiguration,
       precomputedSearchIndexes: resolved.searchIndexes,
-      rebuiltDuplicateGroupIDs: rebuiltDuplicateGroupIDs
+      rebuiltDuplicateGroupIDs: rebuiltDuplicateGroupIDs,
+      precomputedFiltered: precomputedFiltered
     )
 
     pruneSavedUserSelections(
@@ -3663,7 +3727,8 @@ final class ContactListViewModel {
     incompleteItems: [IncompleteCardItem],
     evaluatedCountryConfiguration: EvaluatedCountryConfiguration,
     precomputedSearchIndexes: SearchIndexes? = nil,
-    rebuiltDuplicateGroupIDs: Set<String> = []
+    rebuiltDuplicateGroupIDs: Set<String> = [],
+    precomputedFiltered: FilteredIgnoreResults? = nil
   ) {
     isUpdatingSearchIndexesInternally = true
     defer {
@@ -3695,195 +3760,37 @@ final class ContactListViewModel {
     polishFilterCache = nil
     incompleteFilterCache = nil
 
-    var matchedIgnored: [IgnoredCleanupItem] = []
-    var seenIgnoredDigests: Set<String> = []
-    func appendMatchedIgnoredIfUnique(_ item: IgnoredCleanupItem) {
-      if seenIgnoredDigests.insert(item.digest).inserted {
-        matchedIgnored.append(item)
-      }
-    }
-
-    let hasIgnoredDigests = !ignoredDigests.isEmpty
-    var visibleFormatContacts: [Contact] = []
-    for contact in stagedValid where contact.needsFormatting() {
-      if !hasIgnoredDigests {
-        visibleFormatContacts.append(contact)
-        continue
-      }
-
-      let digest = Self.makeIgnoreDigest(
-        category: .formatNumbers,
-        targetID: contact.id,
-        signature: contact.phoneNumber
+    let filtered: FilteredIgnoreResults
+    if let precomputedFiltered,
+      precomputedFiltered.sourceIgnoredDigests == ignoredDigests
+    {
+      filtered = precomputedFiltered
+      lastPublishUsedOffThreadIgnoreFilter = true
+    } else {
+      filtered = Self.filterIgnoredResults(
+        ignoredDigests: ignoredDigests,
+        stagedValid: stagedValid,
+        countryItems: countryItems,
+        duplicates: duplicates,
+        invalids: invalids,
+        precomputedInvalidMap: precomputedInvalidMap,
+        polishItems: polishItems,
+        incompleteItems: incompleteItems
       )
-      if ignoredDigests.contains(digest) {
-        appendMatchedIgnoredIfUnique(
-          IgnoredCleanupItem(
-            digest: digest,
-            category: .formatNumbers,
-            title: contact.name,
-            subtitle: contact.phoneNumber
-          )
-        )
-      } else {
-        visibleFormatContacts.append(contact)
-      }
+      lastPublishUsedOffThreadIgnoreFilter = false
     }
 
     isUpdatingValidContactsInternally = true
     validContacts = stagedValid
     isUpdatingValidContactsInternally = false
-    contactsNeedingFormatting = visibleFormatContacts
-
-    var visibleCountryItems: [CountryCodeItem] = []
-    for item in countryItems {
-      if !hasIgnoredDigests {
-        visibleCountryItems.append(item)
-        continue
-      }
-
-      let digest = Self.makeIgnoreDigest(
-        category: .countryCodes,
-        targetID: item.id,
-        signature: item.contact.phoneNumber
-      )
-      if ignoredDigests.contains(digest) {
-        appendMatchedIgnoredIfUnique(
-          IgnoredCleanupItem(
-            digest: digest,
-            category: .countryCodes,
-            title: item.contact.name,
-            subtitle: item.contact.phoneNumber
-          )
-        )
-      } else {
-        visibleCountryItems.append(item)
-      }
-    }
-
-    countryCodeItems = visibleCountryItems
-
-    var visibleDuplicates: [DuplicateGroup] = []
-    for group in duplicates {
-      if !hasIgnoredDigests {
-        visibleDuplicates.append(group)
-        continue
-      }
-
-      let digest = Self.makeIgnoreDigest(
-        category: .duplicates,
-        targetID: group.id,
-        signature: group.ignoreSignature
-      )
-      if ignoredDigests.contains(digest) {
-        appendMatchedIgnoredIfUnique(
-          IgnoredCleanupItem(
-            digest: digest,
-            category: .duplicates,
-            title: group.mergedPreview.displayName,
-            subtitle: "\(group.cardCount) cards • \(group.reason)"
-          )
-        )
-      } else {
-        visibleDuplicates.append(group)
-      }
-    }
-
-    duplicateGroups = visibleDuplicates
-
-    var visibleInvalids: [Contact] = []
-    var visibleInvalidMap: [String: InvalidNumberItem] = [:]
-    for contact in invalids {
-      if !hasIgnoredDigests {
-        visibleInvalids.append(contact)
-        if let analyzed = precomputedInvalidMap[contact.id] {
-          visibleInvalidMap[contact.id] = analyzed
-        }
-
-        continue
-      }
-
-      let digest = Self.makeIgnoreDigest(
-        category: .invalidContacts,
-        targetID: contact.id,
-        signature: contact.phoneNumber
-      )
-      if ignoredDigests.contains(digest) {
-        appendMatchedIgnoredIfUnique(
-          IgnoredCleanupItem(
-            digest: digest,
-            category: .invalidContacts,
-            title: contact.name,
-            subtitle: contact.phoneNumber
-          )
-        )
-      } else {
-        visibleInvalids.append(contact)
-        if let analyzed = precomputedInvalidMap[contact.id] {
-          visibleInvalidMap[contact.id] = analyzed
-        }
-      }
-    }
-
-    precomputedInvalidItemsByID = visibleInvalidMap
-    invalidContacts = visibleInvalids
-
-    var visiblePolish: [CardPolishItem] = []
-    for item in polishItems {
-      if !hasIgnoredDigests {
-        visiblePolish.append(item)
-        continue
-      }
-
-      let digest = Self.makeIgnoreDigest(
-        category: .cardPolish,
-        targetID: item.id,
-        signature: item.changeSignature
-      )
-      if ignoredDigests.contains(digest) {
-        appendMatchedIgnoredIfUnique(
-          IgnoredCleanupItem(
-            digest: digest,
-            category: .cardPolish,
-            title: item.proposedDisplayName,
-            subtitle: item.badgesSummary
-          )
-        )
-      } else {
-        visiblePolish.append(item)
-      }
-    }
-
-    cardPolishItems = visiblePolish
-
-    var visibleIncomplete: [IncompleteCardItem] = []
-    for item in incompleteItems {
-      if !hasIgnoredDigests {
-        visibleIncomplete.append(item)
-        continue
-      }
-
-      let digest = Self.makeIgnoreDigest(
-        category: .incompleteCards,
-        targetID: item.id,
-        signature: item.stateSignature
-      )
-      if ignoredDigests.contains(digest) {
-        appendMatchedIgnoredIfUnique(
-          IgnoredCleanupItem(
-            digest: digest,
-            category: .incompleteCards,
-            title: item.displayTitle,
-            subtitle: item.kind.badgeTitle
-          )
-        )
-      } else {
-        visibleIncomplete.append(item)
-      }
-    }
-
-    incompleteCardItems = visibleIncomplete
-    activeIgnoredItems = matchedIgnored
+    contactsNeedingFormatting = filtered.visibleFormatContacts
+    countryCodeItems = filtered.visibleCountryItems
+    duplicateGroups = filtered.visibleDuplicates
+    precomputedInvalidItemsByID = filtered.visibleInvalidMap
+    invalidContacts = filtered.visibleInvalids
+    cardPolishItems = filtered.visiblePolish
+    incompleteCardItems = filtered.visibleIncomplete
+    activeIgnoredItems = filtered.matchedIgnoredItems
     lastPublishedCountryConfiguration = evaluatedCountryConfiguration
     if evaluatedCountryConfiguration == currentCountryConfiguration {
       needsCachedCountryReevaluation = false
@@ -4132,6 +4039,7 @@ final class ContactListViewModel {
     let savedDuplicateCustomizations = duplicateCustomizationsByID
     let savedPolishChecks = userCardPolishChecksByID
     let savedIncompleteChecks = userIncompleteChecksByID
+    let snapshotIgnoredDigests = ignoredDigests
     let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
     let storeRef = contactStore
 
@@ -4148,11 +4056,12 @@ final class ContactListViewModel {
           [CountryCodeItem],
           [Contact],
           [Contact],
-          [InvalidNumberItem],
+          [String: InvalidNumberItem],
           [DuplicateGroup],
           [CardPolishItem],
           [IncompleteCardItem],
           SearchIndexes,
+          FilteredIgnoreResults,
           [String: Data],
           Set<String>
         )? in
@@ -4259,16 +4168,33 @@ final class ContactListViewModel {
           builtSearchIndexes = .empty
         }
 
+        var invalidMap: [String: InvalidNumberItem] = [:]
+        for entry in analyzedInvalids {
+          invalidMap[entry.id] = entry
+        }
+
+        let filteredResults = Self.filterIgnoredResults(
+          ignoredDigests: snapshotIgnoredDigests,
+          stagedValid: cachedValid,
+          countryItems: newItems,
+          duplicates: groups,
+          invalids: combinedRawInvalids,
+          precomputedInvalidMap: invalidMap,
+          polishItems: polish,
+          incompleteItems: incomplete
+        )
+
         let thumbnailSnapshot = thumbnailMemo.snapshot()
         return (
           newItems,
           unresolvedInvalids,
           combinedRawInvalids,
-          analyzedInvalids,
+          invalidMap,
           groups,
           polish,
           rawIncomplete,
           builtSearchIndexes,
+          filteredResults,
           thumbnailSnapshot.thumbnailsByID,
           thumbnailSnapshot.queriedIDs
         )
@@ -4288,11 +4214,12 @@ final class ContactListViewModel {
           rawNewItems,
           rawUnresolvedInvalids,
           sortedCombinedInvalids,
-          analyzedInvalids,
+          invalidMap,
           rawRefreshedGroups,
           rawPolish,
           rawIncomplete,
           builtSearchIndexes,
+          filteredResults,
           refreshedThumbnailsByID,
           refreshedQueriedThumbnailIDs
         ) = outcome
@@ -4352,9 +4279,37 @@ final class ContactListViewModel {
       allIncompleteItemsCache = rawIncomplete
       Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &refreshedIncomplete)
 
-      var invalidMap: [String: InvalidNumberItem] = [:]
-      for entry in analyzedInvalids {
-        invalidMap[entry.id] = entry
+      let precomputedFiltered: FilteredIgnoreResults?
+      if ignoredDigests == filteredResults.sourceIgnoredDigests
+        && !didPromoteLiveOverride
+        && rebuiltDuplicateGroupIDs.isEmpty
+      {
+        var adjustedFiltered = filteredResults
+        applyLiveFormatChecks(to: &adjustedFiltered.visibleFormatContacts)
+        var unusedInvalids: [Contact] = []
+        applyLiveCountryOverridesAndChecks(
+          to: &adjustedFiltered.visibleCountryItems,
+          unresolvedInvalids: &unusedInvalids
+        )
+        Self.applySavedDuplicateCustomizationsAndChecks(
+          customizations: duplicateCustomizationsByID,
+          savedChecks: userDuplicateChecksByID,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: profile,
+          to: &adjustedFiltered.visibleDuplicates
+        )
+        Self.applySavedCardPolishChecks(
+          userCardPolishChecksByID,
+          to: &adjustedFiltered.visiblePolish
+        )
+        Self.applySavedIncompleteChecks(
+          userIncompleteChecksByID,
+          to: &adjustedFiltered.visibleIncomplete
+        )
+        precomputedFiltered = adjustedFiltered
+      } else {
+        precomputedFiltered = nil
       }
 
       publishFilteredResults(
@@ -4367,7 +4322,8 @@ final class ContactListViewModel {
         incompleteItems: refreshedIncomplete,
         evaluatedCountryConfiguration: evaluatedConfiguration,
         precomputedSearchIndexes: builtSearchIndexes,
-        rebuiltDuplicateGroupIDs: rebuiltDuplicateGroupIDs
+        rebuiltDuplicateGroupIDs: rebuiltDuplicateGroupIDs,
+        precomputedFiltered: precomputedFiltered
       )
     }
   }
@@ -4449,6 +4405,202 @@ final class ContactListViewModel {
       category: category,
       targetID: targetID,
       signature: signature
+    )
+  }
+
+  nonisolated private static func filterIgnoredResults(
+    ignoredDigests: Set<String>,
+    stagedValid: [Contact],
+    countryItems: [CountryCodeItem],
+    duplicates: [DuplicateGroup],
+    invalids: [Contact],
+    precomputedInvalidMap: [String: InvalidNumberItem],
+    polishItems: [CardPolishItem],
+    incompleteItems: [IncompleteCardItem]
+  ) -> FilteredIgnoreResults {
+    var matchedIgnored: [IgnoredCleanupItem] = []
+    var seenIgnoredDigests: Set<String> = []
+    func appendMatchedIgnoredIfUnique(_ item: IgnoredCleanupItem) {
+      if seenIgnoredDigests.insert(item.digest).inserted {
+        matchedIgnored.append(item)
+      }
+    }
+
+    let hasIgnoredDigests = !ignoredDigests.isEmpty
+    var visibleFormatContacts: [Contact] = []
+    for contact in stagedValid where contact.needsFormatting() {
+      if !hasIgnoredDigests {
+        visibleFormatContacts.append(contact)
+        continue
+      }
+
+      let digest = makeIgnoreDigest(
+        category: .formatNumbers,
+        targetID: contact.id,
+        signature: contact.phoneNumber
+      )
+      if ignoredDigests.contains(digest) {
+        appendMatchedIgnoredIfUnique(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .formatNumbers,
+            title: contact.name,
+            subtitle: contact.phoneNumber
+          )
+        )
+      } else {
+        visibleFormatContacts.append(contact)
+      }
+    }
+
+    var visibleCountryItems: [CountryCodeItem] = []
+    for item in countryItems {
+      if !hasIgnoredDigests {
+        visibleCountryItems.append(item)
+        continue
+      }
+
+      let digest = makeIgnoreDigest(
+        category: .countryCodes,
+        targetID: item.id,
+        signature: item.contact.phoneNumber
+      )
+      if ignoredDigests.contains(digest) {
+        appendMatchedIgnoredIfUnique(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .countryCodes,
+            title: item.contact.name,
+            subtitle: item.contact.phoneNumber
+          )
+        )
+      } else {
+        visibleCountryItems.append(item)
+      }
+    }
+
+    var visibleDuplicates: [DuplicateGroup] = []
+    for group in duplicates {
+      if !hasIgnoredDigests {
+        visibleDuplicates.append(group)
+        continue
+      }
+
+      let digest = makeIgnoreDigest(
+        category: .duplicates,
+        targetID: group.id,
+        signature: group.ignoreSignature
+      )
+      if ignoredDigests.contains(digest) {
+        appendMatchedIgnoredIfUnique(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .duplicates,
+            title: group.mergedPreview.displayName,
+            subtitle: "\(group.cardCount) cards • \(group.reason)"
+          )
+        )
+      } else {
+        visibleDuplicates.append(group)
+      }
+    }
+
+    var visibleInvalids: [Contact] = []
+    var visibleInvalidMap: [String: InvalidNumberItem] = [:]
+    for contact in invalids {
+      if !hasIgnoredDigests {
+        visibleInvalids.append(contact)
+        if let analyzed = precomputedInvalidMap[contact.id] {
+          visibleInvalidMap[contact.id] = analyzed
+        }
+
+        continue
+      }
+
+      let digest = makeIgnoreDigest(
+        category: .invalidContacts,
+        targetID: contact.id,
+        signature: contact.phoneNumber
+      )
+      if ignoredDigests.contains(digest) {
+        appendMatchedIgnoredIfUnique(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .invalidContacts,
+            title: contact.name,
+            subtitle: contact.phoneNumber
+          )
+        )
+      } else {
+        visibleInvalids.append(contact)
+        if let analyzed = precomputedInvalidMap[contact.id] {
+          visibleInvalidMap[contact.id] = analyzed
+        }
+      }
+    }
+
+    var visiblePolish: [CardPolishItem] = []
+    for item in polishItems {
+      if !hasIgnoredDigests {
+        visiblePolish.append(item)
+        continue
+      }
+
+      let digest = makeIgnoreDigest(
+        category: .cardPolish,
+        targetID: item.id,
+        signature: item.changeSignature
+      )
+      if ignoredDigests.contains(digest) {
+        appendMatchedIgnoredIfUnique(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .cardPolish,
+            title: item.proposedDisplayName,
+            subtitle: item.badgesSummary
+          )
+        )
+      } else {
+        visiblePolish.append(item)
+      }
+    }
+
+    var visibleIncomplete: [IncompleteCardItem] = []
+    for item in incompleteItems {
+      if !hasIgnoredDigests {
+        visibleIncomplete.append(item)
+        continue
+      }
+
+      let digest = makeIgnoreDigest(
+        category: .incompleteCards,
+        targetID: item.id,
+        signature: item.stateSignature
+      )
+      if ignoredDigests.contains(digest) {
+        appendMatchedIgnoredIfUnique(
+          IgnoredCleanupItem(
+            digest: digest,
+            category: .incompleteCards,
+            title: item.displayTitle,
+            subtitle: item.kind.badgeTitle
+          )
+        )
+      } else {
+        visibleIncomplete.append(item)
+      }
+    }
+
+    return FilteredIgnoreResults(
+      sourceIgnoredDigests: ignoredDigests,
+      visibleFormatContacts: visibleFormatContacts,
+      visibleCountryItems: visibleCountryItems,
+      visibleDuplicates: visibleDuplicates,
+      visibleInvalids: visibleInvalids,
+      visibleInvalidMap: visibleInvalidMap,
+      visiblePolish: visiblePolish,
+      visibleIncomplete: visibleIncomplete,
+      matchedIgnoredItems: matchedIgnored
     )
   }
 
