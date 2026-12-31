@@ -1321,28 +1321,29 @@ enum CountryCodeResolver {
   /// Verifies that `PhoneNumberKit` can format `parsed` internationally without emitting a literal
   /// `"NA"` domestic-only placeholder or dropping multiple leading national zeros when casting to
   /// `UInt64`.
-  static func isInternationallyFormattable(
+  private static func validatedInternationalFormat(
     _ parsed: PhoneNumber,
     rawSubscriberDigits: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
-  ) -> Bool {
+  ) -> String? {
     guard parsed != PhoneNumber.notPhoneNumber() && parsed.countryCode > 0 else {
-      return false
+      return nil
     }
 
     if let rawSubscriberDigits,
       parsed.adjustedNationalNumber().count > rawSubscriberDigits.count
     {
-      return false
+      return nil
     }
 
     if parsed.leadingZero {
       if let rawSubscriberDigits, rawSubscriberDigits.hasPrefix("00") {
-        return false
+        return nil
       }
     }
 
-    var internationalBody = phoneNumberUtility.format(parsed, toType: .international)
+    let formattedInternational = phoneNumberUtility.format(parsed, toType: .international)
+    var internationalBody = formattedInternational
     if let ext = parsed.numberExtension, !ext.isEmpty {
       let mainRegion = phoneNumberUtility.mainCountry(forCode: parsed.countryCode)
       let preferredPrefix: String?
@@ -1362,15 +1363,31 @@ enum CountryCodeResolver {
     }
 
     if containsDisallowedLetters(internationalBody) {
-      return false
+      return nil
     }
 
     let expectedDigits = String(parsed.countryCode) + parsed.adjustedNationalNumber()
     let formattedDigits = extractASCIIPhoneDigits(from: internationalBody)
     if formattedDigits == expectedDigits {
-      return true
+      return formattedInternational
     } else {
+      return nil
+    }
+  }
+
+  static func isInternationallyFormattable(
+    _ parsed: PhoneNumber,
+    rawSubscriberDigits: String? = nil,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> Bool {
+    if validatedInternationalFormat(
+      parsed,
+      rawSubscriberDigits: rawSubscriberDigits,
+      phoneNumberUtility: phoneNumberUtility
+    ) == nil {
       return false
+    } else {
+      return true
     }
   }
 
@@ -2398,7 +2415,7 @@ enum CountryCodeResolver {
     let rawDigits = prepared.rawDigits
     let rawGroups = prepared.rawGroups
     let hasLeadingBracketedGroup = prepared.hasLeadingBracketedGroup
-    if let strictParsed = parseForTerritoryOrAlignedEmbeddedCC(
+    if let strictResult = parseForTerritoryOrAlignedEmbeddedCC(
       parseInput: parseInput,
       rawDigits: rawDigits,
       rawGroups: rawGroups,
@@ -2406,52 +2423,62 @@ enum CountryCodeResolver {
       option: option,
       defaultRegionCode: defaultRegionCode,
       phoneNumberUtility: phoneNumberUtility
-    ),
-      strictParsed.countryCode == option.callingCode,
-      numberBelongsToTerritory(
-        strictParsed,
-        regionCode: upper,
-        phoneNumberUtility: phoneNumberUtility
-      ),
-      isStrictOverrideParseGroupAligned(
-        strictParsed,
-        option: option,
-        rawInput: splitBody,
-        rawDigits: rawDigits,
-        rawGroups: rawGroups,
-        phoneNumberUtility: phoneNumberUtility
-      )
-    {
-      if (strictParsed.numberExtension ?? "") != expectedExtension {
-        return nil
-      }
+    ) {
+      let strictParsed = strictResult.parsed
+      if strictParsed.countryCode == option.callingCode,
+        numberBelongsToTerritory(
+          strictParsed,
+          regionCode: upper,
+          phoneNumberUtility: phoneNumberUtility
+        ),
+        isStrictOverrideParseGroupAligned(
+          strictParsed,
+          option: option,
+          rawInput: splitBody,
+          rawDigits: rawDigits,
+          rawGroups: rawGroups,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      {
+        if (strictParsed.numberExtension ?? "") != expectedExtension {
+          return nil
+        }
 
-      guard
-        let subscriberDigits = resolveUnfabricatedNonPlusSubscriberDigits(
+        let subscriberDigits: String
+        if let cachedSubscriber = strictResult.subscriberDigits {
+          subscriberDigits = cachedSubscriber
+        } else if let resolved = resolveUnfabricatedNonPlusSubscriberDigits(
           from: rawDigits,
           for: strictParsed,
           parseRegionCode: upper,
           rawBody: splitBody,
           phoneNumberUtility: phoneNumberUtility
-        ),
-        isInternationallyFormattable(
-          strictParsed,
-          rawSubscriberDigits: subscriberDigits,
-          phoneNumberUtility: phoneNumberUtility
-        )
-      else {
-        return nil
-      }
+        ) {
+          subscriberDigits = resolved
+        } else {
+          return nil
+        }
 
-      return CountryCodeCandidate(
-        regionCode: upper,
-        callingCode: option.callingCode,
-        parsedPhoneNumber: strictParsed,
-        e164: phoneNumberUtility.format(strictParsed, toType: .e164),
-        internationalPreview: phoneNumberUtility.format(strictParsed, toType: .international),
-        score: 100,
-        reason: "Selected \(option.localizedName)"
-      )
+        guard
+          let internationalPreview = validatedInternationalFormat(
+            strictParsed,
+            rawSubscriberDigits: subscriberDigits,
+            phoneNumberUtility: phoneNumberUtility
+          )
+        else {
+          return nil
+        }
+
+        return CountryCodeCandidate(
+          regionCode: upper,
+          callingCode: option.callingCode,
+          parsedPhoneNumber: strictParsed,
+          e164: phoneNumberUtility.format(strictParsed, toType: .e164),
+          internationalPreview: internationalPreview,
+          score: 100,
+          reason: "Selected \(option.localizedName)"
+        )
+      }
     }
 
     var candidateDigitVariants: [String] = []
@@ -2750,7 +2777,7 @@ enum CountryCodeResolver {
     let familyKey = AddressBookCountryProfile.normalizedFamilyNameKey(from: contact.deviceContact)
 
     let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
-    var parsedEntries: [(region: String, option: CountryOption, parsed: PhoneNumber)] = []
+    var parsedEntries: [EvaluatedTerritoryEntry] = []
     var hasDirectNationalMatch = false
 
     for region in regions {
@@ -2759,7 +2786,7 @@ enum CountryCodeResolver {
       }
 
       guard
-        let parsed = parseForTerritoryOrAlignedEmbeddedCC(
+        let parseResult = parseForTerritoryOrAlignedEmbeddedCC(
           parseInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
@@ -2772,6 +2799,7 @@ enum CountryCodeResolver {
         continue
       }
 
+      let parsed = parseResult.parsed
       if (parsed.numberExtension ?? "") != expectedExtension {
         continue
       }
@@ -2788,15 +2816,23 @@ enum CountryCodeResolver {
         continue
       }
 
+      let subscriberDigits: String
+      if let cachedSubscriber = parseResult.subscriberDigits {
+        subscriberDigits = cachedSubscriber
+      } else if let resolved = resolveUnfabricatedNonPlusSubscriberDigits(
+        from: rawDigits,
+        for: parsed,
+        parseRegionCode: region,
+        rawBody: sanitizedRaw,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        subscriberDigits = resolved
+      } else {
+        continue
+      }
+
       guard
-        let subscriberDigits = resolveUnfabricatedNonPlusSubscriberDigits(
-          from: rawDigits,
-          for: parsed,
-          parseRegionCode: region,
-          rawBody: sanitizedRaw,
-          phoneNumberUtility: phoneNumberUtility
-        ),
-        isInternationallyFormattable(
+        let internationalPreview = validatedInternationalFormat(
           parsed,
           rawSubscriberDigits: subscriberDigits,
           phoneNumberUtility: phoneNumberUtility
@@ -2820,15 +2856,21 @@ enum CountryCodeResolver {
 
       let ccDigits = String(option.callingCode)
       let nationalDigits = parsed.adjustedNationalNumber()
-      let strippedEmbeddedCC = hasStrippedEmbeddedCallingCode(
-        rawDigits: rawDigits,
-        ccDigits: ccDigits,
-        nationalDigits: nationalDigits,
-        callingCode: option.callingCode,
-        regionCode: region,
-        phoneNumberUtility: phoneNumberUtility
-      )
-      let strippedIDD =
+      let didStripEmbeddedCC: Bool
+      if let knownEmbedded = parseResult.didStripEmbeddedCC {
+        didStripEmbeddedCC = knownEmbedded
+      } else {
+        didStripEmbeddedCC = hasStrippedEmbeddedCallingCode(
+          rawDigits: rawDigits,
+          ccDigits: ccDigits,
+          nationalDigits: nationalDigits,
+          callingCode: option.callingCode,
+          regionCode: region,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      }
+
+      let didStripIDD =
         strippedIDDPrefix(
           from: rawDigits,
           ccDigits: ccDigits,
@@ -2838,11 +2880,21 @@ enum CountryCodeResolver {
           phoneNumberUtility: phoneNumberUtility
         ) != nil
 
-      if !strippedEmbeddedCC && !strippedIDD {
+      if !didStripEmbeddedCC && !didStripIDD {
         hasDirectNationalMatch = true
       }
 
-      parsedEntries.append((region: region, option: option, parsed: parsed))
+      parsedEntries.append(
+        EvaluatedTerritoryEntry(
+          region: region,
+          option: option,
+          parsed: parsed,
+          subscriberDigits: subscriberDigits,
+          internationalPreview: internationalPreview,
+          didStripIDD: didStripIDD,
+          didStripEmbeddedCC: didStripEmbeddedCC
+        )
+      )
     }
 
     var bestByE164: [String: CountryCodeCandidate] = [:]
@@ -2853,7 +2905,7 @@ enum CountryCodeResolver {
       let parsed = entry.parsed
 
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
-      let internationalPreview = phoneNumberUtility.format(parsed, toType: .international)
+      let internationalPreview = entry.internationalPreview
 
       var score = 0
       var topReasonWeight = -1
@@ -2900,14 +2952,7 @@ enum CountryCodeResolver {
       // or when an ungrouped number also matches another active country's full national length.
       let ccDigits = String(option.callingCode)
       let nationalDigits = parsed.adjustedNationalNumber()
-      let isEmbeddedCC = hasStrippedEmbeddedCallingCode(
-        rawDigits: rawDigits,
-        ccDigits: ccDigits,
-        nationalDigits: nationalDigits,
-        callingCode: option.callingCode,
-        regionCode: region,
-        phoneNumberUtility: phoneNumberUtility
-      )
+      let isEmbeddedCC = entry.didStripEmbeddedCC
       let allowsEmbeddedCCSignal: Bool
       if hasFormattingSeparators {
         if rawGroups.first == ccDigits.count {
@@ -3748,6 +3793,22 @@ enum CountryCodeResolver {
     return false
   }
 
+  private struct TerritoryParseCandidate {
+    let parsed: PhoneNumber
+    let subscriberDigits: String?
+    let didStripEmbeddedCC: Bool?
+  }
+
+  private struct EvaluatedTerritoryEntry {
+    let region: String
+    let option: CountryOption
+    let parsed: PhoneNumber
+    let subscriberDigits: String
+    let internationalPreview: String
+    let didStripIDD: Bool
+    let didStripEmbeddedCC: Bool
+  }
+
   private static func parseForTerritoryOrAlignedEmbeddedCC(
     parseInput: String,
     rawDigits: String,
@@ -3755,39 +3816,61 @@ enum CountryCodeResolver {
     expectedExtension: String,
     option: CountryOption,
     defaultRegionCode: String? = nil,
-    phoneNumberUtility: PhoneNumberUtility
-  ) -> PhoneNumber? {
+    phoneNumberUtility: PhoneNumberUtility,
+    cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil
+  ) -> TerritoryParseCandidate? {
+    let ccDigits = String(option.callingCode)
+    let canTryEmbeddedCC =
+      !rawDigits.hasPrefix("0")
+      && rawDigits.hasPrefix(ccDigits)
+      && (rawGroups.count <= 1 || rawGroups.first == ccDigits.count)
+
     if let direct = try? phoneNumberUtility.parse(
       parseInput,
       withRegion: option.regionCode,
       ignoreType: false
-    ),
-      resolveUnfabricatedNonPlusSubscriberDigits(
+    ) {
+      let passesCheapFilter: Bool
+      if let cheapDirectFilter {
+        passesCheapFilter = cheapDirectFilter(direct)
+      } else {
+        passesCheapFilter = true
+      }
+
+      if !passesCheapFilter && !canTryEmbeddedCC {
+        return nil
+      }
+
+      if let subscriberDigits = resolveUnfabricatedNonPlusSubscriberDigits(
         from: rawDigits,
         for: direct,
         parseRegionCode: option.regionCode,
         rawBody: parseInput,
         phoneNumberUtility: phoneNumberUtility
-      ) != nil,
-      !isSwallowedExplicitRecognizedIDD(
-        direct,
-        regionCode: option.regionCode,
-        rawInput: parseInput,
-        rawDigits: rawDigits,
-        rawGroups: rawGroups,
-        defaultRegionCode: defaultRegionCode,
-        phoneNumberUtility: phoneNumberUtility
-      )
-    {
-      return direct
+      ),
+        !isSwallowedExplicitRecognizedIDD(
+          direct,
+          regionCode: option.regionCode,
+          rawInput: parseInput,
+          rawDigits: rawDigits,
+          rawGroups: rawGroups,
+          defaultRegionCode: defaultRegionCode,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      {
+        if !passesCheapFilter {
+          return nil
+        }
+
+        return TerritoryParseCandidate(
+          parsed: direct,
+          subscriberDigits: subscriberDigits,
+          didStripEmbeddedCC: nil
+        )
+      }
     }
 
-    let ccDigits = String(option.callingCode)
-    guard
-      !rawDigits.hasPrefix("0"),
-      rawDigits.hasPrefix(ccDigits),
-      rawGroups.count <= 1 || rawGroups.first == ccDigits.count
-    else {
+    guard canTryEmbeddedCC else {
       return nil
     }
 
@@ -3805,7 +3888,16 @@ enum CountryCodeResolver {
         withRegion: option.regionCode,
         ignoreType: false
       ),
-      embeddedParsed.countryCode == option.callingCode,
+      embeddedParsed.countryCode == option.callingCode
+    else {
+      return nil
+    }
+
+    if let cheapDirectFilter, !cheapDirectFilter(embeddedParsed) {
+      return nil
+    }
+
+    guard
       isValidExplicitPlusParse(
         embeddedParsed,
         forSanitized: plusCandidate,
@@ -3823,7 +3915,11 @@ enum CountryCodeResolver {
       return nil
     }
 
-    return embeddedParsed
+    return TerritoryParseCandidate(
+      parsed: embeddedParsed,
+      subscriberDigits: nil,
+      didStripEmbeddedCC: true
+    )
   }
 
   private static func matchesNationalDigitsAfterOptionalTrunkPrefix(
@@ -4479,40 +4575,44 @@ enum CountryCodeResolver {
       }
 
       guard
-        let parsed = parseForTerritoryOrAlignedEmbeddedCC(
+        let parseResult = parseForTerritoryOrAlignedEmbeddedCC(
           parseInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
           expectedExtension: expectedExtension,
           option: option,
           defaultRegionCode: defaultRegionCode,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          cheapDirectFilter: { candidate in
+            if (candidate.numberExtension ?? "") != expectedExtension {
+              return false
+            }
+
+            if candidate.countryCode != option.callingCode {
+              return false
+            }
+
+            // Require strict mobile (not fixedOrMobile/landline) for out-of-pool guesses to avoid broad collisions.
+            if candidate.type != .mobile {
+              return false
+            }
+
+            let matchedRegion = AddressBookCountryProfile.resolveRegion(
+              for: candidate,
+              phoneNumberUtility: phoneNumberUtility
+            )
+            if matchedRegion == region {
+              return true
+            } else {
+              return false
+            }
+          }
         )
       else {
         continue
       }
 
-      if (parsed.numberExtension ?? "") != expectedExtension {
-        continue
-      }
-
-      guard parsed.countryCode == option.callingCode else {
-        continue
-      }
-
-      let matchedRegion = AddressBookCountryProfile.resolveRegion(
-        for: parsed,
-        phoneNumberUtility: phoneNumberUtility
-      )
-      guard matchedRegion == region else {
-        continue
-      }
-
-      // Require strict mobile (not fixedOrMobile/landline) for out-of-pool guesses to avoid broad collisions.
-      guard parsed.type == .mobile else {
-        continue
-      }
-
+      let parsed = parseResult.parsed
       guard
         isStrictOverrideParseGroupAligned(
           parsed,
@@ -4526,15 +4626,23 @@ enum CountryCodeResolver {
         continue
       }
 
+      let subscriberDigits: String
+      if let cachedSubscriber = parseResult.subscriberDigits {
+        subscriberDigits = cachedSubscriber
+      } else if let resolved = resolveUnfabricatedNonPlusSubscriberDigits(
+        from: rawDigits,
+        for: parsed,
+        parseRegionCode: region,
+        rawBody: sanitizedRaw,
+        phoneNumberUtility: phoneNumberUtility
+      ) {
+        subscriberDigits = resolved
+      } else {
+        continue
+      }
+
       guard
-        let subscriberDigits = resolveUnfabricatedNonPlusSubscriberDigits(
-          from: rawDigits,
-          for: parsed,
-          parseRegionCode: region,
-          rawBody: sanitizedRaw,
-          phoneNumberUtility: phoneNumberUtility
-        ),
-        isInternationallyFormattable(
+        let internationalPreview = validatedInternationalFormat(
           parsed,
           rawSubscriberDigits: subscriberDigits,
           phoneNumberUtility: phoneNumberUtility
@@ -4561,7 +4669,7 @@ enum CountryCodeResolver {
         callingCode: option.callingCode,
         parsedPhoneNumber: parsed,
         e164: e164,
-        internationalPreview: phoneNumberUtility.format(parsed, toType: .international),
+        internationalPreview: internationalPreview,
         score: score,
         reason: "Possible \(option.localizedName) mobile"
       )

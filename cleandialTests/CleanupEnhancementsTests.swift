@@ -28515,6 +28515,64 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func singlePassTerritoryEvaluationPreservesEmbeddedCCAndOutOfPoolMobileBehavior() throws {
+    // Embedded calling code without '+' should still score and resolve cleanly.
+    let embeddedCard = makeTestCNContact(
+      givenName: "Srinivasa",
+      familyName: "Ramanujan",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "919727072587"),
+      ]
+    )
+    let embeddedContact = try #require(
+      makePhoneContacts(from: embeddedCard).first
+    )
+    let embeddedResolution = CountryCodeResolver.resolve(
+      for: embeddedContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["IN"],
+      profile: .empty
+    )
+    let embeddedCandidate = try #require(embeddedResolution?.selectedCandidate)
+    #expect(embeddedCandidate.regionCode == "IN")
+    #expect(embeddedCandidate.e164 == "+919727072587")
+    #expect(embeddedCandidate.internationalPreview == "+91 97270 72587")
+
+    // Out-of-pool strict mobile fallback must still surface valid +44 mobile (GG) in Needs Review.
+    let ukMobileCard = makeTestCNContact(
+      givenName: "Alan",
+      familyName: "Turing",
+      phones: [
+        (label: CNLabelPhoneNumberMobile, value: "07911 123456"),
+      ]
+    )
+    let ukMobileContact = try #require(makePhoneContacts(from: ukMobileCard).first)
+    let ukResolution = CountryCodeResolver.resolve(
+      for: ukMobileContact,
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      profile: .empty
+    )
+    #expect(ukResolution?.confidence == .needsReview)
+    let ukCandidate = try #require(ukResolution?.selectedCandidate)
+    #expect(ukCandidate.regionCode == "GG")
+    #expect(ukCandidate.e164 == "+447911123456")
+    #expect(ukCandidate.internationalPreview == "+44 7911 123456")
+    #expect(ukCandidate.score == 45)
+
+    // Direct override candidate must also reuse single-pass validation and formatting.
+    let overrideCandidate = try #require(
+      CountryCodeResolver.makeOverrideCandidate(
+        for: embeddedContact,
+        regionCode: "IN",
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(overrideCandidate.e164 == "+919727072587")
+    #expect(overrideCandidate.internationalPreview == "+91 97270 72587")
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,
