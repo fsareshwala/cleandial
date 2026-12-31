@@ -97,13 +97,20 @@ private final class FetchLoopSession: @unchecked Sendable {
 }
 
 /// Scan-scoped memo shared strictly across sequential `DuplicateDetector` and
-/// `IncompleteCardsEngine` runs within a single detached resolution task.
+/// `IncompleteCardsEngine` runs within a single detached resolution task, optionally seeded
+/// from value-type snapshots carried across cached country-code re-evaluations.
 private final class ScanThumbnailMemo {
   private let provider: (Set<String>) -> [String: Data]
-  private var cachedThumbnailsByID: [String: Data] = [:]
-  private var queriedThumbnailIDs: Set<String> = []
+  private var cachedThumbnailsByID: [String: Data]
+  private var queriedThumbnailIDs: Set<String>
 
-  init(provider: @escaping (Set<String>) -> [String: Data]) {
+  init(
+    initialThumbnailsByID: [String: Data] = [:],
+    initialQueriedIDs: Set<String> = [],
+    provider: @escaping (Set<String>) -> [String: Data]
+  ) {
+    self.cachedThumbnailsByID = initialThumbnailsByID
+    self.queriedThumbnailIDs = initialQueriedIDs
     self.provider = provider
   }
 
@@ -125,6 +132,10 @@ private final class ScanThumbnailMemo {
     }
 
     return result
+  }
+
+  func snapshot() -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
+    return (cachedThumbnailsByID, queriedThumbnailIDs)
   }
 }
 
@@ -471,6 +482,10 @@ final class ContactListViewModel {
   private var allUniqueDeviceContactsCache: [CNContact] = []
   @ObservationIgnored
   private var allIncompleteItemsCache: [IncompleteCardItem]?
+  @ObservationIgnored
+  private var cachedScanThumbnailsByID: [String: Data] = [:]
+  @ObservationIgnored
+  private var cachedQueriedThumbnailIDs: Set<String> = []
 
   private struct SavedPhoneCheck: Sendable {
     let rawPhoneNumber: String
@@ -3026,6 +3041,8 @@ final class ContactListViewModel {
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
     allIncompleteItemsCache = nil
+    cachedScanThumbnailsByID = [:]
+    cachedQueriedThumbnailIDs = []
     streamedTotalPhoneCount = 0
     countryProfile = .empty
     lastPublishedCountryConfiguration = nil
@@ -3217,6 +3234,8 @@ final class ContactListViewModel {
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
     allIncompleteItemsCache = nil
+    cachedScanThumbnailsByID = [:]
+    cachedQueriedThumbnailIDs = []
     countryProfile = .empty
     userFormatChecksByID = [:]
     userCountryChecksByID = [:]
@@ -3255,10 +3274,14 @@ final class ContactListViewModel {
     let incompleteItems: [IncompleteCardItem]
     let containers: [ContactAccountContainer]
     let searchIndexes: SearchIndexes
+    let scanThumbnailsByID: [String: Data]
+    let queriedThumbnailIDs: Set<String>
   }
 
   private func fetchContacts() async {
     allIncompleteItemsCache = nil
+    cachedScanThumbnailsByID = [:]
+    cachedQueriedThumbnailIDs = []
     let streamProgressively = !hasCompletedInitialLoad
     if streamProgressively {
       clearValidContacts()
@@ -3474,6 +3497,7 @@ final class ContactListViewModel {
           builtSearchIndexes = .empty
         }
 
+        let thumbnailSnapshot = thumbnailMemo.snapshot()
         return BackgroundResolutionResult(
           profile: builtProfile,
           sortedValidContacts: sortedValid,
@@ -3486,7 +3510,9 @@ final class ContactListViewModel {
           rawIncompleteItems: rawIncomplete,
           incompleteItems: incomplete,
           containers: containers,
-          searchIndexes: builtSearchIndexes
+          searchIndexes: builtSearchIndexes,
+          scanThumbnailsByID: thumbnailSnapshot.thumbnailsByID,
+          queriedThumbnailIDs: thumbnailSnapshot.queriedIDs
         )
       }
 
@@ -3578,6 +3604,8 @@ final class ContactListViewModel {
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
     allIncompleteItemsCache = resolved.rawIncompleteItems
+    cachedScanThumbnailsByID = resolved.scanThumbnailsByID
+    cachedQueriedThumbnailIDs = resolved.queriedThumbnailIDs
     streamedTotalPhoneCount = allStreamedPhoneContacts.count
     countryProfile = resolved.profile
 
@@ -4076,6 +4104,8 @@ final class ContactListViewModel {
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
     let cachedIncomplete = allIncompleteItemsCache
+    let initialThumbnailsByID = cachedScanThumbnailsByID
+    let initialQueriedThumbnailIDs = cachedQueriedThumbnailIDs
     guard !cachedNonExplicit.isEmpty || !cachedDeviceContacts.isEmpty else {
       if hasCompletedInitialLoad {
         lastPublishedCountryConfiguration = currentCountryConfiguration
@@ -4122,7 +4152,9 @@ final class ContactListViewModel {
           [DuplicateGroup],
           [CardPolishItem],
           [IncompleteCardItem],
-          SearchIndexes
+          SearchIndexes,
+          [String: Data],
+          Set<String>
         )? in
         if Task.isCancelled {
           return nil
@@ -4151,7 +4183,10 @@ final class ContactListViewModel {
           return nil
         }
 
-        let thumbnailMemo = ScanThumbnailMemo { identifiers in
+        let thumbnailMemo = ScanThumbnailMemo(
+          initialThumbnailsByID: initialThumbnailsByID,
+          initialQueriedIDs: initialQueriedThumbnailIDs
+        ) { identifiers in
           return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
         }
         var groups = DuplicateDetector.detectGroups(
@@ -4224,6 +4259,7 @@ final class ContactListViewModel {
           builtSearchIndexes = .empty
         }
 
+        let thumbnailSnapshot = thumbnailMemo.snapshot()
         return (
           newItems,
           unresolvedInvalids,
@@ -4232,7 +4268,9 @@ final class ContactListViewModel {
           groups,
           polish,
           rawIncomplete,
-          builtSearchIndexes
+          builtSearchIndexes,
+          thumbnailSnapshot.thumbnailsByID,
+          thumbnailSnapshot.queriedIDs
         )
       }
 
@@ -4254,11 +4292,16 @@ final class ContactListViewModel {
           rawRefreshedGroups,
           rawPolish,
           rawIncomplete,
-          builtSearchIndexes
+          builtSearchIndexes,
+          refreshedThumbnailsByID,
+          refreshedQueriedThumbnailIDs
         ) = outcome
       else {
         return
       }
+
+      cachedScanThumbnailsByID = refreshedThumbnailsByID
+      cachedQueriedThumbnailIDs = refreshedQueriedThumbnailIDs
 
       var refreshedValid = cachedValid
       applyLiveFormatChecks(to: &refreshedValid)

@@ -36774,4 +36774,147 @@ struct DeferredThumbnailFetchTests {
     #expect(namelessDup2.recorder.violations.isEmpty)
     #expect(namelessSolo.recorder.violations.isEmpty)
   }
+
+  @MainActor
+  @Test func cachedCountryReevaluationReusesScanThumbnailMemo() async throws {
+    let initialPhoto = Data([0xFF, 0xD8, 0xFF, 0x01])
+    let reloadedPhoto = Data([0xFF, 0xD8, 0xFF, 0x02])
+    let containerPhoto = Data([0xFF, 0xD8, 0xFF, 0x03])
+
+    let dup1 = Self.makeSpyContact(
+      id: "reeval-dup-1",
+      givenName: "Sam",
+      familyName: "Lee",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let dup2 = Self.makeSpyContact(
+      id: "reeval-dup-2",
+      givenName: "Sam",
+      familyName: "Lee",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let barePhoneCard = Self.makeSpyContact(
+      id: "reeval-bare-1",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "415-555-0100",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+
+    let store = EnhancementMockStore()
+    store.containers = [
+      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 3),
+      ContactAccountContainer(id: "local", name: "On My Device", type: .local, contactCount: 2),
+    ]
+    store.allRecords = [
+      .phonelessContact(dup1.contact),
+      .phonelessContact(dup2.contact),
+      .phonelessContact(barePhoneCard.contact),
+    ]
+    store.recordsByContainer = [
+      "icloud": store.allRecords,
+      "local": [
+        .phonelessContact(dup1.contact),
+        .phonelessContact(dup2.contact),
+      ],
+    ]
+    // Intentionally omit reeval-dup-2 to verify missing IDs stay memoized across re-evaluations.
+    store.simulatedThumbnailsByID = [
+      "reeval-dup-1": initialPhoto,
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    func expectedSignature(defaultRegion: String, photoBytes: Data) throws -> String {
+      let group = try #require(
+        DuplicateDetector.detectGroups(
+          from: [dup1.contact, dup2.contact],
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: [],
+          countryProfile: .empty,
+          thumbnailDataProvider: { identifiers in
+            if identifiers.contains("reeval-dup-1") {
+              return ["reeval-dup-1": photoBytes]
+            }
+
+            return [:]
+          }
+        ).first
+      )
+      return group.confirmationSignature
+    }
+
+    // 1. Initial load fetches duplicate thumbnails once.
+    await viewModel.getContacts()
+    #expect(store.thumbnailFetchRequests == [Set(["reeval-dup-1", "reeval-dup-2"])])
+    let initialActual = try #require(viewModel.duplicateGroups.first)
+    #expect(
+      initialActual.confirmationSignature
+        == (try expectedSignature(defaultRegion: "US", photoBytes: initialPhoto))
+    )
+
+    // 2. Changing default country twice reuses cached hits and missing IDs without re-fetching.
+    store.resetThumbnailFetchRequests()
+    store.simulatedThumbnailsByID["reeval-dup-1"] = reloadedPhoto
+
+    viewModel.setDefaultCountryRegionCode("GB")
+    let didFinishFirstChange = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishFirstChange == true)
+    #expect(store.thumbnailFetchRequests.isEmpty)
+    let afterFirstChange = try #require(viewModel.duplicateGroups.first)
+    #expect(
+      afterFirstChange.confirmationSignature
+        == (try expectedSignature(defaultRegion: "GB", photoBytes: initialPhoto))
+    )
+
+    viewModel.setDefaultCountryRegionCode("CA")
+    let didFinishSecondChange = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishSecondChange == true)
+    #expect(store.thumbnailFetchRequests.isEmpty)
+    let afterSecondChange = try #require(viewModel.duplicateGroups.first)
+    #expect(
+      afterSecondChange.confirmationSignature
+        == (try expectedSignature(defaultRegion: "CA", photoBytes: initialPhoto))
+    )
+
+    // 3. Reloading clears the memo and fetches updated thumbnail bytes.
+    store.resetThumbnailFetchRequests()
+    await viewModel.getContacts()
+    #expect(store.thumbnailFetchRequests == [Set(["reeval-dup-1", "reeval-dup-2"])])
+    let afterReload = try #require(viewModel.duplicateGroups.first)
+    #expect(
+      afterReload.confirmationSignature
+        == (try expectedSignature(defaultRegion: "CA", photoBytes: reloadedPhoto))
+    )
+
+    // 4. Switching containers clears the memo and fetches fresh thumbnail bytes.
+    store.resetThumbnailFetchRequests()
+    store.simulatedThumbnailsByID["reeval-dup-1"] = containerPhoto
+    viewModel.setSelectedContainerID("local")
+    let didFinishSwitch = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishSwitch == true)
+    #expect(store.thumbnailFetchRequests == [Set(["reeval-dup-1", "reeval-dup-2"])])
+    let afterSwitch = try #require(viewModel.duplicateGroups.first)
+    #expect(
+      afterSwitch.confirmationSignature
+        == (try expectedSignature(defaultRegion: "CA", photoBytes: containerPhoto))
+    )
+
+    #expect(dup1.recorder.violations.isEmpty)
+    #expect(dup2.recorder.violations.isEmpty)
+    #expect(barePhoneCard.recorder.violations.isEmpty)
+  }
 }
