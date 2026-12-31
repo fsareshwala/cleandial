@@ -1433,6 +1433,7 @@ enum CountryCodeResolver {
     for parsed: PhoneNumber,
     parseRegionCode: String? = nil,
     rawBody: String? = nil,
+    hasLeadingBracketedGroup: Bool? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> String? {
     let rawBodyDigits = extractASCIIPhoneDigits(from: rawBodyOrDigits)
@@ -1442,9 +1443,16 @@ enum CountryCodeResolver {
       return nil
     }
 
-    let groupingSource = rawBody ?? rawBodyOrDigits
+    let resolvedHasLeadingBracketedGroup: Bool
+    if let hasLeadingBracketedGroup {
+      resolvedHasLeadingBracketedGroup = hasLeadingBracketedGroup
+    } else {
+      let groupingSource = rawBody ?? rawBodyOrDigits
+      resolvedHasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(groupingSource)
+    }
+
     let allowsIDDPrefixStripping: Bool
-    if hasLeadingParenthesizedOrBracketedGroup(groupingSource) {
+    if resolvedHasLeadingBracketedGroup {
       allowsIDDPrefixStripping = false
     } else {
       allowsIDDPrefixStripping = true
@@ -1553,7 +1561,7 @@ enum CountryCodeResolver {
     }
 
     if allowsIDDPrefixStripping && rawBodyDigits.count > minPostIDDLength {
-      let maxIDDLength = rawBodyDigits.count - minPostIDDLength
+      let maxIDDLength = min(rawBodyDigits.count - minPostIDDLength, maxFallbackIDDPrefixLength)
       if maxIDDLength >= 2 {
         for iddLen in 2...maxIDDLength {
           let prefix = String(rawBodyDigits.prefix(iddLen))
@@ -1751,6 +1759,17 @@ enum CountryCodeResolver {
     "99590",
     "99599",
   ]
+
+  private static let maxKnownZeroZeroCarrierIDDPrefixLength: Int =
+    knownZeroZeroCarrierIDDPrefixes.map(\.count).max() ?? 0
+
+  private static let maxFallbackIDDPrefixLength: Int = max(
+    2,
+    max(
+      recognizedNonZeroZeroFallbackIDDPrefixes.map(\.count).max() ?? 0,
+      maxKnownZeroZeroCarrierIDDPrefixLength
+    )
+  )
 
   private static func isRecognizedFallbackIDDPrefix(_ prefix: String) -> Bool {
     if prefix == "00" {
@@ -2430,6 +2449,7 @@ enum CountryCodeResolver {
       parseInput: parseInput,
       rawDigits: rawDigits,
       rawGroups: rawGroups,
+      hasLeadingBracketedGroup: hasLeadingBracketedGroup,
       expectedExtension: expectedExtension,
       option: option,
       defaultRegionCode: defaultRegionCode,
@@ -2448,6 +2468,7 @@ enum CountryCodeResolver {
           rawInput: splitBody,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
+          hasLeadingBracketedGroup: hasLeadingBracketedGroup,
           phoneNumberUtility: phoneNumberUtility
         )
       {
@@ -2463,6 +2484,7 @@ enum CountryCodeResolver {
           for: strictParsed,
           parseRegionCode: upper,
           rawBody: splitBody,
+          hasLeadingBracketedGroup: hasLeadingBracketedGroup,
           phoneNumberUtility: phoneNumberUtility
         ) {
           subscriberDigits = resolved
@@ -2782,6 +2804,7 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility
   ) -> [CountryCodeCandidate] {
     let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitizedRaw)
     let hasFormattingSeparators = rawGroups.count >= 2
     let labelExpectation = classifyPhoneLabel(contact.devicePhoneNumber.label)
     let orgKey = AddressBookCountryProfile.normalizedOrganizationKey(from: contact.deviceContact)
@@ -2801,6 +2824,7 @@ enum CountryCodeResolver {
           parseInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
+          hasLeadingBracketedGroup: hasLeadingBracketedGroup,
           expectedExtension: expectedExtension,
           option: option,
           defaultRegionCode: defaultRegionCode,
@@ -2835,6 +2859,7 @@ enum CountryCodeResolver {
         for: parsed,
         parseRegionCode: region,
         rawBody: sanitizedRaw,
+        hasLeadingBracketedGroup: hasLeadingBracketedGroup,
         phoneNumberUtility: phoneNumberUtility
       ) {
         subscriberDigits = resolved
@@ -2859,6 +2884,7 @@ enum CountryCodeResolver {
           rawInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
+          hasLeadingBracketedGroup: hasLeadingBracketedGroup,
           phoneNumberUtility: phoneNumberUtility
         )
       else {
@@ -3698,10 +3724,18 @@ enum CountryCodeResolver {
     rawInput: String,
     rawDigits: String,
     rawGroups: [Int],
+    hasLeadingBracketedGroup: Bool? = nil,
     defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility
   ) -> Bool {
-    guard !hasLeadingParenthesizedOrBracketedGroup(rawInput) else {
+    let resolvedHasLeadingBracketedGroup: Bool
+    if let hasLeadingBracketedGroup {
+      resolvedHasLeadingBracketedGroup = hasLeadingBracketedGroup
+    } else {
+      resolvedHasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(rawInput)
+    }
+
+    guard !resolvedHasLeadingBracketedGroup else {
       return false
     }
 
@@ -3711,7 +3745,7 @@ enum CountryCodeResolver {
     if rawGroups.count >= 2,
       let firstGroupLen = rawGroups.first,
       firstGroupLen >= 3,
-      firstGroupLen <= 5,
+      firstGroupLen <= maxKnownZeroZeroCarrierIDDPrefixLength,
       rawDigits.count - firstGroupLen >= 7
     {
       let leading = String(rawDigits.prefix(firstGroupLen))
@@ -3824,12 +3858,19 @@ enum CountryCodeResolver {
     parseInput: String,
     rawDigits: String,
     rawGroups: [Int],
+    hasLeadingBracketedGroup: Bool? = nil,
     expectedExtension: String,
     option: CountryOption,
     defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility,
     cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil
   ) -> TerritoryParseCandidate? {
+    let resolvedHasLeadingBracketedGroup: Bool
+    if let hasLeadingBracketedGroup {
+      resolvedHasLeadingBracketedGroup = hasLeadingBracketedGroup
+    } else {
+      resolvedHasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(parseInput)
+    }
     let ccDigits = String(option.callingCode)
     let canTryEmbeddedCC =
       !rawDigits.hasPrefix("0")
@@ -3857,6 +3898,7 @@ enum CountryCodeResolver {
         for: direct,
         parseRegionCode: option.regionCode,
         rawBody: parseInput,
+        hasLeadingBracketedGroup: resolvedHasLeadingBracketedGroup,
         phoneNumberUtility: phoneNumberUtility
       ),
         !isSwallowedExplicitRecognizedIDD(
@@ -3865,6 +3907,7 @@ enum CountryCodeResolver {
           rawInput: parseInput,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
+          hasLeadingBracketedGroup: resolvedHasLeadingBracketedGroup,
           defaultRegionCode: defaultRegionCode,
           phoneNumberUtility: phoneNumberUtility
         )
@@ -4121,8 +4164,9 @@ enum CountryCodeResolver {
       }
     }
 
-    if maxIDDLength >= 2 {
-      for iddLen in 2...maxIDDLength {
+    let maxFallbackIDDLength = min(maxIDDLength, maxFallbackIDDPrefixLength)
+    if maxFallbackIDDLength >= 2 {
+      for iddLen in 2...maxFallbackIDDLength {
         let prefix = String(rawDigits.prefix(iddLen))
         guard isRecognizedFallbackIDDPrefix(prefix) else {
           continue
@@ -4155,11 +4199,17 @@ enum CountryCodeResolver {
     rawInput: String,
     rawDigits: String,
     rawGroups: [Int],
+    hasLeadingBracketedGroup: Bool? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Bool {
     let ccDigits = String(option.callingCode)
     let nationalDigits = parsed.adjustedNationalNumber()
-    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(rawInput)
+    let resolvedHasLeadingBracketedGroup: Bool
+    if let hasLeadingBracketedGroup {
+      resolvedHasLeadingBracketedGroup = hasLeadingBracketedGroup
+    } else {
+      resolvedHasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(rawInput)
+    }
 
     if let iddPrefix = strippedIDDPrefix(
       from: rawDigits,
@@ -4169,7 +4219,7 @@ enum CountryCodeResolver {
       regionCode: option.regionCode,
       phoneNumberUtility: phoneNumberUtility
     ) {
-      if hasLeadingBracketedGroup {
+      if resolvedHasLeadingBracketedGroup {
         return false
       }
 
@@ -4577,6 +4627,7 @@ enum CountryCodeResolver {
   ) -> [CountryCodeCandidate] {
     let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
     let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitizedRaw)
     let hasFormatting = rawGroups.count >= 2
     var bestByE164: [String: CountryCodeCandidate] = [:]
 
@@ -4590,6 +4641,7 @@ enum CountryCodeResolver {
           parseInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
+          hasLeadingBracketedGroup: hasLeadingBracketedGroup,
           expectedExtension: expectedExtension,
           option: option,
           defaultRegionCode: defaultRegionCode,
@@ -4631,6 +4683,7 @@ enum CountryCodeResolver {
           rawInput: sanitizedRaw,
           rawDigits: rawDigits,
           rawGroups: rawGroups,
+          hasLeadingBracketedGroup: hasLeadingBracketedGroup,
           phoneNumberUtility: phoneNumberUtility
         )
       else {
@@ -4645,6 +4698,7 @@ enum CountryCodeResolver {
         for: parsed,
         parseRegionCode: region,
         rawBody: sanitizedRaw,
+        hasLeadingBracketedGroup: hasLeadingBracketedGroup,
         phoneNumberUtility: phoneNumberUtility
       ) {
         subscriberDigits = resolved
@@ -4945,7 +4999,25 @@ enum CountryCodeResolver {
     return groups
   }
 
+  private static func isASCIIPhoneDigitsOnly(_ text: String) -> Bool {
+    if text.isEmpty {
+      return false
+    }
+
+    for byte in text.utf8 {
+      if byte < 48 || byte > 57 {
+        return false
+      }
+    }
+
+    return true
+  }
+
   static func extractASCIIPhoneDigits(from text: String) -> String {
+    if isASCIIPhoneDigitsOnly(text) {
+      return text
+    }
+
     let strippedExtn = splitPhoneBodyAndExtension(from: text).body
     return extractAllASCIIDigits(from: strippedExtn)
   }
