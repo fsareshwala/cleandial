@@ -1314,27 +1314,28 @@ struct ContactStoreService: ContactStoreProviding {
 
         if !remainingIDs.isEmpty {
           let unifiedContacts = fetchUnified(remainingIDs, thumbKeys)
+          var unifiedWithThumbnails: [(contact: CNContact, data: Data)] = []
+          unifiedWithThumbnails.reserveCapacity(unifiedContacts.count)
           for contact in unifiedContacts {
-            if let thumbnailData = validThumbnailData(for: contact),
-              thumbnailsByID[contact.identifier] == nil
-            {
-              thumbnailsByID[contact.identifier] = thumbnailData
+            if let thumbnailData = validThumbnailData(for: contact) {
+              unifiedWithThumbnails.append((contact: contact, data: thumbnailData))
+              if thumbnailsByID[contact.identifier] == nil {
+                thumbnailsByID[contact.identifier] = thumbnailData
+              }
             }
           }
 
           if remainingIDs.count == 1 && unifiedContacts.count == 1 {
-            if let thumbnailData = validThumbnailData(for: unifiedContacts[0]),
+            if let firstWithThumbnail = unifiedWithThumbnails.first,
               thumbnailsByID[remainingIDs[0]] == nil
             {
-              thumbnailsByID[remainingIDs[0]] = thumbnailData
+              thumbnailsByID[remainingIDs[0]] = firstWithThumbnail.data
             }
           } else {
             for missingID in remainingIDs where thumbnailsByID[missingID] == nil {
-              for contact in unifiedContacts {
-                if let thumbnailData = validThumbnailData(for: contact),
-                  contact.isUnifiedWithContact(withIdentifier: missingID)
-                {
-                  thumbnailsByID[missingID] = thumbnailData
+              for entry in unifiedWithThumbnails {
+                if entry.contact.isUnifiedWithContact(withIdentifier: missingID) {
+                  thumbnailsByID[missingID] = entry.data
                   break
                 }
               }
