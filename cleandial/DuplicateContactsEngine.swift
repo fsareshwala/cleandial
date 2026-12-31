@@ -1036,30 +1036,10 @@ enum DuplicateDetector {
     let rawGiven = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
     let rawFamily = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
     let given = foldToken(rawGiven)
-    let givenWordSegments = splitPersonWordSegments(in: rawGiven)
-      .map { segment in
-        return foldToken(segment.word)
-      }
-      .filter { folded in
-        if folded.isEmpty {
-          return false
-        } else {
-          return true
-        }
-      }
+    let givenWordSegments = foldedPersonWordSegments(in: rawGiven, folded: given)
     let middle = foldToken(safeString(contact, key: CNContactMiddleNameKey) { $0.middleName })
     let family = foldToken(rawFamily)
-    let familyWordSegments = splitPersonWordSegments(in: rawFamily)
-      .map { segment in
-        return foldToken(segment.word)
-      }
-      .filter { folded in
-        if folded.isEmpty {
-          return false
-        } else {
-          return true
-        }
-      }
+    let familyWordSegments = foldedPersonWordSegments(in: rawFamily, folded: family)
     let previousFamily = foldToken(
       safeString(contact, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
     )
@@ -8545,6 +8525,53 @@ private func safeString(
 private struct PersonWordSegment {
   let range: Range<String.Index>
   let word: String
+}
+
+func mayContainPersonNameWordDelimiter(_ text: String) -> Bool {
+  for scalar in text.unicodeScalars {
+    let v = scalar.value
+    if v < 0x80 {
+      if v == 0x20 || (v >= 0x09 && v <= 0x0D) {
+        return true
+      }
+    } else {
+      if scalar.properties.isWhitespace {
+        return true
+      }
+
+      if v == 0x30FB || v == 0xFF65 || v == 0x00B7 || v == 0x2027 {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+func foldedPersonWordSegments(in text: String, folded: String) -> [String] {
+  guard !text.isEmpty else {
+    return []
+  }
+
+  if !mayContainPersonNameWordDelimiter(text) {
+    if folded.isEmpty {
+      return []
+    } else {
+      return [folded]
+    }
+  }
+
+  return splitPersonWordSegments(in: text)
+    .map { segment in
+      return foldToken(segment.word)
+    }
+    .filter { token in
+      if token.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    }
 }
 
 private func isPersonNameWordDelimiter(_ ch: Character, hasKanaContext: Bool) -> Bool {

@@ -32740,4 +32740,106 @@ struct DeferredThumbnailFetchTests {
     #expect(text.hasSuffix("\r\nEND:VCARD"))
     #expect(text.components(separatedBy: "PHOTO;ENCODING=b;TYPE=JPEG:").count == 2)
   }
+
+  @Test func foldedPersonWordSegmentsFastPathMatchesSlowPath() {
+    func referenceSegments(in text: String) -> [String] {
+      var hasKana = false
+      for scalar in text.unicodeScalars {
+        let v = scalar.value
+        if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
+          hasKana = true
+          break
+        }
+      }
+
+      func isDelimiter(_ ch: Character) -> Bool {
+        if ch.isWhitespace {
+          return true
+        }
+
+        for scalar in ch.unicodeScalars {
+          let v = scalar.value
+          if v == 0x30FB || v == 0xFF65 {
+            return true
+          }
+
+          if hasKana && (v == 0x00B7 || v == 0x2027) {
+            return true
+          }
+        }
+
+        return false
+      }
+
+      var rawWords: [String] = []
+      var segmentStart: String.Index?
+      var index = text.startIndex
+      while index < text.endIndex {
+        let ch = text[index]
+        if isDelimiter(ch) {
+          if let start = segmentStart {
+            rawWords.append(String(text[start..<index]))
+            segmentStart = nil
+          }
+        } else if segmentStart == nil {
+          segmentStart = index
+        }
+
+        index = text.index(after: index)
+      }
+
+      if let start = segmentStart {
+        rawWords.append(String(text[start..<text.endIndex]))
+      }
+
+      var result: [String] = []
+      for word in rawWords {
+        let folded = foldToken(word)
+        if !folded.isEmpty {
+          result.append(folded)
+        }
+      }
+
+      return result
+    }
+
+    let cases: [(input: String, expectDelimiterCandidate: Bool)] = [
+      ("", false),
+      ("Ada", false),
+      ("McDonald", false),
+      ("José", false),
+      ("Cafe\u{0301}", false),
+      ("O'Connor", false),
+      ("Jean-Luc", false),
+      ("田中", false),
+      ("タロウ", false),
+      ("😀", false),
+      ("...", false),
+      ("!!!", false),
+      ("   ", true),
+      ("\t\n\r", true),
+      ("Mary Jane", true),
+      ("  Ada  ", true),
+      ("Mary\u{00A0}Jane", true),
+      ("山田\u{3000}太郎", true),
+      ("ヤマダ\u{30FB}タロウ", true),
+      ("ﾔﾏﾀﾞ\u{FF65}ﾀﾛｳ", true),
+      ("ヤマダ\u{00B7}タロウ", true),
+      ("ヤマダ\u{2027}タロウ", true),
+      ("Jean\u{00B7}Luc", true),
+      ("Jean\u{2027}Luc", true),
+      ("A\r\nB", true),
+    ]
+
+    for testCase in cases {
+      let hasCandidate = mayContainPersonNameWordDelimiter(testCase.input)
+      #expect(hasCandidate == testCase.expectDelimiterCandidate)
+      let fastResult = foldedPersonWordSegments(
+        in: testCase.input,
+        folded: foldToken(testCase.input)
+      )
+      let slowResult = referenceSegments(in: testCase.input)
+      #expect(fastResult == slowResult)
+    }
+  }
 }
