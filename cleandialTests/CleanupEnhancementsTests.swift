@@ -35077,7 +35077,11 @@ struct DeferredThumbnailFetchTests {
       }
 
       if let donor = group.sourceContacts.first(where: { contact in
-        return contact.identifier != survivorID
+        if contact.identifier == survivorID {
+          return false
+        } else {
+          return true
+        }
       }) {
         var customization = group.customization
         customization.preferredPhotoSourceID = donor.identifier
