@@ -33821,4 +33821,93 @@ struct DeferredThumbnailFetchTests {
       }.count == 2
     )
   }
+
+  @MainActor
+  @Test("executeDuplicateMergeGroups skips malformed groups missing survivor from sourceContacts")
+  func executeDuplicateMergeGroupsSkipsMalformedGroups() async {
+    let validSurvivor = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0100")]
+    )
+    let validAbsorbed = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0100")]
+    )
+    let malformedSourceA = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let malformedSourceB = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [(label: CNLabelHome, value: "+1 415-555-0101")]
+    )
+
+    let validGroups = DuplicateDetector.detectGroups(
+      from: [validSurvivor, validAbsorbed],
+      defaultRegionCode: "US"
+    )
+    let malformedGroups = DuplicateDetector.detectGroups(
+      from: [malformedSourceA, malformedSourceB],
+      defaultRegionCode: "US"
+    )
+    guard let validGroup = validGroups.first, let baseMalformed = malformedGroups.first else {
+      Issue.record("Expected fixture duplicate groups to be generated.")
+      return
+    }
+
+    let missingSurvivorOp = DuplicateMergeOperation(
+      survivorMutableContact: baseMalformed.mergeOperation.survivorMutableContact,
+      survivorIdentifier: "missing-survivor-id",
+      absorbedContactsToDelete: baseMalformed.mergeOperation.absorbedContactsToDelete,
+      absorbedIdentifiers: baseMalformed.mergeOperation.absorbedIdentifiers,
+      photoDonorIdentifier: nil
+    )
+    let malformedGroup = DuplicateGroup(
+      id: "malformed-group",
+      sourceContacts: baseMalformed.sourceContacts,
+      sourceSummaries: baseMalformed.sourceSummaries,
+      reason: baseMalformed.reason,
+      confidence: baseMalformed.confidence,
+      mergedPreview: baseMalformed.mergedPreview,
+      mergeOperation: missingSurvivorOp,
+      customization: baseMalformed.customization,
+      isChecked: true
+    )
+
+    let defaults = makeIsolatedDefaults()
+    let store = EnhancementMockStore()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    // 1. Only malformed groups returns early without invoking mergeDuplicateGroups.
+    await viewModel.executeDuplicateMergeGroups([malformedGroup])
+    #expect(store.mergedBatches.isEmpty)
+    #expect(viewModel.undoStack.isEmpty)
+
+    // 2. Mixed batch merges only the prepared valid sibling with a matching undo snapshot.
+    await viewModel.executeDuplicateMergeGroups([malformedGroup, validGroup])
+    #expect(store.mergedBatches.count == 1)
+    #expect(store.mergedBatches[0].count == 1)
+    #expect(
+      store.mergedBatches[0][0].survivorIdentifier
+        == validGroup.mergeOperation.survivorIdentifier
+    )
+    #expect(viewModel.undoStack.count == 1)
+    if case .revertDuplicateMerges(let snapshots) = viewModel.undoStack[0].operation {
+      #expect(snapshots.count == 1)
+      #expect(
+        snapshots[0].originalSurvivor.identifier == validGroup.mergeOperation.survivorIdentifier
+      )
+    } else {
+      Issue.record("Expected revertDuplicateMerges undo entry.")
+    }
+  }
 }
