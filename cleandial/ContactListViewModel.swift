@@ -3054,12 +3054,11 @@ final class ContactListViewModel {
     var seenDeviceContactIDs: Set<String> = []
 
     let containerFilter = selectedContainerID
-    let recordStream: AsyncStream<StreamedContactRecord>
-    if let containerFilter {
-      recordStream = contactStore.fetchContactRecords(inContainer: containerFilter)
-    } else {
-      recordStream = contactStore.fetchContactRecords()
-    }
+    let fetchDefaultRegion = defaultCountryRegionCode
+    let recordStream = contactStore.fetchContactRecords(
+      inContainer: containerFilter,
+      defaultRegionCode: fetchDefaultRegion
+    )
 
     var recordBatch: [StreamedContactRecord] = []
     for await record in recordStream {

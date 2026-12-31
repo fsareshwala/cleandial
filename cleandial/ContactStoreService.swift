@@ -148,6 +148,10 @@ protocol ContactStoreProviding: Sendable {
   func fetchContacts() -> AsyncStream<Contact>
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord>
   func fetchContactRecords(inContainer containerIdentifier: String?) -> AsyncStream<StreamedContactRecord>
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?,
+    defaultRegionCode: String?
+  ) -> AsyncStream<StreamedContactRecord>
   func fetchContactForDetailView(from fallback: CNContact) -> CNContact?
   @discardableResult
   func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult
@@ -217,6 +221,13 @@ extension ContactStoreProviding {
         worker.cancel()
       }
     }
+  }
+
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?,
+    defaultRegionCode: String?
+  ) -> AsyncStream<StreamedContactRecord> {
+    return fetchContactRecords(inContainer: containerIdentifier)
   }
 
   func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
@@ -486,7 +497,7 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   func fetchContacts() -> AsyncStream<Contact> {
-    let recordStream = fetchContactRecords(inContainer: nil)
+    let recordStream = fetchContactRecords(inContainer: nil, defaultRegionCode: nil)
     return AsyncStream { continuation in
       let worker = Task.detached(priority: .userInitiated) {
         for await record in recordStream {
@@ -509,15 +520,31 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   func fetchContactRecords() -> AsyncStream<StreamedContactRecord> {
-    return fetchContactRecords(inContainer: nil)
+    return fetchContactRecords(inContainer: nil, defaultRegionCode: nil)
   }
 
   func fetchContactRecords(
     inContainer containerIdentifier: String?
   ) -> AsyncStream<StreamedContactRecord> {
+    return fetchContactRecords(inContainer: containerIdentifier, defaultRegionCode: nil)
+  }
+
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?,
+    defaultRegionCode: String?
+  ) -> AsyncStream<StreamedContactRecord> {
     AsyncStream { continuation in
       let flag = CancellationFlag()
       let worker = Task.detached(priority: .userInitiated) {
+        let resolvedDefaultRegion: String
+        if let defaultRegionCode {
+          resolvedDefaultRegion = CountryCatalog.normalizedDefaultRegionCode(
+            from: defaultRegionCode
+          )
+        } else {
+          resolvedDefaultRegion = CountryCatalog.normalizedDefaultRegionCode()
+        }
+
         let store = CNContactStore()
         let keys = Self.bulkEnumerationKeys()
         let request = CNContactFetchRequest(keysToFetch: keys)
@@ -554,6 +581,7 @@ struct ContactStoreService: ContactStoreProviding {
                   let newContact = Contact(
                     deviceContact: contact,
                     devicePhoneNumber: phoneNumber,
+                    defaultRegionCode: resolvedDefaultRegion,
                     precomputedIdentity: identity,
                     parseNonExplicitNumbers: false
                   )

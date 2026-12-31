@@ -109,6 +109,8 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   private(set) var savedFormattedDefaultRegions: [String?] = []
   private(set) var savedPhoneUpdateBatches: [[PhoneNumberUpdate]] = []
   private(set) var savedPhoneUpdateDefaultRegions: [String?] = []
+  private(set) var requestedFetchContainerIDs: [String?] = []
+  private(set) var requestedFetchDefaultRegions: [String?] = []
   private(set) var mergedBatches: [[DuplicateMergeOperation]] = []
   private(set) var undoOperations: [ContactUndoOperation] = []
 
@@ -149,7 +151,16 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   func fetchContactRecords(
     inContainer containerIdentifier: String?
   ) -> AsyncStream<StreamedContactRecord> {
+    return fetchContactRecords(inContainer: containerIdentifier, defaultRegionCode: nil)
+  }
+
+  func fetchContactRecords(
+    inContainer containerIdentifier: String?,
+    defaultRegionCode: String?
+  ) -> AsyncStream<StreamedContactRecord> {
     let (records, delay): ([StreamedContactRecord], UInt64) = lock.withLock {
+      requestedFetchContainerIDs.append(containerIdentifier)
+      requestedFetchDefaultRegions.append(defaultRegionCode)
       if let containerIdentifier {
         return (recordsByContainer[containerIdentifier] ?? [], streamDelayNanoseconds)
       }
@@ -28595,6 +28606,237 @@ struct CleanupEnhancementsTests {
     )
     #expect(cachedPolish.map(\.id) == uncachedPolish.map(\.id))
     #expect(cachedPolish.map(\.changeSignature) == uncachedPolish.map(\.changeSignature))
+  }
+
+  @Test @MainActor
+  func fetchContactsThreadsDefaultRegionCodeToHitContactScanCache() async throws {
+    let localeRegion = CountryCatalog.normalizedDefaultRegionCode()
+    let alternateRegion: String
+    if localeRegion == "GB" {
+      alternateRegion = "CA"
+    } else {
+      alternateRegion = "GB"
+    }
+
+    #expect(alternateRegion != localeRegion)
+
+    // Verify ContactListViewModel threads defaultCountryRegionCode into fetchContactRecords
+    // for both unfiltered and container-filtered fetches.
+    let suiteName = "cleandial.tests.fetchDefaultRegion.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode(alternateRegion)
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+    store.containers = [
+      ContactAccountContainer(id: "container-a", name: "iCloud", type: .cardDAV, contactCount: 1),
+    ]
+    let card = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [
+        (label: CNLabelWork, value: "+44 20 7946 0958"),
+        (label: CNLabelHome, value: "+1 310-1234"),
+      ]
+    )
+    let utility = Contact.sharedPhoneNumberUtility
+    let cardPhoneA = try #require(card.phoneNumbers.first)
+    let cardPhoneB = try #require(card.phoneNumbers.last)
+    let seededForAlternate = Contact(
+      deviceContact: card,
+      devicePhoneNumber: cardPhoneA,
+      defaultRegionCode: alternateRegion,
+      phoneNumberUtility: utility,
+      parseNonExplicitNumbers: false
+    )
+    let seededForAlternateSharedCC = Contact(
+      deviceContact: card,
+      devicePhoneNumber: cardPhoneB,
+      defaultRegionCode: alternateRegion,
+      phoneNumberUtility: utility,
+      parseNonExplicitNumbers: false
+    )
+    let records: [StreamedContactRecord] = [
+      .phoneEntry(seededForAlternate),
+      .phoneEntry(seededForAlternateSharedCC),
+    ]
+    store.allRecords = records
+    store.recordsByContainer = ["container-a": records]
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: prefs,
+      ignoredStore: ignoredStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    viewModel.setSelectedContainerID("container-a")
+    while viewModel.isLoading {
+      try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+
+    await viewModel.awaitPendingEvaluations()
+
+    #expect(store.requestedFetchContainerIDs == [nil, "container-a"])
+    #expect(store.requestedFetchDefaultRegions == [alternateRegion, alternateRegion])
+
+    // Verify Contact.parseRegionCode matches alternateRegion (not Locale.current), hits
+    // ContactScanCache without re-parsing, and matches unseeded parsing and engine outputs.
+    let localeParsed = Contact(
+      deviceContact: card,
+      devicePhoneNumber: cardPhoneA,
+      phoneNumberUtility: utility,
+      parseNonExplicitNumbers: false
+    )
+    #expect(localeParsed.parseRegionCode == localeRegion)
+    #expect(seededForAlternate.parseRegionCode == alternateRegion)
+    #expect(seededForAlternateSharedCC.parseRegionCode == alternateRegion)
+
+    let unseededCache = ContactScanCache(
+      defaultRegionCode: alternateRegion,
+      pinnedRegionCodes: [],
+      profile: .empty,
+      seededPhoneContacts: [],
+      phoneNumberUtility: utility
+    )
+    let matchedCache = ContactScanCache(
+      defaultRegionCode: alternateRegion,
+      pinnedRegionCodes: [],
+      profile: .empty,
+      seededPhoneContacts: [seededForAlternate, seededForAlternateSharedCC],
+      phoneNumberUtility: utility
+    )
+    let mismatchedCache = ContactScanCache(
+      defaultRegionCode: alternateRegion,
+      pinnedRegionCodes: [],
+      profile: .empty,
+      seededPhoneContacts: [localeParsed],
+      phoneNumberUtility: utility
+    )
+
+    var unseededInputCalls = 0
+    let unseededEntry = unseededCache.explicitPlusParse(
+      phoneID: seededForAlternate.id,
+      sanitized: "+44 20 7946 0958",
+      normalizedParseInput: {
+        unseededInputCalls += 1
+        return "+44 20 7946 0958"
+      }(),
+      safeRegion: alternateRegion,
+      phoneNumberUtility: utility
+    )
+    var matchedInputCalls = 0
+    let matchedEntry = matchedCache.explicitPlusParse(
+      phoneID: seededForAlternate.id,
+      sanitized: "+44 20 7946 0958",
+      normalizedParseInput: {
+        matchedInputCalls += 1
+        return "+44 20 7946 0958"
+      }(),
+      safeRegion: alternateRegion,
+      phoneNumberUtility: utility
+    )
+    var mismatchedInputCalls = 0
+    let mismatchedEntry = mismatchedCache.explicitPlusParse(
+      phoneID: localeParsed.id,
+      sanitized: "+44 20 7946 0958",
+      normalizedParseInput: {
+        mismatchedInputCalls += 1
+        return "+44 20 7946 0958"
+      }(),
+      safeRegion: alternateRegion,
+      phoneNumberUtility: utility
+    )
+
+    #expect(unseededInputCalls == 1)
+    #expect(matchedInputCalls == 0)
+    #expect(mismatchedInputCalls == 1)
+    #expect(matchedEntry.parseRegionCode == alternateRegion)
+    #expect(matchedEntry.e164 == unseededEntry.e164)
+    #expect(matchedEntry.international == unseededEntry.international)
+    #expect(mismatchedEntry.e164 == unseededEntry.e164)
+    #expect(mismatchedEntry.international == unseededEntry.international)
+    #expect(seededForAlternate.formatPhoneNumber() == unseededEntry.international)
+
+    var sharedCCMatchedInputCalls = 0
+    let sharedCCMatchedEntry = matchedCache.explicitPlusParse(
+      phoneID: seededForAlternateSharedCC.id,
+      sanitized: "+1 310-1234",
+      normalizedParseInput: {
+        sharedCCMatchedInputCalls += 1
+        return "+1 310-1234"
+      }(),
+      safeRegion: alternateRegion,
+      phoneNumberUtility: utility
+    )
+    let sharedCCUnseededEntry = unseededCache.explicitPlusParse(
+      phoneID: seededForAlternateSharedCC.id,
+      sanitized: "+1 310-1234",
+      normalizedParseInput: "+1 310-1234",
+      safeRegion: alternateRegion,
+      phoneNumberUtility: utility
+    )
+    #expect(sharedCCMatchedInputCalls == 0)
+    #expect(sharedCCMatchedEntry.e164 == sharedCCUnseededEntry.e164)
+    #expect(sharedCCMatchedEntry.international == sharedCCUnseededEntry.international)
+    #expect(
+      (sharedCCMatchedEntry.parsedIgnoreTypeTrue != nil)
+        == seededForAlternateSharedCC.hasValidPhoneNumber
+    )
+
+    let duplicateCard = makeTestCNContact(
+      givenName: "Grace",
+      familyName: "Hopper",
+      phones: [(label: CNLabelOther, value: "+44 20 7946 0958")]
+    )
+    let unseededGroups = DuplicateDetector.detectGroups(
+      from: [card, duplicateCard],
+      defaultRegionCode: alternateRegion,
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let seededGroups = DuplicateDetector.detectGroups(
+      from: [card, duplicateCard],
+      defaultRegionCode: alternateRegion,
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      scanCache: ContactScanCache(
+        defaultRegionCode: alternateRegion,
+        pinnedRegionCodes: [],
+        profile: .empty,
+        seededPhoneContacts: [seededForAlternate, seededForAlternateSharedCC],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(seededGroups.map(\.id) == unseededGroups.map(\.id))
+    #expect(seededGroups.map(\.confidence) == unseededGroups.map(\.confidence))
+    #expect(seededGroups.map(\.reason) == unseededGroups.map(\.reason))
+
+    let unseededPolish = CardPolishEngine.detectItems(
+      from: [card],
+      defaultRegionCode: alternateRegion,
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let seededPolish = CardPolishEngine.detectItems(
+      from: [card],
+      defaultRegionCode: alternateRegion,
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      scanCache: ContactScanCache(
+        defaultRegionCode: alternateRegion,
+        pinnedRegionCodes: [],
+        profile: .empty,
+        seededPhoneContacts: [seededForAlternate, seededForAlternateSharedCC],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(seededPolish.map(\.id) == unseededPolish.map(\.id))
+    #expect(seededPolish.map(\.changeSignature) == unseededPolish.map(\.changeSignature))
   }
 
   @Test
