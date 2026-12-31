@@ -36291,4 +36291,226 @@ struct DeferredThumbnailFetchTests {
       ]
     )
   }
+
+  @Test func resolveDeletedSnapshotContainersAndConstituentsReusesSingleContainerScan() {
+    enum LookupError: Error {
+      case enumerationFailed
+    }
+
+    let recorder = PartialKeyViolationRecorder()
+    func makeSpyContact(_ identifier: String) -> PartialKeySpyMutableContact {
+      return PartialKeySpyMutableContact(
+        customIdentifier: identifier,
+        availableKeys: [CNContactIdentifierKey, CNContactImageDataAvailableKey],
+        backing: PartialKeyContactBacking(),
+        recorder: recorder
+      )
+    }
+
+    let icloudIDs = (1...8).map { index in
+      return "c\(index)"
+    }
+    let carddavIDs = (9...16).map { index in
+      return "c\(index)"
+    }
+    let regularContacts = (icloudIDs + carddavIDs).map(makeSpyContact)
+    let unifiedContact = makeSpyContact("u1")
+    let constituent1 = makeSpyContact("const-1")
+    let constituent2 = makeSpyContact("const-2")
+
+    // 1. Batched path with unified target (> max(2, 16)): each container is enumerated exactly
+    // once, ordered constituent IDs are reused without re-scanning, and first-container-wins
+    // assigns "const-1" to "icloud" even though it also appears in "carddav".
+    var containerEnumCalls: [String] = []
+    var fallbackCalls: [String] = []
+    var receivedCachedIDs: [String]?
+    var fetchConstituentsCallCount = 0
+    let batchedResolution = ContactStoreService.resolveDeletedSnapshotContainersAndConstituents(
+      for: regularContacts + [unifiedContact, unifiedContact],
+      allContainerIdentifiers: {
+        return ["icloud", "carddav"]
+      },
+      enumerateContactIDsInContainer: { containerID, visit in
+        containerEnumCalls.append(containerID)
+        if containerID == "icloud" {
+          for memberID in icloudIDs {
+            visit(memberID)
+          }
+
+          visit("const-1")
+          visit("unrelated")
+        } else if containerID == "carddav" {
+          for memberID in carddavIDs {
+            visit(memberID)
+          }
+
+          visit("const-1")
+          visit("const-2")
+        }
+      },
+      fallbackContainerIDForContact: { contactID in
+        fallbackCalls.append(contactID)
+        return nil
+      },
+      fetchConstituents: { targets, cachedIDs in
+        fetchConstituentsCallCount += 1
+        #expect(targets.map(\.identifier) == ["u1"])
+        receivedCachedIDs = cachedIDs
+        return ["u1": [constituent1, constituent2]]
+      }
+    )
+
+    let expectedOrderedIDs = icloudIDs + ["const-1", "unrelated"] + carddavIDs + ["const-2"]
+    #expect(containerEnumCalls == ["icloud", "carddav"])
+    #expect(fallbackCalls == ["u1"])
+    #expect(fetchConstituentsCallCount == 1)
+    #expect(receivedCachedIDs == expectedOrderedIDs)
+    #expect(batchedResolution.containerIDByContactID["u1"] == nil)
+    #expect(batchedResolution.constituentContainerIDByContactID["const-1"] == "icloud")
+    #expect(batchedResolution.constituentContainerIDByContactID["const-2"] == "carddav")
+    for memberID in icloudIDs {
+      #expect(batchedResolution.containerIDByContactID[memberID] == "icloud")
+      #expect(batchedResolution.constituentContainerIDByContactID[memberID] == "icloud")
+    }
+
+    for memberID in carddavIDs {
+      #expect(batchedResolution.containerIDByContactID[memberID] == "carddav")
+      #expect(batchedResolution.constituentContainerIDByContactID[memberID] == "carddav")
+    }
+
+    let snapshots = ContactStoreService.buildDeletedSnapshots(
+      for: regularContacts + [unifiedContact],
+      containerIDByContactID: batchedResolution.containerIDByContactID,
+      constituentsByUnifiedID: batchedResolution.constituentsByUnifiedID,
+      constituentContainerIDByContactID: batchedResolution.constituentContainerIDByContactID,
+      fetchFullResolutionPhotos: { _ in
+        return [:]
+      }
+    )
+    #expect(snapshots.count == 18)
+    let const1Snapshot = snapshots.first { $0.contact.identifier == "const-1" }
+    let const2Snapshot = snapshots.first { $0.contact.identifier == "const-2" }
+    #expect(const1Snapshot?.containerIdentifier == "icloud")
+    #expect(const2Snapshot?.containerIdentifier == "carddav")
+
+    // 2. Batched path with no unified targets: skips fetchConstituents immediately.
+    var noUnifiedEnumCalls: [String] = []
+    var noUnifiedFetchCalls = 0
+    let extraDirectContact = makeSpyContact("c17")
+    let noUnifiedResolution = ContactStoreService.resolveDeletedSnapshotContainersAndConstituents(
+      for: regularContacts + [extraDirectContact],
+      allContainerIdentifiers: {
+        return ["icloud", "carddav"]
+      },
+      enumerateContactIDsInContainer: { containerID, visit in
+        noUnifiedEnumCalls.append(containerID)
+        if containerID == "icloud" {
+          for memberID in icloudIDs {
+            visit(memberID)
+          }
+
+          visit("c17")
+        } else if containerID == "carddav" {
+          for memberID in carddavIDs {
+            visit(memberID)
+          }
+        }
+      },
+      fallbackContainerIDForContact: { _ in
+        return nil
+      },
+      fetchConstituents: { _, _ in
+        noUnifiedFetchCalls += 1
+        return [:]
+      }
+    )
+    #expect(noUnifiedEnumCalls == ["icloud", "carddav"])
+    #expect(noUnifiedFetchCalls == 0)
+    #expect(noUnifiedResolution.constituentsByUnifiedID.isEmpty)
+    #expect(noUnifiedResolution.containerIDByContactID["c17"] == "icloud")
+
+    // 3. Small-batch path (<= batchThreshold): skips container scan and passes nil cachedIDs.
+    var smallEnumCalls: [String] = []
+    var smallFallbackCalls: [String] = []
+    var smallCachedIDs: [String]? = ["sentinel"]
+    let smallResolution = ContactStoreService.resolveDeletedSnapshotContainersAndConstituents(
+      for: [makeSpyContact("c1"), unifiedContact],
+      allContainerIdentifiers: {
+        return ["icloud", "carddav"]
+      },
+      enumerateContactIDsInContainer: { containerID, _ in
+        smallEnumCalls.append(containerID)
+      },
+      fallbackContainerIDForContact: { contactID in
+        smallFallbackCalls.append(contactID)
+        if contactID == "c1" {
+          return "icloud"
+        }
+
+        if contactID == "const-1" {
+          return "icloud"
+        }
+
+        if contactID == "const-2" {
+          return "carddav"
+        }
+
+        return nil
+      },
+      fetchConstituents: { _, cachedIDs in
+        smallCachedIDs = cachedIDs
+        return ["u1": [constituent1, constituent2]]
+      }
+    )
+    #expect(smallEnumCalls.isEmpty)
+    #expect(smallCachedIDs == nil)
+    #expect(smallFallbackCalls == ["c1", "u1", "const-1", "const-2"])
+    #expect(smallResolution.constituentContainerIDByContactID["const-1"] == "icloud")
+    #expect(smallResolution.constituentContainerIDByContactID["const-2"] == "carddav")
+
+    // 4. Partial container enumeration failure: incomplete scan is not reused for constituents.
+    var partialCachedIDs: [String]? = ["sentinel"]
+    var partialFallbackCalls: [String] = []
+    let partialResolution = ContactStoreService.resolveDeletedSnapshotContainersAndConstituents(
+      for: regularContacts + [unifiedContact],
+      allContainerIdentifiers: {
+        return ["icloud", "carddav"]
+      },
+      enumerateContactIDsInContainer: { containerID, visit in
+        if containerID == "icloud" {
+          for memberID in icloudIDs {
+            visit(memberID)
+          }
+        } else {
+          throw LookupError.enumerationFailed
+        }
+      },
+      fallbackContainerIDForContact: { contactID in
+        partialFallbackCalls.append(contactID)
+        if carddavIDs.contains(contactID) {
+          return "carddav"
+        }
+
+        if contactID == "const-1" {
+          return "icloud"
+        }
+
+        if contactID == "const-2" {
+          return "carddav"
+        }
+
+        return nil
+      },
+      fetchConstituents: { _, cachedIDs in
+        partialCachedIDs = cachedIDs
+        return ["u1": [constituent1, constituent2]]
+      }
+    )
+    #expect(partialCachedIDs == nil)
+    #expect(partialFallbackCalls.contains("const-1"))
+    #expect(partialFallbackCalls.contains("const-2"))
+    #expect(partialResolution.constituentContainerIDByContactID["const-1"] == "icloud")
+    #expect(partialResolution.constituentContainerIDByContactID["const-2"] == "carddav")
+    #expect(recorder.violations.isEmpty)
+  }
 }

@@ -1151,81 +1151,46 @@ struct ContactStoreService: ContactStoreProviding {
         CNContactImageDataKey as any CNKeyDescriptor,
       ]
       let cachedAllContainerIDs = try? store.containers(matching: nil).map(\.identifier)
-
-      func lookupContainers(
-        for identifiers: [String]
-      ) -> (containerIDByContactID: [String: String], missingContactIDs: [String]) {
-        return Self.resolveContainerIdentifiers(
-          for: identifiers,
-          allContainerIdentifiers: {
-            return cachedAllContainerIDs ?? []
-          },
-          enumerateContactIDsInContainer: { containerID, visit in
-            let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
-            let predicate = CNContact.predicateForContactsInContainer(withIdentifier: containerID)
-            let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
-            request.predicate = predicate
-            request.unifyResults = false
-            try store.enumerateContacts(with: request) { contact, _ in
-              autoreleasepool {
-                visit(contact.identifier)
-              }
+      let resolution = Self.resolveDeletedSnapshotContainersAndConstituents(
+        for: contacts,
+        allContainerIdentifiers: {
+          return cachedAllContainerIDs ?? []
+        },
+        enumerateContactIDsInContainer: { containerID, visit in
+          let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+          let predicate = CNContact.predicateForContactsInContainer(withIdentifier: containerID)
+          let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+          request.predicate = predicate
+          request.unifyResults = false
+          try store.enumerateContacts(with: request) { contact, _ in
+            autoreleasepool {
+              visit(contact.identifier)
             }
-          },
-          fallbackContainerIDForContact: { contactID in
-            let containerPredicate = CNContainer.predicateForContainerOfContact(
-              withIdentifier: contactID
-            )
-            return try? store.containers(matching: containerPredicate).first?.identifier
           }
-        )
-      }
-
-      let containerLookup = lookupContainers(for: contacts.map(\.identifier))
-      let containerIDByContactID = containerLookup.containerIDByContactID
-      let missingIDSet = Set(containerLookup.missingContactIDs)
-      var unifiedTargets: [CNContact] = []
-      var seenUnifiedTargetIDs: Set<String> = []
-      for contact in contacts where missingIDSet.contains(contact.identifier) {
-        if !seenUnifiedTargetIDs.contains(contact.identifier) {
-          seenUnifiedTargetIDs.insert(contact.identifier)
-          unifiedTargets.append(contact)
+        },
+        fallbackContainerIDForContact: { contactID in
+          let containerPredicate = CNContainer.predicateForContainerOfContact(
+            withIdentifier: contactID
+          )
+          return try? store.containers(matching: containerPredicate).first?.identifier
+        },
+        fetchConstituents: { unifiedTargets, cachedConstituentIDs in
+          return Self.fetchConstituentsByUnifiedID(
+            forUnifiedContacts: unifiedTargets,
+            keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
+            chunkSize: Self.donorPhotoPrefetchChunkSize,
+            cachedConstituentIDs: cachedConstituentIDs,
+            in: store
+          )
         }
-      }
-
-      let constituentsByUnifiedID = Self.fetchConstituentsByUnifiedID(
-        forUnifiedContacts: unifiedTargets,
-        keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
-        chunkSize: Self.donorPhotoPrefetchChunkSize,
-        in: store
       )
-
-      var constituentContainerIDByContactID = containerIDByContactID
-      var unresolvedConstituentIDs: [String] = []
-      var seenConstituentIDs: Set<String> = []
-      for constituents in constituentsByUnifiedID.values {
-        for constituent in constituents {
-          if constituentContainerIDByContactID[constituent.identifier] == nil
-            && seenConstituentIDs.insert(constituent.identifier).inserted
-          {
-            unresolvedConstituentIDs.append(constituent.identifier)
-          }
-        }
-      }
-
-      if !unresolvedConstituentIDs.isEmpty {
-        let constituentLookup = lookupContainers(for: unresolvedConstituentIDs)
-        for (contactID, containerID) in constituentLookup.containerIDByContactID {
-          constituentContainerIDByContactID[contactID] = containerID
-        }
-      }
 
       return Self.buildDeletedSnapshots(
         for: contacts,
         groupsByContactID: groupsByContactID,
-        containerIDByContactID: containerIDByContactID,
-        constituentsByUnifiedID: constituentsByUnifiedID,
-        constituentContainerIDByContactID: constituentContainerIDByContactID,
+        containerIDByContactID: resolution.containerIDByContactID,
+        constituentsByUnifiedID: resolution.constituentsByUnifiedID,
+        constituentContainerIDByContactID: resolution.constituentContainerIDByContactID,
         fetchFullResolutionPhotos: { photoIDs in
           return Self.fetchStoredContacts(
             withIdentifiers: photoIDs,
@@ -1346,29 +1311,57 @@ struct ContactStoreService: ContactStoreProviding {
 
   private static let batchContainerLookupMinimumUniqueCount = 16
 
-  /// Resolves owning container identifiers for a batch of contacts, enumerating each container
-  /// once when the unique contact count exceeds `max(containerIDs.count, 16)` and falling back
-  /// once per unique contact for any missing or failed container lookup.
-  static func resolveContainerIdentifiers(
+  private struct ContainerScanCache {
+    let containerIDByConstituentID: [String: String]
+    let orderedConstituentIDs: [String]
+  }
+
+  private static func resolveContainerIdentifiersWithScan(
     for contactIdentifiers: [String],
+    captureScanCache: Bool,
     allContainerIdentifiers: () throws -> [String],
     enumerateContactIDsInContainer: (String, (String) -> Void) throws -> Void,
     fallbackContainerIDForContact: (String) -> String?
-  ) -> (containerIDByContactID: [String: String], missingContactIDs: [String]) {
+  ) -> (
+    containerIDByContactID: [String: String],
+    missingContactIDs: [String],
+    scanCache: ContainerScanCache?
+  ) {
     var containerIDByContactID: [String: String] = [:]
+    var scanCache: ContainerScanCache?
     let requestedIDSet = Set(contactIdentifiers)
     let containerIDs = (try? allContainerIdentifiers()) ?? []
     let batchThreshold = max(containerIDs.count, batchContainerLookupMinimumUniqueCount)
 
     if !containerIDs.isEmpty && requestedIDSet.count > batchThreshold {
+      var scannedContainerIDByConstituentID: [String: String] = [:]
+      var scannedOrderedConstituentIDs: [String] = []
+      var allContainersSucceeded = true
+
       for containerID in containerIDs {
         autoreleasepool {
-          try? enumerateContactIDsInContainer(containerID) { memberID in
-            if requestedIDSet.contains(memberID) && containerIDByContactID[memberID] == nil {
-              containerIDByContactID[memberID] = containerID
+          do {
+            try enumerateContactIDsInContainer(containerID) { memberID in
+              if requestedIDSet.contains(memberID) && containerIDByContactID[memberID] == nil {
+                containerIDByContactID[memberID] = containerID
+              }
+
+              if captureScanCache && scannedContainerIDByConstituentID[memberID] == nil {
+                scannedContainerIDByConstituentID[memberID] = containerID
+                scannedOrderedConstituentIDs.append(memberID)
+              }
             }
+          } catch {
+            allContainersSucceeded = false
           }
         }
+      }
+
+      if captureScanCache && allContainersSucceeded {
+        scanCache = ContainerScanCache(
+          containerIDByConstituentID: scannedContainerIDByConstituentID,
+          orderedConstituentIDs: scannedOrderedConstituentIDs
+        )
       }
     }
 
@@ -1387,7 +1380,119 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
-    return (containerIDByContactID, missingContactIDs)
+    return (containerIDByContactID, missingContactIDs, scanCache)
+  }
+
+  /// Resolves owning container identifiers for a batch of contacts, enumerating each container
+  /// once when the unique contact count exceeds `max(containerIDs.count, 16)` and falling back
+  /// once per unique contact for any missing or failed container lookup.
+  static func resolveContainerIdentifiers(
+    for contactIdentifiers: [String],
+    allContainerIdentifiers: () throws -> [String],
+    enumerateContactIDsInContainer: (String, (String) -> Void) throws -> Void,
+    fallbackContainerIDForContact: (String) -> String?
+  ) -> (containerIDByContactID: [String: String], missingContactIDs: [String]) {
+    let result = resolveContainerIdentifiersWithScan(
+      for: contactIdentifiers,
+      captureScanCache: false,
+      allContainerIdentifiers: allContainerIdentifiers,
+      enumerateContactIDsInContainer: enumerateContactIDsInContainer,
+      fallbackContainerIDForContact: fallbackContainerIDForContact
+    )
+    return (result.containerIDByContactID, result.missingContactIDs)
+  }
+
+  /// Resolves owning containers and unified-contact constituents for deleted-contact snapshots,
+  /// reusing the initial full container scan across constituent discovery and unresolved
+  /// constituent container lookup when every container enumerates successfully.
+  static func resolveDeletedSnapshotContainersAndConstituents(
+    for contacts: [CNContact],
+    allContainerIdentifiers: () throws -> [String],
+    enumerateContactIDsInContainer: (String, (String) -> Void) throws -> Void,
+    fallbackContainerIDForContact: (String) -> String?,
+    fetchConstituents: ([CNContact], [String]?) -> [String: [CNContact]]
+  ) -> (
+    containerIDByContactID: [String: String],
+    constituentsByUnifiedID: [String: [CNContact]],
+    constituentContainerIDByContactID: [String: String]
+  ) {
+    let containerLookup = resolveContainerIdentifiersWithScan(
+      for: contacts.map(\.identifier),
+      captureScanCache: true,
+      allContainerIdentifiers: allContainerIdentifiers,
+      enumerateContactIDsInContainer: enumerateContactIDsInContainer,
+      fallbackContainerIDForContact: fallbackContainerIDForContact
+    )
+    let containerIDByContactID = containerLookup.containerIDByContactID
+    let missingIDSet = Set(containerLookup.missingContactIDs)
+
+    var unifiedTargets: [CNContact] = []
+    var seenUnifiedTargetIDs: Set<String> = []
+    for contact in contacts where missingIDSet.contains(contact.identifier) {
+      if !seenUnifiedTargetIDs.contains(contact.identifier) {
+        seenUnifiedTargetIDs.insert(contact.identifier)
+        unifiedTargets.append(contact)
+      }
+    }
+
+    guard !unifiedTargets.isEmpty else {
+      return (containerIDByContactID, [:], containerIDByContactID)
+    }
+
+    let scanCache = containerLookup.scanCache
+    let constituentsByUnifiedID = fetchConstituents(
+      unifiedTargets,
+      scanCache?.orderedConstituentIDs
+    )
+
+    var constituentContainerIDByContactID = containerIDByContactID
+    var unresolvedConstituentIDs: [String] = []
+    var seenConstituentIDs: Set<String> = []
+    for constituents in constituentsByUnifiedID.values {
+      for constituent in constituents {
+        if constituentContainerIDByContactID[constituent.identifier] == nil
+          && seenConstituentIDs.insert(constituent.identifier).inserted
+        {
+          unresolvedConstituentIDs.append(constituent.identifier)
+        }
+      }
+    }
+
+    if !unresolvedConstituentIDs.isEmpty {
+      let remainingUnresolvedIDs: [String]
+      if let scanCache {
+        var stillMissingIDs: [String] = []
+        for constituentID in unresolvedConstituentIDs {
+          if let containerID = scanCache.containerIDByConstituentID[constituentID] {
+            constituentContainerIDByContactID[constituentID] = containerID
+          } else {
+            stillMissingIDs.append(constituentID)
+          }
+        }
+
+        remainingUnresolvedIDs = stillMissingIDs
+      } else {
+        remainingUnresolvedIDs = unresolvedConstituentIDs
+      }
+
+      if !remainingUnresolvedIDs.isEmpty {
+        let constituentLookup = resolveContainerIdentifiers(
+          for: remainingUnresolvedIDs,
+          allContainerIdentifiers: allContainerIdentifiers,
+          enumerateContactIDsInContainer: enumerateContactIDsInContainer,
+          fallbackContainerIDForContact: fallbackContainerIDForContact
+        )
+        for (contactID, containerID) in constituentLookup.containerIDByContactID {
+          constituentContainerIDByContactID[contactID] = containerID
+        }
+      }
+    }
+
+    return (
+      containerIDByContactID,
+      constituentsByUnifiedID,
+      constituentContainerIDByContactID
+    )
   }
 
   func fetchGroupIdentifiers(
@@ -3523,6 +3628,7 @@ struct ContactStoreService: ContactStoreProviding {
     forUnifiedContacts unifiedContacts: [CNContact],
     keysToFetch: [any CNKeyDescriptor],
     chunkSize: Int = saveBatchChunkSize,
+    cachedConstituentIDs: [String]? = nil,
     in store: CNContactStore
   ) -> [String: [CNContact]] {
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
@@ -3530,6 +3636,10 @@ struct ContactStoreService: ContactStoreProviding {
       forUnifiedContacts: unifiedContacts,
       keysToFetch: keysToFetch,
       enumerateAllConstituentIDs: {
+        if let cachedConstituentIDs {
+          return cachedConstituentIDs
+        }
+
         let idRequest = CNContactFetchRequest(keysToFetch: idOnlyKeys)
         idRequest.unifyResults = false
         var identifiers: [String] = []
