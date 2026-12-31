@@ -916,11 +916,11 @@ struct ContactListView: View {
   }
 
   private var invalidContactsSection: some View {
-    let allItems = viewModel.invalidNumberItems
+    let hasNoInvalidItems = viewModel.invalidContacts.isEmpty
     let visibleItems = viewModel.filteredInvalidNumberItems
 
     return Section {
-      if allItems.isEmpty {
+      if hasNoInvalidItems {
         if isInitialScanInProgress {
           ScanningContactsRowView()
         } else {

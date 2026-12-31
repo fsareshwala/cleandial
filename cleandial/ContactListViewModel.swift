@@ -928,7 +928,6 @@ final class ContactListViewModel {
   var filteredInvalidNumberItems: [InvalidNumberItem] {
     let currentQuery = searchText
     let currentVersion = invalidListVersion
-    let base = invalidNumberItems
     if let cache = invalidFilterCache,
       cache.query == currentQuery,
       cache.version == currentVersion
@@ -936,6 +935,7 @@ final class ContactListViewModel {
       return cache.items
     }
 
+    let base = invalidNumberItems
     let prepared = PreparedSearchQuery(rawQuery: currentQuery)
     let result: [InvalidNumberItem]
     if prepared.isEmpty {
