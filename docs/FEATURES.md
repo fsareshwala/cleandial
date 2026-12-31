@@ -417,9 +417,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
 - **`.vcf` Backup:** Toolbar **Export Contacts Backup (.vcf)** (loaded, non-busy,
   `totalContactCards > 0`) runs `VCardBackupExporter.makeVCardData(from:chunkSize: 50)` over
   active/container scope (lazily fetching `CNContactThumbnailImageDataKey` per 50-contact chunk
-  when absent, batching consecutive photo-less contacts, and splicing RFC 2426 folded vCard 3.0
-  `PHOTO` properties before `END:VCARD` since `CNContactVCardSerialization.data(with:)` drops
-  `PHOTO` on iOS 26.5, `AGENTS.md §3`) into
+  when absent, batching up to 50 sanitized contacts per `CNContactVCardSerialization` call and
+  splicing RFC 2426 folded vCard 3.0 `PHOTO` properties before line-anchored `END:VCARD` boundaries
+  (falling back to per-contact serialization on boundary count mismatch) since
+  `CNContactVCardSerialization.data(with:)` drops `PHOTO` on iOS 26.5, `AGENTS.md §3`) into
   `.fileExporter` (`VCardBackupDocument`, `UTType.vCard`, `VCardBackupExporter.defaultFilename()`
   `"CleanDial-Contacts-Backup-yyyy-MM-dd.vcf"`).
 - **Account (`CNContainer`) Filter:** `ContactStoreService.fetchContainers()` lists containers

@@ -32349,4 +32349,86 @@ struct DeferredThumbnailFetchTests {
     #expect(deferredMissingKey.recorder.violations.isEmpty)
     #expect(fetchedWithoutImageKey.recorder.violations.isEmpty)
   }
+
+  @Test("VCardBackupExporter batches >50 mixed photo and photo-less contacts across chunks")
+  func vcardExportBatchesMultiChunkMixedPhotos() throws {
+    let jpegData = try Self.makeValidJPEGData(color: .blue)
+    let pngData = try Self.makeValidPNGData(color: .green)
+    let rawBytes = Data((0..<120).map { UInt8($0) })
+    let sentinelBytes = Data("alpha\r\nEND:VCARD\r\nomega".utf8)
+
+    var contacts: [CNContact] = []
+    var expectedPhotos: [Data?] = []
+    var expectedNames: [String] = []
+    for index in 0..<57 {
+      let card = CNMutableContact()
+      let name: String
+      if index % 7 == 0 {
+        name = "END:VCARD-\(index)"
+        card.organizationName = "Org\nEND:VCARD\n\(index)"
+      } else {
+        name = "Contact\(index)"
+      }
+
+      card.givenName = name
+      expectedNames.append(name)
+
+      if index % 5 == 0 {
+        card.imageData = jpegData
+        expectedPhotos.append(jpegData)
+      } else if index % 5 == 1 {
+        card.imageData = pngData
+        expectedPhotos.append(pngData)
+      } else if index % 5 == 2 {
+        card.imageData = rawBytes
+        expectedPhotos.append(rawBytes)
+      } else if index % 5 == 3 && index == 3 {
+        card.imageData = sentinelBytes
+        expectedPhotos.append(sentinelBytes)
+      } else {
+        expectedPhotos.append(nil)
+      }
+
+      contacts.append(card)
+    }
+
+    let vcardData = try VCardBackupExporter.makeVCardData(from: contacts, chunkSize: 50)
+    let parsed = try CNContactVCardSerialization.contacts(with: vcardData)
+    #expect(parsed.count == 57)
+    #expect(parsed.map(\.givenName) == expectedNames)
+    for index in 0..<57 {
+      #expect(parsed[index].imageData == expectedPhotos[index])
+    }
+  }
+
+  @Test("splicingPhotos ignores non-anchored END:VCARD and returns nil on count mismatch")
+  func splicingPhotosBoundaryAnchoringAndMismatchFallback() throws {
+    let lines = [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:Line END:VCARD Middle",
+      "ORG:Folded",
+      " END:VCARD",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:Second",
+      "END:VCARD",
+    ]
+    let payload = Data(lines.joined(separator: "\r\n").utf8)
+    let photo = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+
+    let mismatch = VCardBackupExporter.splicingPhotos([photo], intoBatchedVCardData: payload)
+    #expect(mismatch == nil)
+
+    let spliced = try #require(
+      VCardBackupExporter.splicingPhotos([photo, nil], intoBatchedVCardData: payload)
+    )
+    let text = try #require(String(data: spliced, encoding: .utf8))
+    let firstPhotoRange = try #require(text.range(of: "PHOTO;ENCODING=b;TYPE=JPEG:"))
+    let firstEndRange = try #require(text.range(of: "\r\nEND:VCARD\r\nBEGIN:VCARD"))
+    #expect(firstPhotoRange.lowerBound < firstEndRange.lowerBound)
+    #expect(text.hasSuffix("\r\nEND:VCARD"))
+    #expect(text.components(separatedBy: "PHOTO;ENCODING=b;TYPE=JPEG:").count == 2)
+  }
 }

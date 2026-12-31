@@ -325,18 +325,11 @@ enum VCardBackupExporter {
           }
         }
 
-        var photoFreeBatch: [CNContact] = []
-        photoFreeBatch.reserveCapacity(slice.count)
-
-        func flushPhotoFreeBatch() throws {
-          guard !photoFreeBatch.isEmpty else {
-            return
-          }
-
-          let batchData = try CNContactVCardSerialization.data(with: photoFreeBatch)
-          combinedData.append(batchData)
-          photoFreeBatch.removeAll(keepingCapacity: true)
-        }
+        var sanitizedBatch: [CNContact] = []
+        sanitizedBatch.reserveCapacity(slice.count)
+        var resolvedPhotos: [Data?] = []
+        resolvedPhotos.reserveCapacity(slice.count)
+        var hasAnyPhoto = false
 
         for source in slice {
           let sanitized = makeSanitizedExportContact(from: source)
@@ -344,10 +337,51 @@ enum VCardBackupExporter {
             continue
           }
 
-          if let photoData = resolvedExportPhotoData(
+          let photoData = resolvedExportPhotoData(
             from: source,
             hydratedThumbnails: chunkThumbnails
-          ) {
+          )
+          if let photoData, !photoData.isEmpty {
+            hasAnyPhoto = true
+            resolvedPhotos.append(photoData)
+          } else {
+            resolvedPhotos.append(nil)
+          }
+
+          sanitizedBatch.append(sanitized)
+        }
+
+        if sanitizedBatch.isEmpty {
+          return
+        }
+
+        let batchData = try CNContactVCardSerialization.data(with: sanitizedBatch)
+        if !hasAnyPhoto {
+          combinedData.append(batchData)
+          return
+        }
+
+        if let spliced = splicingPhotos(resolvedPhotos, intoBatchedVCardData: batchData) {
+          combinedData.append(spliced)
+          return
+        }
+
+        // Defensive fallback if line-anchored END:VCARD count does not match sanitizedBatch.count.
+        var photoFreeBatch: [CNContact] = []
+        photoFreeBatch.reserveCapacity(sanitizedBatch.count)
+
+        func flushPhotoFreeBatch() throws {
+          guard !photoFreeBatch.isEmpty else {
+            return
+          }
+
+          let freeData = try CNContactVCardSerialization.data(with: photoFreeBatch)
+          combinedData.append(freeData)
+          photoFreeBatch.removeAll(keepingCapacity: true)
+        }
+
+        for (index, sanitized) in sanitizedBatch.enumerated() {
+          if let photoData = resolvedPhotos[index] {
             try flushPhotoFreeBatch()
             let singleData = try CNContactVCardSerialization.data(with: [sanitized])
             let withPhoto = embeddingPhoto(photoData, inSingleVCardData: singleData)
@@ -531,50 +565,189 @@ enum VCardBackupExporter {
   }
 
   private static func photoPropertyHeader(for photoData: Data) -> String {
-    let bytes = [UInt8](photoData.prefix(8))
-    if bytes.count >= 3
-      && bytes[0] == 0xFF
-      && bytes[1] == 0xD8
-      && bytes[2] == 0xFF
-    {
-      return "PHOTO;ENCODING=b;TYPE=JPEG:"
-    }
+    return photoData.withUnsafeBytes { rawBuffer -> String in
+      let bytes = rawBuffer.bindMemory(to: UInt8.self)
+      if bytes.count >= 3
+        && bytes[0] == 0xFF
+        && bytes[1] == 0xD8
+        && bytes[2] == 0xFF
+      {
+        return "PHOTO;ENCODING=b;TYPE=JPEG:"
+      }
 
-    let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    if bytes == pngSignature {
-      return "PHOTO;ENCODING=b;TYPE=PNG:"
-    }
+      if bytes.count >= 8
+        && bytes[0] == 0x89
+        && bytes[1] == 0x50
+        && bytes[2] == 0x4E
+        && bytes[3] == 0x47
+        && bytes[4] == 0x0D
+        && bytes[5] == 0x0A
+        && bytes[6] == 0x1A
+        && bytes[7] == 0x0A
+      {
+        return "PHOTO;ENCODING=b;TYPE=PNG:"
+      }
 
-    return "PHOTO;ENCODING=b:"
+      return "PHOTO;ENCODING=b:"
+    }
   }
 
   /// Formats an RFC 2426 vCard 3.0 `PHOTO` property folded at 75 ASCII bytes per line.
   private static func foldedPhotoPropertyData(for photoData: Data) -> Data {
     let maxLineBytes = 75
-    let headerBytes = Array(photoPropertyHeader(for: photoData).utf8)
-    let encodedBytes = Array(photoData.base64EncodedData())
+    let header = photoPropertyHeader(for: photoData)
+    let headerCount = header.utf8.count
+    let encodedData = photoData.base64EncodedData()
     let crlfSpace: [UInt8] = [0x0D, 0x0A, 0x20]
     let crlf: [UInt8] = [0x0D, 0x0A]
 
     var output = Data()
-    output.reserveCapacity(headerBytes.count + encodedBytes.count + (encodedBytes.count / 24) + 8)
-    output.append(contentsOf: headerBytes)
+    output.reserveCapacity(headerCount + encodedData.count + (encodedData.count / 24) + 8)
+    output.append(contentsOf: header.utf8)
 
-    let firstChunkLimit = max(1, maxLineBytes - headerBytes.count)
-    let firstChunkEnd = min(encodedBytes.count, firstChunkLimit)
-    output.append(contentsOf: encodedBytes[0..<firstChunkEnd])
+    encodedData.withUnsafeBytes { rawBuffer in
+      let bytes = rawBuffer.bindMemory(to: UInt8.self)
+      guard let base = bytes.baseAddress, !bytes.isEmpty else {
+        return
+      }
 
-    var offset = firstChunkEnd
-    let continuationLimit = maxLineBytes - 1
-    while offset < encodedBytes.count {
-      let chunkEnd = min(encodedBytes.count, offset + continuationLimit)
-      output.append(contentsOf: crlfSpace)
-      output.append(contentsOf: encodedBytes[offset..<chunkEnd])
-      offset = chunkEnd
+      let firstChunkLimit = max(1, maxLineBytes - headerCount)
+      let firstChunkEnd = min(bytes.count, firstChunkLimit)
+      output.append(base, count: firstChunkEnd)
+
+      var offset = firstChunkEnd
+      let continuationLimit = maxLineBytes - 1
+      while offset < bytes.count {
+        let chunkEnd = min(bytes.count, offset + continuationLimit)
+        output.append(contentsOf: crlfSpace)
+        output.append(base + offset, count: chunkEnd - offset)
+        offset = chunkEnd
+      }
     }
 
     output.append(contentsOf: crlf)
     return output
+  }
+
+  /// Finds byte offsets of line-anchored `END:VCARD` markers preceded by `\n` (covering `\r\n`
+  /// and `\n`) and followed by `\r\n`, `\n`, or EOF.
+  private static func endVCardLineStarts(in buffer: UnsafeBufferPointer<UInt8>) -> [Int] {
+    guard let base = buffer.baseAddress else {
+      return []
+    }
+
+    let count = buffer.count
+    let markerCount = 9
+    var positions: [Int] = []
+    var searchStart = 0
+
+    while searchStart < count {
+      var newlineOffset = searchStart
+      while newlineOffset < count && base[newlineOffset] != 0x0A {
+        newlineOffset += 1
+      }
+
+      let candidateStart = newlineOffset + 1
+      if candidateStart + markerCount > count {
+        break
+      }
+
+      if base[candidateStart] == 0x45
+        && base[candidateStart + 1] == 0x4E
+        && base[candidateStart + 2] == 0x44
+        && base[candidateStart + 3] == 0x3A
+        && base[candidateStart + 4] == 0x56
+        && base[candidateStart + 5] == 0x43
+        && base[candidateStart + 6] == 0x41
+        && base[candidateStart + 7] == 0x52
+        && base[candidateStart + 8] == 0x44
+      {
+        let markerEnd = candidateStart + markerCount
+        let hasValidTrailing: Bool
+        if markerEnd == count {
+          hasValidTrailing = true
+        } else if base[markerEnd] == 0x0A {
+          hasValidTrailing = true
+        } else if base[markerEnd] == 0x0D
+          && markerEnd + 1 < count
+          && base[markerEnd + 1] == 0x0A
+        {
+          hasValidTrailing = true
+        } else {
+          hasValidTrailing = false
+        }
+
+        if hasValidTrailing {
+          positions.append(candidateStart)
+          searchStart = markerEnd
+          continue
+        }
+      }
+
+      searchStart = candidateStart
+    }
+
+    return positions
+  }
+
+  /// Splices folded vCard 3.0 `PHOTO` lines immediately before each corresponding line-anchored
+  /// `END:VCARD` boundary in a batched vCard payload, returning `nil` if boundary count mismatches.
+  static func splicingPhotos(_ photos: [Data?], intoBatchedVCardData vcardData: Data) -> Data? {
+    return vcardData.withUnsafeBytes { rawBuffer -> Data? in
+      let byteBuffer = rawBuffer.bindMemory(to: UInt8.self)
+      guard let base = byteBuffer.baseAddress else {
+        if photos.isEmpty {
+          return vcardData
+        } else {
+          return nil
+        }
+      }
+
+      let boundaries = endVCardLineStarts(in: byteBuffer)
+      guard boundaries.count == photos.count else {
+        return nil
+      }
+
+      var foldedPhotos: [Data?] = []
+      foldedPhotos.reserveCapacity(photos.count)
+      var extraBytes = 0
+      for photoData in photos {
+        if let photoData, !photoData.isEmpty {
+          let folded = foldedPhotoPropertyData(for: photoData)
+          extraBytes += folded.count
+          foldedPhotos.append(folded)
+        } else {
+          foldedPhotos.append(nil)
+        }
+      }
+
+      if extraBytes == 0 {
+        return vcardData
+      }
+
+      var output = Data()
+      output.reserveCapacity(byteBuffer.count + extraBytes)
+      var cursor = 0
+
+      for (index, boundary) in boundaries.enumerated() {
+        if let folded = foldedPhotos[index] {
+          let segmentLength = boundary - cursor
+          if segmentLength > 0 {
+            output.append(base + cursor, count: segmentLength)
+          }
+
+          output.append(folded)
+          cursor = boundary
+        }
+      }
+
+      let remainingLength = byteBuffer.count - cursor
+      if remainingLength > 0 {
+        output.append(base + cursor, count: remainingLength)
+      }
+
+      return output
+    }
   }
 
   /// Inserts a folded vCard 3.0 `PHOTO` line immediately before the closing `END:VCARD` line
@@ -584,43 +757,7 @@ enum VCardBackupExporter {
       return vcardData
     }
 
-    let endMarker: [UInt8] = Array("END:VCARD".utf8)
-    let bytes = [UInt8](vcardData)
-    var contentEnd = bytes.count
-    while contentEnd > 0 {
-      let byte = bytes[contentEnd - 1]
-      if byte == 0x0D || byte == 0x0A {
-        contentEnd -= 1
-      } else {
-        break
-      }
-    }
-
-    guard contentEnd >= endMarker.count else {
-      return vcardData
-    }
-
-    let markerStart = contentEnd - endMarker.count
-    if Array(bytes[markerStart..<contentEnd]) != endMarker {
-      return vcardData
-    }
-
-    guard markerStart > 0 else {
-      return vcardData
-    }
-
-    let precedingByte = bytes[markerStart - 1]
-    guard precedingByte == 0x0A || precedingByte == 0x0D else {
-      return vcardData
-    }
-
-    let photoLine = foldedPhotoPropertyData(for: photoData)
-    var result = Data()
-    result.reserveCapacity(vcardData.count + photoLine.count)
-    result.append(contentsOf: bytes[0..<markerStart])
-    result.append(photoLine)
-    result.append(contentsOf: bytes[markerStart..<bytes.count])
-    return result
+    return splicingPhotos([photoData], intoBatchedVCardData: vcardData) ?? vcardData
   }
 
   private static func makeSanitizedExportContact(
