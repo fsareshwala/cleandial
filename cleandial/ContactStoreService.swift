@@ -902,9 +902,11 @@ struct ContactStoreService: ContactStoreProviding {
     }.value
   }
 
+  private static let batchContainerLookupMinimumUniqueCount = 16
+
   /// Resolves owning container identifiers for a batch of contacts, enumerating each container
-  /// once when `contactIdentifiers.count > containerIDs.count` and falling back per contact for
-  /// any missing or failed container lookup.
+  /// once when the unique contact count exceeds `max(containerIDs.count, 16)` and falling back
+  /// once per unique contact for any missing or failed container lookup.
   static func resolveContainerIdentifiers(
     for contactIdentifiers: [String],
     allContainerIdentifiers: () throws -> [String],
@@ -914,8 +916,9 @@ struct ContactStoreService: ContactStoreProviding {
     var containerIDByContactID: [String: String] = [:]
     let requestedIDSet = Set(contactIdentifiers)
     let containerIDs = (try? allContainerIdentifiers()) ?? []
+    let batchThreshold = max(containerIDs.count, batchContainerLookupMinimumUniqueCount)
 
-    if !containerIDs.isEmpty && contactIdentifiers.count > containerIDs.count {
+    if !containerIDs.isEmpty && requestedIDSet.count > batchThreshold {
       for containerID in containerIDs {
         autoreleasepool {
           try? enumerateContactIDsInContainer(containerID) { memberID in
@@ -928,16 +931,16 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     var missingContactIDs: [String] = []
-    var seenMissingIDs: Set<String> = []
+    var attemptedFallbackIDs: Set<String> = []
     for contactID in contactIdentifiers {
-      if containerIDByContactID[contactID] != nil {
+      if containerIDByContactID[contactID] != nil || attemptedFallbackIDs.contains(contactID) {
         continue
       }
 
+      attemptedFallbackIDs.insert(contactID)
       if let fallbackID = fallbackContainerIDForContact(contactID) {
         containerIDByContactID[contactID] = fallbackID
-      } else if !seenMissingIDs.contains(contactID) {
-        seenMissingIDs.insert(contactID)
+      } else {
         missingContactIDs.append(contactID)
       }
     }

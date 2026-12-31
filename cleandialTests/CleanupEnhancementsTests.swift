@@ -29650,23 +29650,36 @@ struct CleanupEnhancementsTests {
       case enumerationFailed
     }
 
-    // 1. Batched path: 4 contacts across 2 containers => 2 container scans, 0 fallback calls for
-    // matched IDs, 1 fallback call for missing unified ID, ignores unrequested IDs.
+    // 1. Batched path: 17 unique contacts (> max(2, 16)) across 2 containers => 2 container scans,
+    // 0 fallback calls for matched IDs, 1 fallback call for duplicated missing unified ID,
+    // ignores unrequested IDs.
+    let icloudIDs = (1...8).map { index in
+      return "c\(index)"
+    }
+    let carddavIDs = (9...16).map { index in
+      return "c\(index)"
+    }
+    let batchedInput = icloudIDs + carddavIDs + ["u1", "u1", "c1"]
     var containerEnumCalls: [String] = []
     var fallbackCalls: [String] = []
     let batchedResult = ContactStoreService.resolveContainerIdentifiers(
-      for: ["c1", "c2", "c3", "u1"],
+      for: batchedInput,
       allContainerIdentifiers: {
         return ["icloud", "carddav"]
       },
       enumerateContactIDsInContainer: { containerID, visit in
         containerEnumCalls.append(containerID)
         if containerID == "icloud" {
-          visit("c1")
-          visit("c2")
+          for memberID in icloudIDs {
+            visit(memberID)
+          }
+
           visit("unrequested-1")
         } else if containerID == "carddav" {
-          visit("c3")
+          for memberID in carddavIDs {
+            visit(memberID)
+          }
+
           visit("unrequested-2")
         }
       },
@@ -29677,14 +29690,27 @@ struct CleanupEnhancementsTests {
     )
     #expect(containerEnumCalls == ["icloud", "carddav"])
     #expect(fallbackCalls == ["u1"])
-    #expect(batchedResult.containerIDByContactID == ["c1": "icloud", "c2": "icloud", "c3": "carddav"])
+    var expectedBatchedMap: [String: String] = [:]
+    for memberID in icloudIDs {
+      expectedBatchedMap[memberID] = "icloud"
+    }
+
+    for memberID in carddavIDs {
+      expectedBatchedMap[memberID] = "carddav"
+    }
+
+    #expect(batchedResult.containerIDByContactID == expectedBatchedMap)
     #expect(batchedResult.missingContactIDs == ["u1"])
 
-    // 2. Small-batch path: contacts.count <= containers.count skips container enumeration.
+    // 2. Small-batch path: unique count <= max(containers.count, 16) skips container enumeration
+    // even when duplicated raw IDs exceed the threshold, and deduplicates fallback lookups.
     var smallEnumCalls: [String] = []
     var smallFallbackCalls: [String] = []
+    let duplicatedSmallInput = Array(repeating: "c1", count: 10)
+      + Array(repeating: "c2", count: 10)
+      + ["missing-1", "missing-1"]
     let smallResult = ContactStoreService.resolveContainerIdentifiers(
-      for: ["c1", "c2"],
+      for: duplicatedSmallInput,
       allContainerIdentifiers: {
         return ["icloud", "carddav"]
       },
@@ -29697,24 +29723,31 @@ struct CleanupEnhancementsTests {
           return "icloud"
         }
 
-        return "carddav"
+        if contactID == "c2" {
+          return "carddav"
+        }
+
+        return nil
       }
     )
     #expect(smallEnumCalls.isEmpty)
-    #expect(smallFallbackCalls == ["c1", "c2"])
+    #expect(smallFallbackCalls == ["c1", "c2", "missing-1"])
     #expect(smallResult.containerIDByContactID == ["c1": "icloud", "c2": "carddav"])
-    #expect(smallResult.missingContactIDs.isEmpty)
+    #expect(smallResult.missingContactIDs == ["missing-1"])
 
-    // 3. Partial container enumeration failure falls back per contact only for missing IDs.
+    // 3. Partial container enumeration failure falls back once per unique missing ID.
     var partialFallbackCalls: [String] = []
+    let partialInput = icloudIDs + carddavIDs + ["c17", "c17"]
     let partialResult = ContactStoreService.resolveContainerIdentifiers(
-      for: ["c1", "c2", "c3"],
+      for: partialInput,
       allContainerIdentifiers: {
         return ["icloud", "carddav"]
       },
       enumerateContactIDsInContainer: { containerID, visit in
         if containerID == "icloud" {
-          visit("c1")
+          for memberID in icloudIDs {
+            visit(memberID)
+          }
         } else {
           throw LookupError.enumerationFailed
         }
@@ -29724,8 +29757,10 @@ struct CleanupEnhancementsTests {
         return "carddav"
       }
     )
-    #expect(partialFallbackCalls == ["c2", "c3"])
-    #expect(partialResult.containerIDByContactID == ["c1": "icloud", "c2": "carddav", "c3": "carddav"])
+    #expect(partialFallbackCalls == carddavIDs + ["c17"])
+    var expectedPartialMap = expectedBatchedMap
+    expectedPartialMap["c17"] = "carddav"
+    #expect(partialResult.containerIDByContactID == expectedPartialMap)
     #expect(partialResult.missingContactIDs.isEmpty)
   }
 
