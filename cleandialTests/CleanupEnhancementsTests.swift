@@ -29058,6 +29058,86 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func extractScriptRegionsZeroAllocationScanMatchesAllScriptsInvisibleScalarsAndPartialKeys() {
+    let emptyCard = CNMutableContact()
+    #expect(AddressBookCountryProfile.extractScriptRegions(from: "Ada Lovelace", deviceContact: emptyCard).isEmpty)
+    #expect(AddressBookCountryProfile.extractScriptRegions(from: "Иван Петров", deviceContact: emptyCard).isEmpty)
+    #expect(AddressBookCountryProfile.extractScriptRegions(from: "\u{061C}محمد علي\u{200F}", deviceContact: emptyCard).isEmpty)
+
+    let hanCard = CNMutableContact()
+    hanCard.organizationName = "\u{200E}東京\u{FEFF}"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: hanCard)
+        == ["CN", "TW", "HK", "SG", "JP"]
+    )
+
+    let kanaAndHanCard = CNMutableContact()
+    kanaAndHanCard.givenName = "太郎"
+    kanaAndHanCard.phoneticGivenName = "タロウ"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: kanaAndHanCard)
+        == ["JP"]
+    )
+
+    let hangulAndHanCard = CNMutableContact()
+    hangulAndHanCard.familyName = "金"
+    hangulAndHanCard.nickname = "\u{200B}김철수\u{200C}"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: hangulAndHanCard)
+        == ["KR"]
+    )
+
+    let devanagariCard = CNMutableContact()
+    devanagariCard.departmentName = "आरव"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: devanagariCard)
+        == ["IN"]
+    )
+
+    let thaiCard = CNMutableContact()
+    thaiCard.jobTitle = "สมชาย"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: thaiCard)
+        == ["TH"]
+    )
+
+    let greekCard = CNMutableContact()
+    greekCard.previousFamilyName = "Παπαδόπουλος"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: greekCard)
+        == ["GR"]
+    )
+
+    let hebrewCard = CNMutableContact()
+    hebrewCard.middleName = "\u{200F}דוד\u{061C}"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: hebrewCard)
+        == ["IL"]
+    )
+
+    let romanianCard = CNMutableContact()
+    romanianCard.nameSuffix = "Ștefan"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: romanianCard)
+        == ["RO"]
+    )
+
+    // Partial-key contacts must never access unfetched keys.
+    let recorder = PartialKeyViolationRecorder()
+    let partialCard = PartialKeySpyMutableContact(
+      customIdentifier: "partial-script-card",
+      availableKeys: [CNContactGivenNameKey],
+      backing: PartialKeyContactBacking(givenName: "สมชาย"),
+      recorder: recorder
+    )
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "\u{200E}Ada", deviceContact: partialCard)
+        == ["TH"]
+    )
+    #expect(recorder.violations.isEmpty)
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,

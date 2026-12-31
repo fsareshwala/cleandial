@@ -229,30 +229,6 @@ struct AddressBookCountryProfile: Sendable {
   }
 
   static func extractScriptRegions(from fullName: String, deviceContact: CNContact) -> Set<String> {
-    var combinedText = fullName
-    let extraKeysAndExtractors: [(String, (CNContact) -> String)] = [
-      (CNContactNamePrefixKey, { $0.namePrefix }),
-      (CNContactGivenNameKey, { $0.givenName }),
-      (CNContactMiddleNameKey, { $0.middleName }),
-      (CNContactFamilyNameKey, { $0.familyName }),
-      (CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
-      (CNContactNameSuffixKey, { $0.nameSuffix }),
-      (CNContactNicknameKey, { $0.nickname }),
-      (CNContactOrganizationNameKey, { $0.organizationName }),
-      (CNContactDepartmentNameKey, { $0.departmentName }),
-      (CNContactJobTitleKey, { $0.jobTitle }),
-      (CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
-      (CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
-      (CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
-      (CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
-    ]
-    for (key, extractor) in extraKeysAndExtractors where deviceContact.isKeyAvailable(key) {
-      let value = CountryCodeResolver.cleanEmailOrURLString(extractor(deviceContact))
-      if !value.isEmpty {
-        combinedText += " " + value
-      }
-    }
-
     var hasHangul = false
     var hasKana = false
     var hasHan = false
@@ -262,31 +238,92 @@ struct AddressBookCountryProfile: Sendable {
     var hasHebrew = false
     var hasRomanianSpecific = false
 
-    let romanianChars: Set<UInt32> = [
-      0x0218, 0x0219, 0x021A, 0x021B, 0x015E, 0x015F, 0x0162, 0x0163, 0x0102, 0x0103,
-    ]
-
-    for scalar in combinedText.unicodeScalars {
-      let v = scalar.value
-      if (v >= 0xAC00 && v <= 0xD7AF) || (v >= 0x1100 && v <= 0x11FF)
-        || (v >= 0x3130 && v <= 0x318F)
-      {
-        hasHangul = true
-      } else if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
-        hasKana = true
-      } else if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF) {
-        hasHan = true
-      } else if v >= 0x0900 && v <= 0x0D7F {
-        hasIndic = true
-      } else if v >= 0x0E00 && v <= 0x0E7F {
-        hasThai = true
-      } else if v >= 0x0370 && v <= 0x03FF {
-        hasGreek = true
-      } else if v >= 0x0590 && v <= 0x05FF {
-        hasHebrew = true
-      } else if romanianChars.contains(v) {
-        hasRomanianSpecific = true
+    func scanScalars(_ text: String) {
+      for scalar in text.unicodeScalars {
+        let v = scalar.value
+        if (v >= 0xAC00 && v <= 0xD7AF) || (v >= 0x1100 && v <= 0x11FF)
+          || (v >= 0x3130 && v <= 0x318F)
+        {
+          hasHangul = true
+        } else if (v >= 0x3040 && v <= 0x30FF) || (v >= 0xFF66 && v <= 0xFF9F) {
+          hasKana = true
+        } else if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF) {
+          hasHan = true
+        } else if v >= 0x0900 && v <= 0x0D7F {
+          hasIndic = true
+        } else if v >= 0x0E00 && v <= 0x0E7F {
+          hasThai = true
+        } else if v >= 0x0370 && v <= 0x03FF {
+          hasGreek = true
+        } else if v >= 0x0590 && v <= 0x05FF {
+          hasHebrew = true
+        } else if v == 0x0218 || v == 0x0219 || v == 0x021A || v == 0x021B
+          || v == 0x015E || v == 0x015F || v == 0x0162 || v == 0x0163
+          || v == 0x0102 || v == 0x0103
+        {
+          hasRomanianSpecific = true
+        }
       }
+    }
+
+    // None of the script ranges above overlap whitespace or directional/format scalars, so
+    // scanning each available field's unicodeScalars directly matches cleaning and concatenation
+    // with zero intermediate string allocations.
+    scanScalars(fullName)
+    if deviceContact.isKeyAvailable(CNContactNamePrefixKey) {
+      scanScalars(deviceContact.namePrefix)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactGivenNameKey) {
+      scanScalars(deviceContact.givenName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactMiddleNameKey) {
+      scanScalars(deviceContact.middleName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactFamilyNameKey) {
+      scanScalars(deviceContact.familyName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactPreviousFamilyNameKey) {
+      scanScalars(deviceContact.previousFamilyName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactNameSuffixKey) {
+      scanScalars(deviceContact.nameSuffix)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactNicknameKey) {
+      scanScalars(deviceContact.nickname)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactOrganizationNameKey) {
+      scanScalars(deviceContact.organizationName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactDepartmentNameKey) {
+      scanScalars(deviceContact.departmentName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactJobTitleKey) {
+      scanScalars(deviceContact.jobTitle)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactPhoneticGivenNameKey) {
+      scanScalars(deviceContact.phoneticGivenName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactPhoneticMiddleNameKey) {
+      scanScalars(deviceContact.phoneticMiddleName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactPhoneticFamilyNameKey) {
+      scanScalars(deviceContact.phoneticFamilyName)
+    }
+
+    if deviceContact.isKeyAvailable(CNContactPhoneticOrganizationNameKey) {
+      scanScalars(deviceContact.phoneticOrganizationName)
     }
 
     var regions: Set<String> = []
