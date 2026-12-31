@@ -1512,7 +1512,95 @@ enum CardPolishEngine {
     return true
   }
 
-  private static func isEntirePersonNameAllUppercase(
+  private enum ASCIIUppercaseScanState {
+    case foundLowercase
+    case asciiOnly
+    case foundNonASCII
+  }
+
+  private static func scanASCIIUppercaseState(
+    _ text: String,
+    sawPotentialThreePlusUpper: inout Bool
+  ) -> ASCIIUppercaseScanState {
+    var currentTokenUpperCount = 0
+    for byte in text.utf8 {
+      if byte >= 0x80 {
+        return .foundNonASCII
+      }
+
+      if byte >= 0x61 && byte <= 0x7A {
+        return .foundLowercase
+      }
+
+      if byte >= 0x41 && byte <= 0x5A {
+        currentTokenUpperCount += 1
+        if currentTokenUpperCount >= 3 {
+          sawPotentialThreePlusUpper = true
+        }
+      } else if byte == 0x20 || (byte >= 0x09 && byte <= 0x0D) || byte == 0x2C {
+        currentTokenUpperCount = 0
+      }
+    }
+
+    return .asciiOnly
+  }
+
+  static func isEntirePersonNameAllUppercase(
+    given: String,
+    middle: String,
+    family: String
+  ) -> Bool {
+    var sawPotentialThreePlusUpper = false
+    var sawNonASCII = false
+
+    let givenState = scanASCIIUppercaseState(
+      given,
+      sawPotentialThreePlusUpper: &sawPotentialThreePlusUpper
+    )
+    if givenState == .foundLowercase {
+      return false
+    }
+
+    if givenState == .foundNonASCII {
+      sawNonASCII = true
+    }
+
+    let middleState = scanASCIIUppercaseState(
+      middle,
+      sawPotentialThreePlusUpper: &sawPotentialThreePlusUpper
+    )
+    if middleState == .foundLowercase {
+      return false
+    }
+
+    if middleState == .foundNonASCII {
+      sawNonASCII = true
+    }
+
+    let familyState = scanASCIIUppercaseState(
+      family,
+      sawPotentialThreePlusUpper: &sawPotentialThreePlusUpper
+    )
+    if familyState == .foundLowercase {
+      return false
+    }
+
+    if familyState == .foundNonASCII {
+      sawNonASCII = true
+    }
+
+    if !sawNonASCII && !sawPotentialThreePlusUpper {
+      return false
+    }
+
+    return isEntirePersonNameAllUppercaseSlowPath(
+      given: given,
+      middle: middle,
+      family: family
+    )
+  }
+
+  static func isEntirePersonNameAllUppercaseSlowPath(
     given: String,
     middle: String,
     family: String
@@ -1550,13 +1638,44 @@ enum CardPolishEngine {
     }
   }
 
-  private static func normalizePersonNameCasing(
+  static func isSingleMixedCaseASCIIWord(_ text: String) -> Bool {
+    var hasUpper = false
+    var hasLower = false
+
+    for byte in text.utf8 {
+      if byte >= 0x80 {
+        return false
+      }
+
+      if byte == 0x20 || (byte >= 0x09 && byte <= 0x0D) || byte == 0x2C {
+        return false
+      }
+
+      if byte >= 0x41 && byte <= 0x5A {
+        hasUpper = true
+      } else if byte >= 0x61 && byte <= 0x7A {
+        hasLower = true
+      }
+    }
+
+    if hasUpper && hasLower {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  static func normalizePersonNameCasing(
     _ text: String,
     allowLowercaseParticles: Bool,
     allowStandaloneParticle: Bool,
     wholeNameIsAllUppercase: Bool
   ) -> String {
     guard !text.isEmpty else {
+      return text
+    }
+
+    if isSingleMixedCaseASCIIWord(text) {
       return text
     }
 

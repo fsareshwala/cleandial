@@ -32842,4 +32842,123 @@ struct DeferredThumbnailFetchTests {
       #expect(fastResult == slowResult)
     }
   }
+
+  @Test func personNameCasingFastPathsMatchSlowPath() {
+    let allCapsCases: [(given: String, middle: String, family: String)] = [
+      ("", "", ""),
+      ("   ", "\t", "\n"),
+      ("John", "", "Smith"),
+      ("JOHN", "", "Smith"),
+      ("John", "M", "SMITH"),
+      ("McDonald", "", "O'Connor"),
+      ("JOHN", "", "SMITH"),
+      ("JOHN", "PAUL", "JONES"),
+      ("JOHN,JR.", "", "SMITH"),
+      ("J", "K", "L"),
+      ("A.B.C.", "", ""),
+      ("IBM", "", ""),
+      ("II", "III", "IV"),
+      ("DE", "LA", "CRUZ"),
+      ("PH.D.", "", "MD"),
+      ("MARY-JANE", "", "O'NEILL"),
+      ("JOHN", "", "SMITH,JR."),
+      ("JOSÉ", "", "GARCÍA"),
+      ("josé", "", "GARCÍA"),
+      ("JOSE\u{0301}", "", "SMITH"),
+      ("STRAẞE", "", ""),
+      ("Straße", "", ""),
+      ("ﬁ", "", ""),
+      ("İSTANBUL", "", ""),
+      ("ΣΟΦΙΑ", "", "ΠΑΠΠΑΣ"),
+      ("Σοφία", "", "ΠΑΠΠΑΣ"),
+      ("田中", "", "太郎"),
+      ("😀", "", "SMITH"),
+      ("JOHN", "\u{00A0}", "smith"),
+    ]
+
+    for testCase in allCapsCases {
+      let fastResult = CardPolishEngine.isEntirePersonNameAllUppercase(
+        given: testCase.given,
+        middle: testCase.middle,
+        family: testCase.family
+      )
+      let slowResult = CardPolishEngine.isEntirePersonNameAllUppercaseSlowPath(
+        given: testCase.given,
+        middle: testCase.middle,
+        family: testCase.family
+      )
+      #expect(fastResult == slowResult)
+    }
+
+    let mixedWordCases: [(text: String, expectFastPath: Bool)] = [
+      ("", false),
+      ("John", true),
+      ("McDonald", true),
+      ("O'Connor", true),
+      ("Smith-Jones", true),
+      ("Dr.", true),
+      ("Jr.", true),
+      ("JOHN", false),
+      ("john", false),
+      ("IBM", false),
+      ("John Smith", false),
+      ("  John", false),
+      ("John,Jr.", false),
+      ("J", false),
+      ("José", false),
+      ("123", false),
+    ]
+
+    for testCase in mixedWordCases {
+      #expect(CardPolishEngine.isSingleMixedCaseASCIIWord(testCase.text) == testCase.expectFastPath)
+      if testCase.expectFastPath {
+        for allowLower in [false, true] {
+          for allowStandalone in [false, true] {
+            for wholeAllCaps in [false, true] {
+              let result = CardPolishEngine.normalizePersonNameCasing(
+                testCase.text,
+                allowLowercaseParticles: allowLower,
+                allowStandaloneParticle: allowStandalone,
+                wholeNameIsAllUppercase: wholeAllCaps
+              )
+              #expect(result == testCase.text)
+            }
+          }
+        }
+      }
+    }
+
+    #expect(
+      CardPolishEngine.normalizePersonNameCasing(
+        "JOHN",
+        allowLowercaseParticles: false,
+        allowStandaloneParticle: false,
+        wholeNameIsAllUppercase: true
+      ) == "John"
+    )
+    #expect(
+      CardPolishEngine.normalizePersonNameCasing(
+        "john",
+        allowLowercaseParticles: false,
+        allowStandaloneParticle: false,
+        wholeNameIsAllUppercase: false
+      ) == "John"
+    )
+    #expect(
+      CardPolishEngine.normalizePersonNameCasing(
+        "IBM",
+        allowLowercaseParticles: false,
+        allowStandaloneParticle: false,
+        wholeNameIsAllUppercase: false
+      ) == "IBM"
+    )
+    #expect(
+      CardPolishEngine.normalizePersonNameCasing(
+        "  ",
+        allowLowercaseParticles: false,
+        allowStandaloneParticle: false,
+        wholeNameIsAllUppercase: false
+      ) == ""
+    )
+  }
 }
