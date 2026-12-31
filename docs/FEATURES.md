@@ -92,7 +92,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
 - `ContactListViewModel.getContacts()` uses `.task` (`loadInitialContactsIfNeeded()`) for
   progressive 50-item initial streaming and atomic swaps via `FetchLoopSession` on reloads
   (`fetchContainers()`, `AddressBookCountryProfile`, ephemeral scan-scoped `ContactScanCache`
-  sharing per-card display names/hints and per-phone explicit-`+` parses and
+  sharing per-card display names/hints and per-phone region-matched explicit-`+` parses
+  (`Contact.parseRegionCode` must match normalized `defaultRegionCode`) and
   `CountryCodeResolution` results across `countryCodeItems` `§9`, `duplicateGroups` `§10`, and
   `cardPolishItems` `§11`, `invalidContacts` `§5`, `incompleteCardItems` `§12` off-thread;
   `fetchContactRecords()` reuses per-card identity and passes `parseNonExplicitNumbers: false` so

@@ -28232,6 +28232,172 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func contactScanCacheRequiresMatchingRegionForExplicitPlusParses() throws {
+    let sharedCC = "+1 310-1234"
+    let cardA = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Byron",
+      phones: [
+        (label: CNLabelWork, value: sharedCC),
+      ]
+    )
+    let cardB = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Byron",
+      phones: [
+        (label: CNLabelHome, value: sharedCC),
+      ]
+    )
+    let phoneA = try #require(cardA.phoneNumbers.first)
+    let utility = Contact.sharedPhoneNumberUtility
+
+    let bbContact = Contact(
+      deviceContact: cardA,
+      devicePhoneNumber: phoneA,
+      defaultRegionCode: "BB",
+      phoneNumberUtility: utility
+    )
+    let caContact = Contact(
+      deviceContact: cardA,
+      devicePhoneNumber: phoneA,
+      defaultRegionCode: "CA",
+      phoneNumberUtility: utility
+    )
+    let usContact = Contact(
+      deviceContact: cardA,
+      devicePhoneNumber: phoneA,
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+
+    #expect(bbContact.parseRegionCode == "BB")
+    #expect(caContact.parseRegionCode == "CA")
+    #expect(usContact.parseRegionCode == "US")
+
+    // Seed a CA cache with a BB-parsed Contact; CA lookup must re-parse with CA instead of reusing BB.
+    let mismatchedCache = ContactScanCache(
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: [],
+      profile: .empty,
+      seededPhoneContacts: [bbContact],
+      phoneNumberUtility: utility
+    )
+    let caFromMismatched = mismatchedCache.explicitPlusParse(
+      phoneID: bbContact.id,
+      sanitized: sharedCC,
+      normalizedParseInput: sharedCC,
+      safeRegion: "CA",
+      phoneNumberUtility: utility
+    )
+    let expectedCAE164: String?
+    let expectedCAInternational: String?
+    if caContact.hasValidPhoneNumber {
+      expectedCAE164 = utility.format(caContact.parsedPhoneNumber, toType: .e164)
+      expectedCAInternational = caContact.formatPhoneNumber()
+    } else {
+      expectedCAE164 = nil
+      expectedCAInternational = nil
+    }
+
+    #expect(caFromMismatched.parseRegionCode == "CA")
+    #expect((caFromMismatched.parsedIgnoreTypeTrue != nil) == caContact.hasValidPhoneNumber)
+    #expect(caFromMismatched.e164 == expectedCAE164)
+    #expect(caFromMismatched.international == expectedCAInternational)
+
+    // Matching seed region ("CA" vs "CA" and "US" vs "US") must seed and reuse cleanly.
+    let caMatchedCache = ContactScanCache(
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: [],
+      profile: .empty,
+      seededPhoneContacts: [caContact],
+      phoneNumberUtility: utility
+    )
+    let caMatchedEntry = caMatchedCache.explicitPlusParse(
+      phoneID: caContact.id,
+      sanitized: sharedCC,
+      normalizedParseInput: sharedCC,
+      safeRegion: "CA",
+      phoneNumberUtility: utility
+    )
+    #expect(caMatchedEntry.parseRegionCode == "CA")
+    #expect((caMatchedEntry.parsedIgnoreTypeTrue != nil) == caContact.hasValidPhoneNumber)
+
+    let usMatchedCache = ContactScanCache(
+      defaultRegionCode: "US",
+      pinnedRegionCodes: [],
+      profile: .empty,
+      seededPhoneContacts: [usContact],
+      phoneNumberUtility: utility
+    )
+    let usMatchedEntry = usMatchedCache.explicitPlusParse(
+      phoneID: usContact.id,
+      sanitized: sharedCC,
+      normalizedParseInput: sharedCC,
+      safeRegion: "US",
+      phoneNumberUtility: utility
+    )
+    #expect(usMatchedEntry.parseRegionCode == "US")
+    #expect((usMatchedEntry.parsedIgnoreTypeTrue != nil) == usContact.hasValidPhoneNumber)
+
+    // Verify BB->CA mismatched cache lookup also re-parses when a different safeRegion is requested.
+    let bbEntryFromCACache = caMatchedCache.explicitPlusParse(
+      phoneID: caContact.id,
+      sanitized: sharedCC,
+      normalizedParseInput: sharedCC,
+      safeRegion: "BB",
+      phoneNumberUtility: utility
+    )
+    #expect(bbEntryFromCACache.parseRegionCode == "BB")
+    #expect((bbEntryFromCACache.parsedIgnoreTypeTrue != nil) == bbContact.hasValidPhoneNumber)
+
+    // Verify DuplicateDetector and CardPolishEngine produce identical outputs with a BB-seeded CA cache vs uncached.
+    let uncachedGroups = DuplicateDetector.detectGroups(
+      from: [cardA, cardB],
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let cachedGroups = DuplicateDetector.detectGroups(
+      from: [cardA, cardB],
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      scanCache: ContactScanCache(
+        defaultRegionCode: "CA",
+        pinnedRegionCodes: [],
+        profile: .empty,
+        seededPhoneContacts: [bbContact],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(cachedGroups.map(\.id) == uncachedGroups.map(\.id))
+    #expect(cachedGroups.map(\.confidence) == uncachedGroups.map(\.confidence))
+    #expect(cachedGroups.map(\.reason) == uncachedGroups.map(\.reason))
+
+    let uncachedPolish = CardPolishEngine.detectItems(
+      from: [cardA],
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: [],
+      countryProfile: .empty
+    )
+    let cachedPolish = CardPolishEngine.detectItems(
+      from: [cardA],
+      defaultRegionCode: "CA",
+      pinnedRegionCodes: [],
+      countryProfile: .empty,
+      scanCache: ContactScanCache(
+        defaultRegionCode: "CA",
+        pinnedRegionCodes: [],
+        profile: .empty,
+        seededPhoneContacts: [bbContact],
+        phoneNumberUtility: utility
+      )
+    )
+    #expect(cachedPolish.map(\.id) == uncachedPolish.map(\.id))
+    #expect(cachedPolish.map(\.changeSignature) == uncachedPolish.map(\.changeSignature))
+  }
+
+  @Test
   func cardPolishDefersMutableCopyUntilChangeIsDetectedAndRespectsPartialKeys() throws {
     let availableKeys: Set<String> = [
       CNContactTypeKey,

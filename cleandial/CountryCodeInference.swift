@@ -476,6 +476,7 @@ final class ContactScanCache {
   }
 
   struct CachedExplicitPlusParse {
+    let parseRegionCode: String
     let parsedIgnoreTypeTrue: PhoneNumber?
     var didComputeIgnoreTypeFalse: Bool = false
     var parsedIgnoreTypeFalse: PhoneNumber?
@@ -507,10 +508,15 @@ final class ContactScanCache {
         displayNameByContactID[contactID] = contact.name
       }
 
-      if contact.hasExplicitCountryCode && explicitPlusParseByPhoneID[contact.id] == nil {
+      if contact.hasExplicitCountryCode,
+        explicitPlusParseByPhoneID[contact.id] == nil,
+        let contactParseRegion = contact.parseRegionCode,
+        contactParseRegion == self.defaultRegionCode
+      {
         if contact.hasValidPhoneNumber {
           let parsed = contact.parsedPhoneNumber
           explicitPlusParseByPhoneID[contact.id] = CachedExplicitPlusParse(
+            parseRegionCode: contactParseRegion,
             parsedIgnoreTypeTrue: parsed,
             didComputeIgnoreTypeFalse: false,
             parsedIgnoreTypeFalse: nil,
@@ -519,6 +525,7 @@ final class ContactScanCache {
           )
         } else {
           explicitPlusParseByPhoneID[contact.id] = CachedExplicitPlusParse(
+            parseRegionCode: contactParseRegion,
             parsedIgnoreTypeTrue: nil,
             didComputeIgnoreTypeFalse: false,
             parsedIgnoreTypeFalse: nil,
@@ -602,7 +609,10 @@ final class ContactScanCache {
     safeRegion: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> CachedExplicitPlusParse {
-    if let cached = explicitPlusParseByPhoneID[phoneID] {
+    let normalizedRegion = CountryCatalog.normalizedDefaultRegionCode(from: safeRegion)
+    if let cached = explicitPlusParseByPhoneID[phoneID],
+      cached.parseRegionCode == normalizedRegion
+    {
       return cached
     }
 
@@ -612,7 +622,7 @@ final class ContactScanCache {
     if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
       let candidate = try? phoneNumberUtility.parse(
         normalizedParseInput,
-        withRegion: safeRegion,
+        withRegion: normalizedRegion,
         ignoreType: true
       ),
       CountryCodeResolver.isValidExplicitPlusParse(
@@ -631,6 +641,7 @@ final class ContactScanCache {
     }
 
     let entry = CachedExplicitPlusParse(
+      parseRegionCode: normalizedRegion,
       parsedIgnoreTypeTrue: parsed,
       didComputeIgnoreTypeFalse: false,
       parsedIgnoreTypeFalse: nil,
@@ -648,11 +659,12 @@ final class ContactScanCache {
     safeRegion: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> PhoneNumber? {
+    let normalizedRegion = CountryCatalog.normalizedDefaultRegionCode(from: safeRegion)
     var entry = explicitPlusParse(
       phoneID: phoneID,
       sanitized: sanitized,
       normalizedParseInput: normalizedParseInput,
-      safeRegion: safeRegion,
+      safeRegion: normalizedRegion,
       phoneNumberUtility: phoneNumberUtility
     )
     guard let untypedParsed = entry.parsedIgnoreTypeTrue else {
@@ -666,7 +678,7 @@ final class ContactScanCache {
     entry.didComputeIgnoreTypeFalse = true
     if let typedParsed = try? phoneNumberUtility.parse(
       normalizedParseInput,
-      withRegion: safeRegion,
+      withRegion: normalizedRegion,
       ignoreType: false
     ),
       CountryCodeResolver.isValidExplicitPlusParse(

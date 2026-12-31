@@ -25,6 +25,7 @@ struct Contact: Identifiable, @unchecked Sendable {
   let phoneNumberLabel: String
   let phoneNumber: String
   let hasExplicitCountryCode: Bool
+  let parseRegionCode: String?
   let initials: String
   let avatarColorIndex: Int
 
@@ -67,11 +68,13 @@ struct Contact: Identifiable, @unchecked Sendable {
     self.hasExplicitCountryCode = hasExplicitPlus
 
     let parsed: PhoneNumber
+    let resolvedParseRegion: String?
     if sanitizedPhoneNumber.isEmpty
       || CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitizedPhoneNumber)
       || (!hasExplicitPlus && !parseNonExplicitNumbers)
     {
       parsed = PhoneNumber.notPhoneNumber()
+      resolvedParseRegion = nil
     } else {
       let safeRegion: String
       if let defaultRegionCode {
@@ -79,6 +82,8 @@ struct Contact: Identifiable, @unchecked Sendable {
       } else {
         safeRegion = CountryCatalog.normalizedDefaultRegionCode()
       }
+
+      resolvedParseRegion = safeRegion
 
       let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedPhoneNumber)
       let parseInput = CountryCodeResolver.normalizeExtensionForParsing(
@@ -137,6 +142,7 @@ struct Contact: Identifiable, @unchecked Sendable {
       }
     }
 
+    self.parseRegionCode = resolvedParseRegion
     self.parsedPhoneNumber = parsed
 
     if parsed == PhoneNumber.notPhoneNumber() {
