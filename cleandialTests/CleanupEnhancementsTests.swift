@@ -30783,6 +30783,7 @@ private struct PartialKeyContactBacking {
 private final class PartialKeySpyMutableContact: CNMutableContact {
   private let customIdentifier: String
   private let availableKeys: Set<String>
+  private let unifiedWithIdentifiers: Set<String>
   private var backing: PartialKeyContactBacking
   private let recorder: PartialKeyViolationRecorder
 
@@ -30790,10 +30791,12 @@ private final class PartialKeySpyMutableContact: CNMutableContact {
     customIdentifier: String,
     availableKeys: Set<String>,
     backing: PartialKeyContactBacking,
-    recorder: PartialKeyViolationRecorder
+    recorder: PartialKeyViolationRecorder,
+    unifiedWithIdentifiers: Set<String> = []
   ) {
     self.customIdentifier = customIdentifier
     self.availableKeys = availableKeys
+    self.unifiedWithIdentifiers = unifiedWithIdentifiers
     self.backing = backing
     self.recorder = recorder
     super.init()
@@ -30821,12 +30824,21 @@ private final class PartialKeySpyMutableContact: CNMutableContact {
     }
   }
 
+  override func isUnifiedWithContact(withIdentifier contactIdentifier: String) -> Bool {
+    if contactIdentifier == customIdentifier {
+      return true
+    }
+
+    return unifiedWithIdentifiers.contains(contactIdentifier)
+  }
+
   override func copy(with zone: NSZone? = nil) -> Any {
     return PartialKeySpyMutableContact(
       customIdentifier: customIdentifier,
       availableKeys: availableKeys,
       backing: backing,
-      recorder: recorder
+      recorder: recorder,
+      unifiedWithIdentifiers: unifiedWithIdentifiers
     )
   }
 
@@ -30836,7 +30848,8 @@ private final class PartialKeySpyMutableContact: CNMutableContact {
       customIdentifier: customIdentifier,
       availableKeys: availableKeys,
       backing: backing,
-      recorder: recorder
+      recorder: recorder,
+      unifiedWithIdentifiers: unifiedWithIdentifiers
     )
   }
 
@@ -31387,16 +31400,24 @@ struct DeferredThumbnailFetchTests {
 
   private static func makeThumbnailSpy(
     id: String,
-    data: Data?
+    data: Data?,
+    includeThumbnailKey: Bool = true,
+    unifiedWithIdentifiers: Set<String> = []
   ) -> CNMutableContact {
     let recorder = PartialKeyViolationRecorder()
     var backing = PartialKeyContactBacking()
     backing.thumbnailImageData = data
+    var keys: Set<String> = [CNContactIdentifierKey]
+    if includeThumbnailKey {
+      keys.insert(CNContactThumbnailImageDataKey)
+    }
+
     return PartialKeySpyMutableContact(
       customIdentifier: id,
-      availableKeys: Set([CNContactIdentifierKey, CNContactThumbnailImageDataKey]),
+      availableKeys: keys,
       backing: backing,
-      recorder: recorder
+      recorder: recorder,
+      unifiedWithIdentifiers: unifiedWithIdentifiers
     )
   }
 
@@ -31445,6 +31466,79 @@ struct DeferredThumbnailFetchTests {
     #expect(result["constituent-a"] == thumbA)
     #expect(result["unified-b"] == thumbB)
     #expect(result["no-photo-c"] == nil)
+  }
+
+  @Test("fetchThumbnailImageData maps unified fallback records by requested identifier")
+  func fetchThumbnailImageDataUnifiedFallbackMapsRequestedIDs() {
+    let thumbConstituent = Data([0x89, 0x50, 0x4E, 0x47, 0x10])
+    let thumbSingle = Data([0x89, 0x50, 0x4E, 0x47, 0x20])
+    let thumbLinked = Data([0x89, 0x50, 0x4E, 0x47, 0x30])
+    let thumbExact = Data([0x89, 0x50, 0x4E, 0x47, 0x40])
+
+    // Single-element fast path: returned unified ID differs from requested missing ID.
+    let singleResult = ContactStoreService.fetchThumbnailImageData(
+      forContactIdentifiers: Set(["requested-single"]),
+      chunkSize: 50,
+      fetchNonUnified: { _, _ in
+        return []
+      },
+      fetchUnified: { ids, _ in
+        #expect(ids == ["requested-single"])
+        return [
+          Self.makeThumbnailSpy(id: "resolved-unified-id", data: thumbSingle)
+        ]
+      }
+    )
+
+    #expect(singleResult["requested-single"] == thumbSingle)
+    #expect(singleResult["resolved-unified-id"] == thumbSingle)
+
+    // Multi-element fallback: maps via exact ID and isUnifiedWithContact(withIdentifier:),
+    // while empty/unavailable unified thumbnails never overwrite valid entries.
+    let multiResult = ContactStoreService.fetchThumbnailImageData(
+      forContactIdentifiers: Set([
+        "constituent-valid",
+        "req-linked",
+        "req-exact",
+        "req-empty-or-missing",
+        "req-unavailable-key",
+      ]),
+      chunkSize: 50,
+      fetchNonUnified: { _, _ in
+        return [
+          Self.makeThumbnailSpy(id: "constituent-valid", data: thumbConstituent)
+        ]
+      },
+      fetchUnified: { _, _ in
+        return [
+          Self.makeThumbnailSpy(id: "constituent-valid", data: Data()),
+          Self.makeThumbnailSpy(
+            id: "uni-unavailable",
+            data: thumbLinked,
+            includeThumbnailKey: false,
+            unifiedWithIdentifiers: Set(["req-unavailable-key", "req-linked"])
+          ),
+          Self.makeThumbnailSpy(
+            id: "uni-empty",
+            data: Data(),
+            unifiedWithIdentifiers: Set(["req-empty-or-missing"])
+          ),
+          Self.makeThumbnailSpy(
+            id: "uni-linked",
+            data: thumbLinked,
+            unifiedWithIdentifiers: Set(["req-linked"])
+          ),
+          Self.makeThumbnailSpy(id: "req-exact", data: thumbExact),
+        ]
+      }
+    )
+
+    #expect(multiResult["constituent-valid"] == thumbConstituent)
+    #expect(multiResult["req-linked"] == thumbLinked)
+    #expect(multiResult["uni-linked"] == thumbLinked)
+    #expect(multiResult["req-exact"] == thumbExact)
+    #expect(multiResult["req-empty-or-missing"] == nil)
+    #expect(multiResult["req-unavailable-key"] == nil)
   }
 
   @Test("Lazy thumbnail hydration preserves duplicate confirmationSignature photo-swap invalidation")
