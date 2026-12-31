@@ -1229,6 +1229,7 @@ struct ContactStoreService: ContactStoreProviding {
           return Self.fetchStoredContacts(
             withIdentifiers: photoIDs,
             keysToFetch: photoFetchKeys,
+            chunkSize: Self.donorPhotoPrefetchChunkSize,
             in: store
           )
         }
@@ -3316,11 +3317,13 @@ struct ContactStoreService: ContactStoreProviding {
   fileprivate static func fetchStoredContactsWithProvenance(
     withIdentifiers identifiers: [String],
     keysToFetch: [any CNKeyDescriptor],
+    chunkSize: Int = saveBatchChunkSize,
     in store: CNContactStore
   ) -> StoredContactBatchResult {
     return fetchStoredContactsWithProvenance(
       withIdentifiers: identifiers,
       keysToFetch: keysToFetch,
+      chunkSize: chunkSize,
       fetchNonUnified: { chunkIDs, keys in
         let predicate = CNContact.predicateForContacts(withIdentifiers: chunkIDs)
         let request = CNContactFetchRequest(keysToFetch: keys)
@@ -3343,11 +3346,13 @@ struct ContactStoreService: ContactStoreProviding {
   fileprivate static func fetchStoredContacts(
     withIdentifiers identifiers: [String],
     keysToFetch: [any CNKeyDescriptor],
+    chunkSize: Int = saveBatchChunkSize,
     in store: CNContactStore
   ) -> [String: CNContact] {
     return fetchStoredContactsWithProvenance(
       withIdentifiers: identifiers,
       keysToFetch: keysToFetch,
+      chunkSize: chunkSize,
       in: store
     ).contactsByID
   }
