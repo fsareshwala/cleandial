@@ -30838,3 +30838,188 @@ private final class PartialKeySpyMutableContact: CNMutableContact {
     }
   }
 }
+
+// MARK: - Batched CNSaveRequest Persistence Tests
+
+@Suite("Batched CNSaveRequest Persistence")
+struct BatchedSaveRequestTests {
+  private enum TestError: Error {
+    case readOnlyContact
+  }
+
+  @Test("Multi-contact chunk executes in a single batch call on success")
+  func multiContactChunkSucceedsInOneCall() {
+    let items = (0..<5).map { idx in
+      return ContactStoreService.SaveBatchItem(
+        identifier: "c-\(idx)",
+        weight: idx + 1,
+        payload: "payload-\(idx)"
+      )
+    }
+    var recordedBatches: [[String]] = []
+
+    let result = ContactStoreService.executeBatchedSave(
+      items,
+      maxChunkSize: 50,
+      executeChunk: { chunk in
+        recordedBatches.append(chunk.map(\.identifier))
+      }
+    )
+
+    #expect(recordedBatches == [["c-0", "c-1", "c-2", "c-3", "c-4"]])
+    #expect(result.succeededCount == 15)
+    #expect(result.failedCount == 0)
+    #expect(result.succeededIdentifiers == Set(["c-0", "c-1", "c-2", "c-3", "c-4"]))
+  }
+
+  @Test("Failed chunk falls back per contact and isolates only the failing item")
+  func failedChunkFallsBackPerContact() {
+    let items = [
+      ContactStoreService.SaveBatchItem(identifier: "a", weight: 2, payload: "A"),
+      ContactStoreService.SaveBatchItem(identifier: "bad", weight: 3, payload: "BAD"),
+      ContactStoreService.SaveBatchItem(identifier: "b", weight: 1, payload: "B"),
+    ]
+    var recordedBatches: [[String]] = []
+    var failedIDs: [String] = []
+
+    let result = ContactStoreService.executeBatchedSave(
+      items,
+      maxChunkSize: 50,
+      executeChunk: { chunk in
+        recordedBatches.append(chunk.map(\.identifier))
+        if chunk.contains(where: { item in
+          return item.identifier == "bad"
+        }) {
+          throw TestError.readOnlyContact
+        }
+      },
+      onItemFailure: { _, item in
+        failedIDs.append(item.identifier)
+      }
+    )
+
+    #expect(recordedBatches == [["a", "bad", "b"], ["a"], ["bad"], ["b"]])
+    #expect(result.succeededCount == 3)
+    #expect(result.failedCount == 3)
+    #expect(result.succeededIdentifiers == Set(["a", "b"]))
+    #expect(failedIDs == ["bad"])
+  }
+
+  @Test("Single-item failing chunk does not retry redundantly")
+  func singleItemChunkDoesNotRetry() {
+    let items = [
+      ContactStoreService.SaveBatchItem(identifier: "only-bad", weight: 4, payload: "X")
+    ]
+    var callCount = 0
+    var failedCountFromCallback = 0
+
+    let result = ContactStoreService.executeBatchedSave(
+      items,
+      maxChunkSize: 50,
+      executeChunk: { _ in
+        callCount += 1
+        throw TestError.readOnlyContact
+      },
+      onItemFailure: { _, _ in
+        failedCountFromCallback += 1
+      }
+    )
+
+    #expect(callCount == 1)
+    #expect(failedCountFromCallback == 1)
+    #expect(result.succeededCount == 0)
+    #expect(result.failedCount == 4)
+    #expect(result.succeededIdentifiers.isEmpty)
+  }
+
+  @Test("Partition splits duplicate identifiers and respects maxChunkSize")
+  func partitionPreventsDuplicateIDsAndRespectsCap() {
+    let items = [
+      ContactStoreService.SaveBatchItem(identifier: "a", weight: 1, payload: "v1"),
+      ContactStoreService.SaveBatchItem(identifier: "b", weight: 1, payload: "b1"),
+      ContactStoreService.SaveBatchItem(identifier: "a", weight: 1, payload: "v2"),
+      ContactStoreService.SaveBatchItem(identifier: "c", weight: 1, payload: "c1"),
+      ContactStoreService.SaveBatchItem(identifier: "d", weight: 1, payload: "d1"),
+      ContactStoreService.SaveBatchItem(identifier: "e", weight: 1, payload: "e1"),
+    ]
+
+    let chunks = ContactStoreService.partitionIntoUniqueIDChunks(items, maxChunkSize: 3)
+    let idChunks = chunks.map { chunk in
+      return chunk.map(\.identifier)
+    }
+    let payloadChunks = chunks.map { chunk in
+      return chunk.map(\.payload)
+    }
+
+    #expect(idChunks == [["a", "b"], ["a", "c", "d"], ["e"]])
+    #expect(payloadChunks == [["v1", "b1"], ["v2", "c1", "d1"], ["e1"]])
+  }
+
+  @Test("Cancellation halts remaining chunks and per-item fallback attempts")
+  func cancellationStopsRemainingWork() {
+    let items = [
+      ContactStoreService.SaveBatchItem(identifier: "a", weight: 1, payload: "A"),
+      ContactStoreService.SaveBatchItem(identifier: "bad", weight: 1, payload: "BAD"),
+      ContactStoreService.SaveBatchItem(identifier: "b", weight: 1, payload: "B"),
+      ContactStoreService.SaveBatchItem(identifier: "c", weight: 1, payload: "C"),
+    ]
+    var cancelled = false
+    var recordedBatches: [[String]] = []
+
+    let result = ContactStoreService.executeBatchedSave(
+      items,
+      maxChunkSize: 3,
+      isCancelled: {
+        return cancelled
+      },
+      executeChunk: { chunk in
+        recordedBatches.append(chunk.map(\.identifier))
+        if chunk.count > 1
+          && chunk.contains(where: { item in
+            return item.identifier == "bad"
+          })
+        {
+          throw TestError.readOnlyContact
+        }
+
+        if chunk.count == 1 && chunk[0].identifier == "bad" {
+          cancelled = true
+          throw TestError.readOnlyContact
+        }
+      }
+    )
+
+    #expect(recordedBatches == [["a", "bad", "b"], ["a"], ["bad"]])
+    #expect(result.succeededCount == 1)
+    #expect(result.failedCount == 1)
+    #expect(result.succeededIdentifiers == Set(["a"]))
+  }
+
+  @Test("Fresh mutableCopy preserves identifier and modified fields across retry attempts")
+  func mutableCopyPreservesIdentifierAndEdits() {
+    let original = CNMutableContact()
+    original.givenName = "Ada"
+    let phone = CNLabeledValue(
+      label: CNLabelPhoneNumberMobile,
+      value: CNPhoneNumber(stringValue: "+1 415-555-0100")
+    )
+    original.phoneNumbers = [phone]
+    let originalID = original.identifier
+
+    guard let firstCopy = original.mutableCopy() as? CNMutableContact else {
+      Issue.record("Expected first mutableCopy to succeed")
+      return
+    }
+
+    guard let secondCopy = original.mutableCopy() as? CNMutableContact else {
+      Issue.record("Expected second mutableCopy to succeed")
+      return
+    }
+
+    firstCopy.givenName = "Mutated"
+    #expect(secondCopy.identifier == originalID)
+    #expect(secondCopy.givenName == "Ada")
+    #expect(secondCopy.phoneNumbers.first?.value.stringValue == "+1 415-555-0100")
+    #expect(secondCopy.phoneNumbers.first?.identifier == phone.identifier)
+  }
+}

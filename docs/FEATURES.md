@@ -238,7 +238,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
   `+`/`(+CC)`/`+(CC)`/`[+CC]`/`+[CC]` and aligned `00`–`00XXX`/`00CC`/`011`/non-`00` IDDs without
   mid-group slicing; `"Notice"` alert if invalid). `"Add Country Code to N Numbers"` saves
   `.international` via `ContactStoreService.savePhoneNumberUpdates(_:)`, collapsing same-card `+`
-  duplicates (`§4`).
+  duplicates (`§4`; `savePhoneNumberUpdates(_:)`, `saveModifiedContacts(_:)`, and
+  `deleteContacts(_:)` batch unique-ID writes in chunks of `50` per `CNSaveRequest` with
+  per-contact fallback on failure using fresh mutable copies).
 - **Rationale:** Personal pools avoid ~240-territory collisions while keeping overlaps opt-in.
 - **Files:** `CountryCodeInference.swift`, `CountryCodesSectionView.swift`,
   `CountryPickerSheet.swift`.

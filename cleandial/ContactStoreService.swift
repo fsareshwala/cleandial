@@ -570,6 +570,127 @@ struct ContactStoreService: ContactStoreProviding {
     return await savePhoneNumberUpdates(updates, defaultRegionCode: nil)
   }
 
+  static let saveBatchChunkSize = 50
+
+  struct SaveBatchItem<Payload> {
+    let identifier: String
+    let weight: Int
+    let payload: Payload
+  }
+
+  private enum SaveBatchError: Error {
+    case mutableCopyFailed
+  }
+
+  /// Splits batch save items into chunks capped at `maxChunkSize` while ensuring no two items
+  /// with the same contact identifier ever share a single `CNSaveRequest`.
+  static func partitionIntoUniqueIDChunks<Payload>(
+    _ items: [SaveBatchItem<Payload>],
+    maxChunkSize: Int = saveBatchChunkSize
+  ) -> [[SaveBatchItem<Payload>]] {
+    guard !items.isEmpty else {
+      return []
+    }
+
+    let effectiveLimit = max(1, maxChunkSize)
+    var chunks: [[SaveBatchItem<Payload>]] = []
+    var currentChunk: [SaveBatchItem<Payload>] = []
+    var seenIDs: Set<String> = []
+
+    for item in items {
+      if currentChunk.count >= effectiveLimit || seenIDs.contains(item.identifier) {
+        if !currentChunk.isEmpty {
+          chunks.append(currentChunk)
+          currentChunk = []
+          seenIDs = []
+        }
+      }
+
+      currentChunk.append(item)
+      seenIDs.insert(item.identifier)
+    }
+
+    if !currentChunk.isEmpty {
+      chunks.append(currentChunk)
+    }
+
+    return chunks
+  }
+
+  /// Executes chunked `CNSaveRequest` writes and falls back to per-contact saves within any chunk
+  /// whose transactional batch execution throws, preserving exact counts and cancellation checks.
+  static func executeBatchedSave<Payload>(
+    _ items: [SaveBatchItem<Payload>],
+    maxChunkSize: Int = saveBatchChunkSize,
+    isCancelled: () -> Bool = {
+      return Task.isCancelled
+    },
+    executeChunk: ([SaveBatchItem<Payload>]) throws -> Void,
+    onItemFailure: (Error, SaveBatchItem<Payload>) -> Void = { _, _ in }
+  ) -> SaveOperationResult {
+    guard !items.isEmpty else {
+      return .empty
+    }
+
+    let chunks = partitionIntoUniqueIDChunks(items, maxChunkSize: maxChunkSize)
+    var succeeded = 0
+    var failed = 0
+    var succeededIDs: Set<String> = []
+
+    for chunk in chunks {
+      if isCancelled() {
+        break
+      }
+
+      autoreleasepool {
+        if chunk.count == 1 {
+          let singleItem = chunk[0]
+          do {
+            try executeChunk(chunk)
+            succeeded += singleItem.weight
+            succeededIDs.insert(singleItem.identifier)
+          } catch {
+            failed += singleItem.weight
+            onItemFailure(error, singleItem)
+          }
+
+          return
+        }
+
+        do {
+          try executeChunk(chunk)
+          for item in chunk {
+            succeeded += item.weight
+            succeededIDs.insert(item.identifier)
+          }
+        } catch {
+          for item in chunk {
+            if isCancelled() {
+              break
+            }
+
+            autoreleasepool {
+              do {
+                try executeChunk([item])
+                succeeded += item.weight
+                succeededIDs.insert(item.identifier)
+              } catch {
+                failed += item.weight
+                onItemFailure(error, item)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return SaveOperationResult(
+      succeededCount: succeeded,
+      failedCount: failed,
+      succeededIdentifiers: succeededIDs
+    )
+  }
+
   @discardableResult
   func savePhoneNumberUpdates(
     _ updates: [PhoneNumberUpdate],
@@ -585,31 +706,31 @@ struct ContactStoreService: ContactStoreProviding {
         from: updates,
         defaultRegionCode: defaultRegionCode
       )
-      var succeeded = 0
-      var failed = 0
-      var succeededIDs: Set<String> = []
-
-      for entry in updatedContacts {
-        autoreleasepool {
-          let saveRequest = CNSaveRequest()
-          saveRequest.update(entry.mutableContact)
-
-          do {
-            try store.execute(saveRequest)
-            succeeded += entry.appliedUpdateCount
-            succeededIDs.insert(entry.mutableContact.identifier)
-          } catch {
-            failed += entry.appliedUpdateCount
-            let nsError = error as NSError
-            print("Error saving contact update (\(nsError.domain) code \(nsError.code))")
-          }
-        }
+      let items = updatedContacts.map { entry in
+        return SaveBatchItem(
+          identifier: entry.mutableContact.identifier,
+          weight: entry.appliedUpdateCount,
+          payload: entry.mutableContact
+        )
       }
+      return Self.executeBatchedSave(
+        items,
+        executeChunk: { chunk in
+          let saveRequest = CNSaveRequest()
+          for item in chunk {
+            guard let freshCopy = item.payload.mutableCopy() as? CNMutableContact else {
+              throw SaveBatchError.mutableCopyFailed
+            }
 
-      return SaveOperationResult(
-        succeededCount: succeeded,
-        failedCount: failed,
-        succeededIdentifiers: succeededIDs
+            saveRequest.update(freshCopy)
+          }
+
+          try store.execute(saveRequest)
+        },
+        onItemFailure: { error, _ in
+          let nsError = error as NSError
+          print("Error saving contact update (\(nsError.domain) code \(nsError.code))")
+        }
       )
     }.value
   }
@@ -622,31 +743,31 @@ struct ContactStoreService: ContactStoreProviding {
 
     return await Task.detached {
       let store = CNContactStore()
-      var succeeded = 0
-      var failed = 0
-      var succeededIDs: Set<String> = []
-
-      for mutableContact in contacts {
-        autoreleasepool {
-          let saveRequest = CNSaveRequest()
-          saveRequest.update(mutableContact)
-
-          do {
-            try store.execute(saveRequest)
-            succeeded += 1
-            succeededIDs.insert(mutableContact.identifier)
-          } catch {
-            failed += 1
-            let nsError = error as NSError
-            print("Error saving modified contact (\(nsError.domain) code \(nsError.code))")
-          }
-        }
+      let items = contacts.map { mutableContact in
+        return SaveBatchItem(
+          identifier: mutableContact.identifier,
+          weight: 1,
+          payload: mutableContact
+        )
       }
+      return Self.executeBatchedSave(
+        items,
+        executeChunk: { chunk in
+          let saveRequest = CNSaveRequest()
+          for item in chunk {
+            guard let freshCopy = item.payload.mutableCopy() as? CNMutableContact else {
+              throw SaveBatchError.mutableCopyFailed
+            }
 
-      return SaveOperationResult(
-        succeededCount: succeeded,
-        failedCount: failed,
-        succeededIdentifiers: succeededIDs
+            saveRequest.update(freshCopy)
+          }
+
+          try store.execute(saveRequest)
+        },
+        onItemFailure: { error, _ in
+          let nsError = error as NSError
+          print("Error saving modified contact (\(nsError.domain) code \(nsError.code))")
+        }
       )
     }.value
   }
@@ -659,36 +780,31 @@ struct ContactStoreService: ContactStoreProviding {
 
     return await Task.detached {
       let store = CNContactStore()
-      var succeeded = 0
-      var failed = 0
-      var succeededIDs: Set<String> = []
-
-      for contact in contacts {
-        autoreleasepool {
-          guard let mutableCopy = contact.mutableCopy() as? CNMutableContact else {
-            failed += 1
-            return
-          }
-
-          let saveRequest = CNSaveRequest()
-          saveRequest.delete(mutableCopy)
-
-          do {
-            try store.execute(saveRequest)
-            succeeded += 1
-            succeededIDs.insert(contact.identifier)
-          } catch {
-            failed += 1
-            let nsError = error as NSError
-            print("Error deleting contact (\(nsError.domain) code \(nsError.code))")
-          }
-        }
+      let items = contacts.map { contact in
+        return SaveBatchItem(
+          identifier: contact.identifier,
+          weight: 1,
+          payload: contact
+        )
       }
+      return Self.executeBatchedSave(
+        items,
+        executeChunk: { chunk in
+          let saveRequest = CNSaveRequest()
+          for item in chunk {
+            guard let mutableCopy = item.payload.mutableCopy() as? CNMutableContact else {
+              throw SaveBatchError.mutableCopyFailed
+            }
 
-      return SaveOperationResult(
-        succeededCount: succeeded,
-        failedCount: failed,
-        succeededIdentifiers: succeededIDs
+            saveRequest.delete(mutableCopy)
+          }
+
+          try store.execute(saveRequest)
+        },
+        onItemFailure: { error, _ in
+          let nsError = error as NSError
+          print("Error deleting contact (\(nsError.domain) code \(nsError.code))")
+        }
       )
     }.value
   }
