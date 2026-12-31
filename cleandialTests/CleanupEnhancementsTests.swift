@@ -35814,4 +35814,113 @@ struct DeferredThumbnailFetchTests {
       viewModel.filteredReadyIncompleteCardItems + viewModel.filteredNeedsReviewIncompleteCardItems
     #expect(remainingIncomplete.contains(where: { $0.id == ignoredIncomplete.id }) == false)
   }
+
+  @Test func fetchConstituentsInChunksSplitsLargeIdentifierListsAndPreservesOrder() {
+    let recorder = PartialKeyViolationRecorder()
+    let totalCount = 123
+    var contactsByID: [String: CNContact] = [:]
+    var matchedIDs: [String] = []
+    for index in 0..<totalCount {
+      let id = "constituent-\(index)"
+      matchedIDs.append(id)
+      contactsByID[id] = PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: [CNContactGivenNameKey],
+        backing: PartialKeyContactBacking(givenName: "Name \(index)"),
+        recorder: recorder
+      )
+    }
+
+    let keys: [any CNKeyDescriptor] = [
+      CNContactIdentifierKey as any CNKeyDescriptor,
+      CNContactGivenNameKey as any CNKeyDescriptor,
+    ]
+    var chunkSizes: [Int] = []
+    let fetched = ContactStoreService.fetchConstituentsInChunks(
+      matchingIDs: matchedIDs,
+      keysToFetch: keys,
+      fetchChunk: { chunkIDs, _ in
+        chunkSizes.append(chunkIDs.count)
+        return chunkIDs.compactMap { id in
+          return contactsByID[id]
+        }
+      }
+    )
+
+    #expect(chunkSizes == [50, 50, 23])
+    #expect(fetched.map(\.identifier) == matchedIDs)
+    #expect(recorder.violations.isEmpty)
+
+    // Verify end-to-end mapping via resolveConstituentsByUnifiedID preserves per-unified order.
+    let unifiedA = PartialKeySpyMutableContact(
+      customIdentifier: "unified-a",
+      availableKeys: [CNContactGivenNameKey],
+      backing: PartialKeyContactBacking(givenName: "A"),
+      recorder: recorder,
+      unifiedWithIdentifiers: Set(matchedIDs.prefix(60))
+    )
+    let resolved = ContactStoreService.resolveConstituentsByUnifiedID(
+      forUnifiedContacts: [unifiedA],
+      keysToFetch: keys,
+      enumerateAllConstituentIDs: {
+        return Array(matchedIDs.prefix(60))
+      },
+      fetchConstituentsMatchingIDs: { ids, chunkKeys in
+        return ContactStoreService.fetchConstituentsInChunks(
+          matchingIDs: ids,
+          keysToFetch: chunkKeys,
+          fetchChunk: { chunkIDs, _ in
+            return chunkIDs.compactMap { id in
+              return contactsByID[id]
+            }
+          }
+        )
+      }
+    )
+    #expect(resolved["unified-a"]?.map(\.identifier) == Array(matchedIDs.prefix(60)))
+  }
+
+  @Test func fetchFullResolutionImageDataStopsFetchingRemainingChunksWhenCancelled() {
+    let recorder = PartialKeyViolationRecorder()
+    let contacts: [CNContact] = (0..<6).map { index in
+      return PartialKeySpyMutableContact(
+        customIdentifier: "photo-\(index)",
+        availableKeys: [CNContactGivenNameKey],
+        backing: PartialKeyContactBacking(givenName: "P\(index)"),
+        recorder: recorder
+      )
+    }
+
+    var chunkCallCount = 0
+    var cancelled = false
+    let result = ContactStoreService.fetchFullResolutionImageData(
+      forContacts: contacts,
+      chunkSize: 2,
+      isCancelled: {
+        return cancelled
+      },
+      fetchChunk: { chunkIDs, _ in
+        chunkCallCount += 1
+        cancelled = true
+        var fetched: [String: CNContact] = [:]
+        for id in chunkIDs {
+          fetched[id] = PartialKeySpyMutableContact(
+            customIdentifier: id,
+            availableKeys: [CNContactImageDataKey],
+            backing: PartialKeyContactBacking(imageData: Data([0x11])),
+            recorder: recorder
+          )
+        }
+
+        return fetched
+      }
+    )
+
+    #expect(chunkCallCount == 1)
+    #expect(result.count == 2)
+    #expect(result["photo-0"] == Data([0x11]))
+    #expect(result["photo-1"] == Data([0x11]))
+    #expect(result["photo-2"] == nil)
+    #expect(recorder.violations.isEmpty)
+  }
 }

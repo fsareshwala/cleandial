@@ -464,7 +464,9 @@ struct ContactStoreService: ContactStoreProviding {
       countRequest.predicate = predicate
       var count = 0
       try? store.enumerateContacts(with: countRequest) { _, _ in
-        count += 1
+        autoreleasepool {
+          count += 1
+        }
       }
 
       containers.append(
@@ -1405,8 +1407,15 @@ struct ContactStoreService: ContactStoreProviding {
   static func fetchFullResolutionImageData(
     forContacts contacts: [CNContact],
     chunkSize: Int = saveBatchChunkSize,
+    isCancelled: () -> Bool = {
+      return false
+    },
     fetchChunk: ([String], [any CNKeyDescriptor]) -> [String: CNContact]
   ) -> [String: Data] {
+    guard !contacts.isEmpty else {
+      return [:]
+    }
+
     var imagesByID: [String: Data] = [:]
     var identifiersToFetch: [String] = []
     var seenFetchIDs: Set<String> = []
@@ -1436,6 +1445,10 @@ struct ContactStoreService: ContactStoreProviding {
     let safeChunkSize = max(1, chunkSize)
     var startIndex = 0
     while startIndex < identifiersToFetch.count {
+      if isCancelled() {
+        break
+      }
+
       let endIndex = min(identifiersToFetch.count, startIndex + safeChunkSize)
       let chunkIDs = Array(identifiersToFetch[startIndex..<endIndex])
       autoreleasepool {
@@ -1465,71 +1478,38 @@ struct ContactStoreService: ContactStoreProviding {
       return [:]
     }
 
-    var imagesByID: [String: Data] = [:]
-    var identifiersToFetch: [String] = []
-    var seenFetchIDs: Set<String> = []
-    for contact in contacts {
-      let identifier = contact.identifier
-      if identifier.isEmpty {
-        continue
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return [String: Data]()
       }
 
-      if contact.isKeyAvailable(CNContactImageDataKey) {
-        if let imageData = contact.imageData, !imageData.isEmpty {
-          imagesByID[identifier] = imageData
-        }
-      } else if seenFetchIDs.insert(identifier).inserted {
-        identifiersToFetch.append(identifier)
-      }
-    }
-
-    guard !identifiersToFetch.isEmpty else {
-      return imagesByID
-    }
-
-    let fetchedImagesByID = await Task.detached {
       let store = CNContactStore()
-      let photoKeys: [any CNKeyDescriptor] = [
-        CNContactIdentifierKey as any CNKeyDescriptor,
-        CNContactImageDataKey as any CNKeyDescriptor,
-      ]
-      let safeChunkSize = max(1, Self.saveBatchChunkSize)
-      var result: [String: Data] = [:]
-      var startIndex = 0
-      while startIndex < identifiersToFetch.count {
-        let endIndex = min(identifiersToFetch.count, startIndex + safeChunkSize)
-        let chunkIDs = Array(identifiersToFetch[startIndex..<endIndex])
-        autoreleasepool {
-          let fetchedByID = Self.fetchStoredContacts(
+      return Self.fetchFullResolutionImageData(
+        forContacts: contacts,
+        chunkSize: Self.saveBatchChunkSize,
+        isCancelled: {
+          return cancellationFlag.isCancelled || Task.isCancelled
+        },
+        fetchChunk: { chunkIDs, photoKeys in
+          return Self.fetchStoredContacts(
             withIdentifiers: chunkIDs,
             keysToFetch: photoKeys,
             in: store
           )
-          for requestedID in chunkIDs {
-            guard
-              let fetched = fetchedByID[requestedID],
-              fetched.isKeyAvailable(CNContactImageDataKey),
-              let imageData = fetched.imageData,
-              !imageData.isEmpty
-            else {
-              continue
-            }
-
-            result[requestedID] = imageData
-          }
         }
-
-        startIndex = endIndex
-      }
-
-      return result
-    }.value
-
-    for (identifier, imageData) in fetchedImagesByID {
-      imagesByID[identifier] = imageData
+      )
     }
 
-    return imagesByID
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
@@ -3502,6 +3482,33 @@ struct ContactStoreService: ContactStoreProviding {
     return result
   }
 
+  static func fetchConstituentsInChunks(
+    matchingIDs: [String],
+    keysToFetch: [any CNKeyDescriptor],
+    chunkSize: Int = saveBatchChunkSize,
+    fetchChunk: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [CNContact] {
+    guard !matchingIDs.isEmpty else {
+      return []
+    }
+
+    let safeChunkSize = max(1, chunkSize)
+    var fetchedConstituents: [CNContact] = []
+    fetchedConstituents.reserveCapacity(matchingIDs.count)
+    var startIndex = 0
+    while startIndex < matchingIDs.count {
+      let endIndex = min(matchingIDs.count, startIndex + safeChunkSize)
+      let chunkIDs = Array(matchingIDs[startIndex..<endIndex])
+      autoreleasepool {
+        fetchedConstituents.append(contentsOf: fetchChunk(chunkIDs, keysToFetch))
+      }
+
+      startIndex = endIndex
+    }
+
+    return fetchedConstituents
+  }
+
   private static func fetchConstituentsByUnifiedID(
     forUnifiedContacts unifiedContacts: [CNContact],
     keysToFetch: [any CNKeyDescriptor],
@@ -3516,21 +3523,31 @@ struct ContactStoreService: ContactStoreProviding {
         idRequest.unifyResults = false
         var identifiers: [String] = []
         try? store.enumerateContacts(with: idRequest) { candidate, _ in
-          identifiers.append(candidate.identifier)
+          autoreleasepool {
+            identifiers.append(candidate.identifier)
+          }
         }
 
         return identifiers
       },
       fetchConstituentsMatchingIDs: { matchedIDs, keys in
-        let targetedRequest = CNContactFetchRequest(keysToFetch: keys)
-        targetedRequest.unifyResults = false
-        targetedRequest.predicate = CNContact.predicateForContacts(withIdentifiers: matchedIDs)
-        var fetched: [CNContact] = []
-        try? store.enumerateContacts(with: targetedRequest) { contact, _ in
-          fetched.append(contact)
-        }
+        return fetchConstituentsInChunks(
+          matchingIDs: matchedIDs,
+          keysToFetch: keys,
+          fetchChunk: { chunkIDs, chunkKeys in
+            let targetedRequest = CNContactFetchRequest(keysToFetch: chunkKeys)
+            targetedRequest.unifyResults = false
+            targetedRequest.predicate = CNContact.predicateForContacts(withIdentifiers: chunkIDs)
+            var fetched: [CNContact] = []
+            try? store.enumerateContacts(with: targetedRequest) { contact, _ in
+              autoreleasepool {
+                fetched.append(contact)
+              }
+            }
 
-        return fetched
+            return fetched
+          }
+        )
       }
     )
   }
@@ -3567,7 +3584,9 @@ struct ContactStoreService: ContactStoreProviding {
       constituentRequest.unifyResults = false
       constituentRequest.predicate = predicate
       try? store.enumerateContacts(with: constituentRequest) { member, _ in
-        recordGroup(group, for: member.identifier)
+        autoreleasepool {
+          recordGroup(group, for: member.identifier)
+        }
       }
     }
 
