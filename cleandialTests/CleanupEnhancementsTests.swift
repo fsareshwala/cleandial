@@ -36090,6 +36090,125 @@ struct DeferredThumbnailFetchTests {
     #expect(recorder.violations.isEmpty)
   }
 
+  @Test func containerConstituentCacheFastPathsDirectIdentifierLookup() {
+    let recorder = PartialKeyViolationRecorder()
+    let makeContact: (String) -> CNContact = { id in
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: [CNContactIdentifierKey],
+        backing: PartialKeyContactBacking(),
+        recorder: recorder
+      )
+    }
+
+    let cache = ContactStoreService.ContainerConstituentCache()
+    var enumeratedContainers: [String] = []
+    var matchProbedIDs: [String] = []
+    var fetchedIDs: [String] = []
+    let contacts = [makeContact("a"), makeContact("b"), makeContact("survivor"), makeContact("c")]
+
+    // Initial cache miss populates orderedIDs and idSet.
+    let seeded = cache.findMatchingConstituent(
+      inContainer: "c1",
+      directIdentifier: "a",
+      matching: { candidateID in
+        matchProbedIDs.append(candidateID)
+        return candidateID == "a"
+      },
+      enumerateContainer: { containerID, visit in
+        enumeratedContainers.append(containerID)
+        for contact in contacts {
+          visit(contact)
+        }
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(seeded?.identifier == "a")
+    #expect(enumeratedContainers == ["c1"])
+    #expect(fetchedIDs.isEmpty)
+
+    // Direct ID cache hit resolves in O(1) without calling isMatch.
+    matchProbedIDs.removeAll()
+    fetchedIDs.removeAll()
+    let directHit = cache.findMatchingConstituent(
+      inContainer: "c1",
+      directIdentifier: "survivor",
+      matching: { candidateID in
+        matchProbedIDs.append(candidateID)
+        return true
+      },
+      enumerateContainer: { containerID, _ in
+        enumeratedContainers.append(containerID)
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(directHit?.identifier == "survivor")
+    #expect(enumeratedContainers == ["c1"])
+    #expect(matchProbedIDs.isEmpty)
+    #expect(fetchedIDs == ["survivor"])
+
+    // Missing/deleted direct ID falls through to scanning orderedIDs while skipping direct ID.
+    matchProbedIDs.removeAll()
+    fetchedIDs.removeAll()
+    let deletedDirectFallback = cache.findMatchingConstituent(
+      inContainer: "c1",
+      directIdentifier: "survivor",
+      matching: { candidateID in
+        matchProbedIDs.append(candidateID)
+        return candidateID == "b"
+      },
+      enumerateContainer: { containerID, _ in
+        enumeratedContainers.append(containerID)
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        if matchedID == "survivor" {
+          return nil
+        }
+
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(deletedDirectFallback?.identifier == "b")
+    #expect(enumeratedContainers == ["c1"])
+    #expect(matchProbedIDs == ["a", "b"])
+    #expect(fetchedIDs == ["survivor", "b"])
+
+    // Direct ID absent from idSet skips direct fetch and scans orderedIDs immediately.
+    matchProbedIDs.removeAll()
+    fetchedIDs.removeAll()
+    let absentDirectFallback = cache.findMatchingConstituent(
+      inContainer: "c1",
+      directIdentifier: "absent",
+      matching: { candidateID in
+        matchProbedIDs.append(candidateID)
+        return candidateID == "c"
+      },
+      enumerateContainer: { containerID, _ in
+        enumeratedContainers.append(containerID)
+      },
+      fetchConstituent: { matchedID in
+        fetchedIDs.append(matchedID)
+        return makeContact(matchedID)
+      }
+    )
+
+    #expect(absentDirectFallback?.identifier == "c")
+    #expect(enumeratedContainers == ["c1"])
+    #expect(matchProbedIDs == ["a", "b", "survivor", "c"])
+    #expect(fetchedIDs == ["c"])
+    #expect(recorder.violations.isEmpty)
+  }
+
   @Test func fetchFullResolutionImageDataDefaultsToDonorPhotoPrefetchChunkSize() {
     let recorder = PartialKeyViolationRecorder()
     let contacts: [CNContact] = (0..<(ContactStoreService.donorPhotoPrefetchChunkSize + 5)).map {

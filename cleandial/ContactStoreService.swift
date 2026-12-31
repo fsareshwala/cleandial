@@ -3603,16 +3603,35 @@ struct ContactStoreService: ContactStoreProviding {
   /// single `mergeDuplicateGroups` or `applyUndoOperation` call so fallback group updates do not
   /// re-enumerate the same container repeatedly.
   final class ContainerConstituentCache {
-    private var constituentIDsByContainerID: [String: [String]] = [:]
+    private struct CachedContainer {
+      let orderedIDs: [String]
+      let idSet: Set<String>
+    }
+
+    private var constituentsByContainerID: [String: CachedContainer] = [:]
 
     func findMatchingConstituent(
       inContainer containerID: String,
+      directIdentifier: String? = nil,
       matching isMatch: (String) -> Bool,
       enumerateContainer: (String, (CNContact) -> Void) throws -> Void,
       fetchConstituent: (String) -> CNContact?
     ) -> CNContact? {
-      if let cachedIDs = constituentIDsByContainerID[containerID] {
-        for candidateID in cachedIDs {
+      if let cached = constituentsByContainerID[containerID] {
+        var skippedDirectID: String?
+        if let directIdentifier, cached.idSet.contains(directIdentifier) {
+          if let fetched = fetchConstituent(directIdentifier) {
+            return fetched
+          }
+
+          skippedDirectID = directIdentifier
+        }
+
+        for candidateID in cached.orderedIDs {
+          if candidateID == skippedDirectID {
+            continue
+          }
+
           if isMatch(candidateID) {
             if let fetched = fetchConstituent(candidateID) {
               return fetched
@@ -3624,19 +3643,24 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       var collectedIDs: [String] = []
+      var collectedIDSet: Set<String> = []
       var matchedContact: CNContact?
       do {
         try withoutActuallyEscaping(isMatch) { matchPredicate in
           try enumerateContainer(containerID) { candidate in
             let candidateID = candidate.identifier
             collectedIDs.append(candidateID)
+            collectedIDSet.insert(candidateID)
             if matchedContact == nil && matchPredicate(candidateID) {
               matchedContact = candidate
             }
           }
         }
 
-        constituentIDsByContainerID[containerID] = collectedIDs
+        constituentsByContainerID[containerID] = CachedContainer(
+          orderedIDs: collectedIDs,
+          idSet: collectedIDSet
+        )
       } catch {
         return matchedContact
       }
@@ -3646,11 +3670,11 @@ struct ContactStoreService: ContactStoreProviding {
 
     func invalidate(containerIdentifier: String?) {
       guard let containerIdentifier else {
-        constituentIDsByContainerID.removeAll()
+        constituentsByContainerID.removeAll()
         return
       }
 
-      constituentIDsByContainerID.removeValue(forKey: containerIdentifier)
+      constituentsByContainerID.removeValue(forKey: containerIdentifier)
     }
 
     func invalidate(
@@ -3658,11 +3682,11 @@ struct ContactStoreService: ContactStoreProviding {
     ) {
       for addition in additions {
         guard let containerID = addition.containerIdentifier else {
-          constituentIDsByContainerID.removeAll()
+          constituentsByContainerID.removeAll()
           return
         }
 
-        constituentIDsByContainerID.removeValue(forKey: containerID)
+        constituentsByContainerID.removeValue(forKey: containerID)
       }
     }
   }
@@ -3671,11 +3695,13 @@ struct ContactStoreService: ContactStoreProviding {
     inContainer containerID: String,
     keysToFetch: [any CNKeyDescriptor],
     constituentCache: ContainerConstituentCache,
+    directIdentifier: String? = nil,
     in store: CNContactStore,
     matching isMatch: (String) -> Bool
   ) -> CNContact? {
     return constituentCache.findMatchingConstituent(
       inContainer: containerID,
+      directIdentifier: directIdentifier,
       matching: isMatch,
       enumerateContainer: { targetContainerID, visit in
         let request = CNContactFetchRequest(keysToFetch: keysToFetch)
@@ -3750,6 +3776,7 @@ struct ContactStoreService: ContactStoreProviding {
         inContainer: groupContainerID,
         keysToFetch: idOnlyKeys,
         constituentCache: constituentCache,
+        directIdentifier: operation.survivorIdentifier,
         in: store
       ) { candidateID in
         if candidateID == operation.survivorIdentifier {
@@ -3858,6 +3885,7 @@ struct ContactStoreService: ContactStoreProviding {
             inContainer: groupContainerID,
             keysToFetch: idOnlyKeys,
             constituentCache: activeConstituentCache,
+            directIdentifier: survivorIdentifier,
             in: store
           ) { candidateID in
             if candidateID == survivorIdentifier {
