@@ -2177,19 +2177,12 @@ final class ContactListViewModel {
       snapshotsByTargetID = bucketed
     }
 
-    var undoSnapshots: [MergeGroupUndoSnapshot] = []
-    undoSnapshots.reserveCapacity(preparedGroups.count)
+    var photoMetadata: [(hadPhoto: Bool, donatedPhoto: Bool)] = []
+    photoMetadata.reserveCapacity(preparedGroups.count)
+    var survivorsNeedingFullResPhoto: [CNContact] = []
     for entry in preparedGroups {
-      let group = entry.group
       let survivor = entry.survivor
-      let survivorID = group.mergeOperation.survivorIdentifier
-      var absorbedSnapshots: [DeletedContactUndoSnapshot] = []
-      for contact in entry.absorbed {
-        if let matching = snapshotsByTargetID[contact.identifier] {
-          absorbedSnapshots.append(contentsOf: matching)
-        }
-      }
-
+      let survivorID = entry.group.mergeOperation.survivorIdentifier
       let hadPhoto: Bool
       if survivor.isKeyAvailable(CNContactImageDataAvailableKey) && survivor.imageDataAvailable {
         hadPhoto = true
@@ -2208,18 +2201,50 @@ final class ContactListViewModel {
       }
 
       let donatedPhoto: Bool
-      if let donorID = group.mergeOperation.photoDonorIdentifier, donorID != survivorID {
+      if let donorID = entry.group.mergeOperation.photoDonorIdentifier, donorID != survivorID {
         donatedPhoto = true
       } else {
         donatedPhoto = false
       }
 
-      let originalSurvivorPhoto: Data?
+      photoMetadata.append((hadPhoto: hadPhoto, donatedPhoto: donatedPhoto))
       if hadPhoto && donatedPhoto {
-        originalSurvivorPhoto = await contactStore.fetchFullResolutionImageData(for: survivor)
-        guard !Task.isCancelled else {
-          return
+        survivorsNeedingFullResPhoto.append(survivor)
+      }
+    }
+
+    let fullResPhotosByID: [String: Data]
+    if survivorsNeedingFullResPhoto.isEmpty {
+      fullResPhotosByID = [:]
+    } else {
+      fullResPhotosByID = await contactStore.fetchFullResolutionImageData(
+        forContacts: survivorsNeedingFullResPhoto
+      )
+      guard !Task.isCancelled else {
+        return
+      }
+    }
+
+    var undoSnapshots: [MergeGroupUndoSnapshot] = []
+    undoSnapshots.reserveCapacity(preparedGroups.count)
+    for (index, entry) in preparedGroups.enumerated() {
+      let group = entry.group
+      let survivor = entry.survivor
+      let survivorID = group.mergeOperation.survivorIdentifier
+      var absorbedSnapshots: [DeletedContactUndoSnapshot] = []
+      for contact in entry.absorbed {
+        if let matching = snapshotsByTargetID[contact.identifier] {
+          absorbedSnapshots.append(contentsOf: matching)
         }
+      }
+
+      let meta = photoMetadata[index]
+      let originalSurvivorPhoto: Data?
+      if meta.hadPhoto && meta.donatedPhoto,
+        let fetchedData = fullResPhotosByID[survivor.identifier],
+        !fetchedData.isEmpty
+      {
+        originalSurvivorPhoto = fetchedData
       } else {
         originalSurvivorPhoto = nil
       }
@@ -2228,8 +2253,8 @@ final class ContactListViewModel {
         MergeGroupUndoSnapshot(
           originalSurvivor: survivor,
           originalSurvivorImageData: originalSurvivorPhoto,
-          survivorOriginallyHadPhoto: hadPhoto,
-          photoWasDonated: donatedPhoto,
+          survivorOriginallyHadPhoto: meta.hadPhoto,
+          photoWasDonated: meta.donatedPhoto,
           originalSurvivorGroupIdentifiers: survivorGroupIDsByID[survivorID] ?? [],
           absorbedSnapshots: absorbedSnapshots
         )

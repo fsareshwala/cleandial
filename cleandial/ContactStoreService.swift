@@ -186,6 +186,7 @@ protocol ContactStoreProviding: Sendable {
   ) async -> [DeletedContactUndoSnapshot]
   func fetchGroupIdentifiers(forContactIdentifiers identifiers: Set<String>) async -> [String: Set<String>]
   func fetchFullResolutionImageData(for contact: CNContact) async -> Data?
+  func fetchFullResolutionImageData(forContacts contacts: [CNContact]) async -> [String: Data]
   func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data]
   @discardableResult
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult
@@ -311,6 +312,22 @@ extension ContactStoreProviding {
     }
 
     return nil
+  }
+
+  func fetchFullResolutionImageData(forContacts contacts: [CNContact]) async -> [String: Data] {
+    var imagesByID: [String: Data] = [:]
+    for contact in contacts {
+      let identifier = contact.identifier
+      if identifier.isEmpty || imagesByID[identifier] != nil {
+        continue
+      }
+
+      if let data = await fetchFullResolutionImageData(for: contact), !data.isEmpty {
+        imagesByID[identifier] = data
+      }
+    }
+
+    return imagesByID
   }
 
   func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
@@ -1231,6 +1248,136 @@ struct ContactStoreService: ContactStoreProviding {
 
       return result
     }.value
+  }
+
+  static func fetchFullResolutionImageData(
+    forContacts contacts: [CNContact],
+    chunkSize: Int = saveBatchChunkSize,
+    fetchChunk: ([String], [any CNKeyDescriptor]) -> [String: CNContact]
+  ) -> [String: Data] {
+    var imagesByID: [String: Data] = [:]
+    var identifiersToFetch: [String] = []
+    var seenFetchIDs: Set<String> = []
+    for contact in contacts {
+      let identifier = contact.identifier
+      if identifier.isEmpty {
+        continue
+      }
+
+      if contact.isKeyAvailable(CNContactImageDataKey) {
+        if let imageData = contact.imageData, !imageData.isEmpty {
+          imagesByID[identifier] = imageData
+        }
+      } else if seenFetchIDs.insert(identifier).inserted {
+        identifiersToFetch.append(identifier)
+      }
+    }
+
+    guard !identifiersToFetch.isEmpty else {
+      return imagesByID
+    }
+
+    let photoKeys: [any CNKeyDescriptor] = [
+      CNContactIdentifierKey as any CNKeyDescriptor,
+      CNContactImageDataKey as any CNKeyDescriptor,
+    ]
+    let safeChunkSize = max(1, chunkSize)
+    var startIndex = 0
+    while startIndex < identifiersToFetch.count {
+      let endIndex = min(identifiersToFetch.count, startIndex + safeChunkSize)
+      let chunkIDs = Array(identifiersToFetch[startIndex..<endIndex])
+      autoreleasepool {
+        let fetchedByID = fetchChunk(chunkIDs, photoKeys)
+        for requestedID in chunkIDs {
+          guard
+            let fetched = fetchedByID[requestedID],
+            fetched.isKeyAvailable(CNContactImageDataKey),
+            let imageData = fetched.imageData,
+            !imageData.isEmpty
+          else {
+            continue
+          }
+
+          imagesByID[requestedID] = imageData
+        }
+      }
+
+      startIndex = endIndex
+    }
+
+    return imagesByID
+  }
+
+  func fetchFullResolutionImageData(forContacts contacts: [CNContact]) async -> [String: Data] {
+    guard !contacts.isEmpty else {
+      return [:]
+    }
+
+    var imagesByID: [String: Data] = [:]
+    var identifiersToFetch: [String] = []
+    var seenFetchIDs: Set<String> = []
+    for contact in contacts {
+      let identifier = contact.identifier
+      if identifier.isEmpty {
+        continue
+      }
+
+      if contact.isKeyAvailable(CNContactImageDataKey) {
+        if let imageData = contact.imageData, !imageData.isEmpty {
+          imagesByID[identifier] = imageData
+        }
+      } else if seenFetchIDs.insert(identifier).inserted {
+        identifiersToFetch.append(identifier)
+      }
+    }
+
+    guard !identifiersToFetch.isEmpty else {
+      return imagesByID
+    }
+
+    let fetchedImagesByID = await Task.detached {
+      let store = CNContactStore()
+      let photoKeys: [any CNKeyDescriptor] = [
+        CNContactIdentifierKey as any CNKeyDescriptor,
+        CNContactImageDataKey as any CNKeyDescriptor,
+      ]
+      let safeChunkSize = max(1, Self.saveBatchChunkSize)
+      var result: [String: Data] = [:]
+      var startIndex = 0
+      while startIndex < identifiersToFetch.count {
+        let endIndex = min(identifiersToFetch.count, startIndex + safeChunkSize)
+        let chunkIDs = Array(identifiersToFetch[startIndex..<endIndex])
+        autoreleasepool {
+          let fetchedByID = Self.fetchStoredContacts(
+            withIdentifiers: chunkIDs,
+            keysToFetch: photoKeys,
+            in: store
+          )
+          for requestedID in chunkIDs {
+            guard
+              let fetched = fetchedByID[requestedID],
+              fetched.isKeyAvailable(CNContactImageDataKey),
+              let imageData = fetched.imageData,
+              !imageData.isEmpty
+            else {
+              continue
+            }
+
+            result[requestedID] = imageData
+          }
+        }
+
+        startIndex = endIndex
+      }
+
+      return result
+    }.value
+
+    for (identifier, imageData) in fetchedImagesByID {
+      imagesByID[identifier] = imageData
+    }
+
+    return imagesByID
   }
 
   func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {

@@ -34793,4 +34793,323 @@ struct DeferredThumbnailFetchTests {
     #expect(viewModel3.latestUndoBannerTitle == prependedBannerTitle)
     #expect(!viewModel3.isApplyingUndo)
   }
+
+  @Test("fetchFullResolutionImageData batches chunked fetches and guards key availability and empty data")
+  func fetchFullResolutionImageDataBatchesContacts() {
+    let makeSpy: (String, Bool, Data?) -> CNMutableContact = { id, hasImageKey, data in
+      let recorder = PartialKeyViolationRecorder()
+      var backing = PartialKeyContactBacking()
+      backing.imageData = data
+      var keys: Set<String> = [CNContactIdentifierKey]
+      if hasImageKey {
+        keys.insert(CNContactImageDataKey)
+      }
+
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: keys,
+        backing: backing,
+        recorder: recorder
+      )
+    }
+
+    let inMemoryData = Data([0x01, 0x02, 0x03])
+    let fetchedData1 = Data([0xAA, 0xBB])
+    let fetchedData2 = Data([0xCC, 0xDD])
+
+    let inMemoryContact = makeSpy("in-mem", true, inMemoryData)
+    let inMemoryEmpty = makeSpy("in-mem-empty", true, Data())
+    let deferred1 = makeSpy("def-1", false, nil)
+    let deferred2 = makeSpy("def-2", false, nil)
+    let deferredEmpty = makeSpy("def-empty", false, nil)
+    let deferredMissingKey = makeSpy("def-nokey", false, nil)
+    let deferredMissing = makeSpy("def-missing", false, nil)
+
+    var requestedChunks: [[String]] = []
+    let result = ContactStoreService.fetchFullResolutionImageData(
+      forContacts: [
+        inMemoryContact,
+        inMemoryEmpty,
+        deferred1,
+        deferred1,
+        deferred2,
+        deferredEmpty,
+        deferredMissingKey,
+        deferredMissing,
+      ],
+      chunkSize: 2,
+      fetchChunk: { chunkIDs, _ in
+        requestedChunks.append(chunkIDs)
+        var results: [String: CNContact] = [:]
+        for id in chunkIDs {
+          if id == "def-1" {
+            // Simulate unified contact returned under a different contact.identifier.
+            results[id] = makeSpy("unified-def-1", true, fetchedData1)
+          } else if id == "def-2" {
+            results[id] = makeSpy("def-2", true, fetchedData2)
+          } else if id == "def-empty" {
+            results[id] = makeSpy("def-empty", true, Data())
+          } else if id == "def-nokey" {
+            results[id] = makeSpy("def-nokey", false, Data([0xEE]))
+          }
+        }
+
+        return results
+      }
+    )
+
+    #expect(requestedChunks == [["def-1", "def-2"], ["def-empty", "def-nokey"], ["def-missing"]])
+    #expect(result == [
+      "in-mem": inMemoryData,
+      "def-1": fetchedData1,
+      "def-2": fetchedData2,
+    ])
+  }
+
+  @Test("executeDuplicateMergeGroups uses batched fetchFullResolutionImageData for donated photos")
+  @MainActor
+  func executeDuplicateMergeGroupsBatchesFullResolutionSurvivorPhotos() async {
+    final class BatchPhotoMergeStore: ContactStoreProviding, @unchecked Sendable {
+      private let lock = NSLock()
+      var records: [StreamedContactRecord] = []
+      var singlePhotoCalls: [String] = []
+      var batchedPhotoCalls: [[String]] = []
+      var photosByID: [String: Data] = [:]
+
+      func authorizationStatus() -> CNAuthorizationStatus {
+        return .authorized
+      }
+
+      func requestAccess() async throws -> Bool {
+        return true
+      }
+
+      func fetchContacts() -> AsyncStream<Contact> {
+        return AsyncStream { continuation in
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        let snapshot = lock.withLock {
+          return records
+        }
+        return AsyncStream { continuation in
+          for record in snapshot {
+            continuation.yield(record)
+          }
+
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?,
+        defaultRegionCode: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        return fetchContactRecords(inContainer: containerIdentifier)
+      }
+
+      func fetchContactForDetailView(from fallback: CNContact) -> CNContact? {
+        return fallback
+      }
+
+      func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func mergeDuplicateGroups(
+        _ operations: [DuplicateMergeOperation]
+      ) async -> SaveOperationResult {
+        return SaveOperationResult(
+          succeededCount: operations.count,
+          failedCount: 0,
+          succeededIdentifiers: Set(operations.map(\.survivorIdentifier))
+        )
+      }
+
+      func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
+        return nil
+      }
+
+      func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+        return contacts.map { contact in
+          return DeletedContactUndoSnapshot(
+            contact: contact,
+            imageData: nil,
+            containerIdentifier: nil,
+            groupIdentifiers: []
+          )
+        }
+      }
+
+      func fetchGroupIdentifiers(
+        forContactIdentifiers identifiers: Set<String>
+      ) async -> [String: Set<String>] {
+        return [:]
+      }
+
+      func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+        lock.withLock {
+          singlePhotoCalls.append(contact.identifier)
+          return photosByID[contact.identifier]
+        }
+      }
+
+      func fetchFullResolutionImageData(forContacts contacts: [CNContact]) async -> [String: Data] {
+        return lock.withLock {
+          batchedPhotoCalls.append(contacts.map(\.identifier))
+          var result: [String: Data] = [:]
+          for contact in contacts {
+            if let data = photosByID[contact.identifier], !data.isEmpty {
+              result[contact.identifier] = data
+            }
+          }
+
+          return result
+        }
+      }
+
+      func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+        return [:]
+      }
+
+      func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+        return .empty
+      }
+    }
+
+    let makePhotoCard: (String, String, String, String) -> CNMutableContact = {
+      id,
+      given,
+      family,
+      phone in
+      let recorder = PartialKeyViolationRecorder()
+      var backing = PartialKeyContactBacking()
+      backing.contactType = .person
+      backing.givenName = given
+      backing.familyName = family
+      backing.imageDataAvailable = true
+      backing.phoneNumbers = [
+        CNLabeledValue(
+          label: CNLabelPhoneNumberMobile,
+          value: CNPhoneNumber(stringValue: phone)
+        )
+      ]
+      let keys: Set<String> = [
+        CNContactIdentifierKey,
+        CNContactTypeKey,
+        CNContactGivenNameKey,
+        CNContactFamilyNameKey,
+        CNContactImageDataAvailableKey,
+        CNContactPhoneNumbersKey,
+      ]
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: keys,
+        backing: backing,
+        recorder: recorder
+      )
+    }
+
+    // Group 1: survivor S1 has full-res photo; donor D1 supplies winning photo.
+    let s1 = makePhotoCard("S1", "Ada", "Lovelace", "+1 415-555-0100")
+    let d1 = makePhotoCard("D1", "Ada", "Lovelace", "+1 415-555-0100")
+    // Group 2: survivor S2 has empty full-res photo; donor D2 supplies winning photo.
+    let s2 = makePhotoCard("S2", "Grace", "Hopper", "+1 415-555-0101")
+    let d2 = makePhotoCard("D2", "Grace", "Hopper", "+1 415-555-0101")
+
+    let store = BatchPhotoMergeStore()
+    store.records = [
+      .phonelessContact(s1),
+      .phonelessContact(d1),
+      .phonelessContact(s2),
+      .phonelessContact(d2),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    await viewModel.getContacts()
+    #expect(viewModel.duplicateGroups.count == 2)
+
+    let s1Photo = Data([0x10, 0x20, 0x30])
+    var expectedNonEmptySurvivorID: String?
+    var expectedEmptySurvivorID: String?
+    var expectedSurvivorIDs: Set<String> = []
+    for group in viewModel.duplicateGroups {
+      let survivorID = group.mergeOperation.survivorIdentifier
+      expectedSurvivorIDs.insert(survivorID)
+      if expectedNonEmptySurvivorID == nil {
+        expectedNonEmptySurvivorID = survivorID
+        store.photosByID[survivorID] = s1Photo
+      } else {
+        expectedEmptySurvivorID = survivorID
+        store.photosByID[survivorID] = Data()
+      }
+
+      if let donor = group.sourceContacts.first(where: { contact in
+        return contact.identifier != survivorID
+      }) {
+        var customization = group.customization
+        customization.preferredPhotoSourceID = donor.identifier
+        viewModel.updateDuplicateGroupCustomization(customization, for: group.id)
+      }
+    }
+
+    await viewModel.mergeSelectedDuplicates()
+
+    #expect(store.singlePhotoCalls.isEmpty)
+    #expect(store.batchedPhotoCalls.count == 1)
+    #expect(Set(store.batchedPhotoCalls[0]) == expectedSurvivorIDs)
+
+    guard let entry = viewModel.undoStack.first else {
+      Issue.record("Expected undo entry after merging duplicate groups.")
+      return
+    }
+
+    guard case .revertDuplicateMerges(let snapshots) = entry.operation else {
+      Issue.record("Expected revertDuplicateMerges undo operation.")
+      return
+    }
+
+    #expect(snapshots.count == 2)
+    let bySurvivor = Dictionary(
+      uniqueKeysWithValues: snapshots.map { snapshot in
+        return (snapshot.originalSurvivor.identifier, snapshot.originalSurvivorImageData)
+      }
+    )
+    if let expectedNonEmptySurvivorID {
+      #expect(bySurvivor[expectedNonEmptySurvivorID] == s1Photo)
+    } else {
+      Issue.record("Expected non-empty survivor identifier.")
+    }
+
+    if let expectedEmptySurvivorID,
+      let emptySurvivorEntry = bySurvivor[expectedEmptySurvivorID]
+    {
+      #expect(emptySurvivorEntry == nil)
+    } else {
+      Issue.record("Expected empty survivor identifier in undo snapshots.")
+    }
+  }
 }
