@@ -1854,10 +1854,15 @@ struct ContactStoreService: ContactStoreProviding {
 
   private static func invalidateAliasedPrefetchEntries(
     for liveSurvivor: CNContact,
+    liveSurvivorMayBeUnified: Bool,
     survivorTargetIdentifier: String,
     originalSurvivorIdentifier: String,
     prefetchedSurvivors: inout [String: CNContact],
+    potentiallyUnifiedSurvivors: inout Set<String>,
+    allSurvivorsPotentiallyUnified: Bool,
     prefetchedExisting: inout [String: CNContact],
+    potentiallyUnifiedExisting: inout Set<String>,
+    allExistingPotentiallyUnified: Bool,
     mutatedIDs: inout Set<String>
   ) {
     let liveIdentifier = liveSurvivor.identifier
@@ -1868,6 +1873,35 @@ struct ContactStoreService: ContactStoreProviding {
     let hasDistinctTargetID = survivorTargetIdentifier != liveIdentifier
     let hasDistinctOriginalID = originalSurvivorIdentifier != liveIdentifier
       && originalSurvivorIdentifier != survivorTargetIdentifier
+
+    // Always remove exact matches for the mutated identifiers in O(1).
+    if prefetchedSurvivors.removeValue(forKey: liveIdentifier) != nil {
+      potentiallyUnifiedSurvivors.remove(liveIdentifier)
+    }
+
+    if prefetchedExisting.removeValue(forKey: liveIdentifier) != nil {
+      potentiallyUnifiedExisting.remove(liveIdentifier)
+    }
+
+    if hasDistinctTargetID {
+      if prefetchedSurvivors.removeValue(forKey: survivorTargetIdentifier) != nil {
+        potentiallyUnifiedSurvivors.remove(survivorTargetIdentifier)
+      }
+
+      if prefetchedExisting.removeValue(forKey: survivorTargetIdentifier) != nil {
+        potentiallyUnifiedExisting.remove(survivorTargetIdentifier)
+      }
+    }
+
+    if hasDistinctOriginalID {
+      if prefetchedSurvivors.removeValue(forKey: originalSurvivorIdentifier) != nil {
+        potentiallyUnifiedSurvivors.remove(originalSurvivorIdentifier)
+      }
+
+      if prefetchedExisting.removeValue(forKey: originalSurvivorIdentifier) != nil {
+        potentiallyUnifiedExisting.remove(originalSurvivorIdentifier)
+      }
+    }
 
     func matchesAliasedEntry(key: String, contact: CNContact) -> Bool {
       if key == liveIdentifier || contact.identifier == liveIdentifier {
@@ -1897,35 +1931,67 @@ struct ContactStoreService: ContactStoreProviding {
       return false
     }
 
-    // When a survivor is unified with constituent IDs, mutating it fetched under one ID makes
-    // prefetched entries keyed by its unified ID or sibling constituent IDs stale.
-    // Check both directions because CNContact.isUnifiedWithContact is not always symmetric
-    // between constituent and synthetic unified identifiers.
-    let invalidatedSurvivorKeys = prefetchedSurvivors.compactMap { key, contact -> String? in
-      if matchesAliasedEntry(key: key, contact: contact) {
-        return key
-      } else {
-        return nil
+    func pruneCache(
+      _ cache: inout [String: CNContact],
+      potentiallyUnified: inout Set<String>,
+      allPotentiallyUnified: Bool
+    ) {
+      guard !cache.isEmpty else {
+        return
+      }
+
+      var keysToRemove: [String]? = nil
+
+      // Non-unified constituent records (unifyResults = false) are keyed by their own constituent
+      // identifier and only alias a unified synthetic record (or a contact fetched via unified
+      // fallback). Skip the full scan whenever neither side can participate in cross-ID aliasing.
+      if liveSurvivorMayBeUnified || allPotentiallyUnified {
+        for (key, contact) in cache {
+          if matchesAliasedEntry(key: key, contact: contact) {
+            if keysToRemove == nil {
+              keysToRemove = [key]
+            } else {
+              keysToRemove?.append(key)
+            }
+          }
+        }
+      } else if !potentiallyUnified.isEmpty {
+        for key in potentiallyUnified {
+          guard let contact = cache[key] else {
+            continue
+          }
+
+          if matchesAliasedEntry(key: key, contact: contact) {
+            if keysToRemove == nil {
+              keysToRemove = [key]
+            } else {
+              keysToRemove?.append(key)
+            }
+          }
+        }
+      }
+
+      guard let invalidatedKeys = keysToRemove else {
+        return
+      }
+
+      for key in invalidatedKeys {
+        cache.removeValue(forKey: key)
+        potentiallyUnified.remove(key)
+        mutatedIDs.insert(key)
       }
     }
 
-    for key in invalidatedSurvivorKeys {
-      prefetchedSurvivors.removeValue(forKey: key)
-      mutatedIDs.insert(key)
-    }
-
-    let invalidatedExistingKeys = prefetchedExisting.compactMap { key, contact -> String? in
-      if matchesAliasedEntry(key: key, contact: contact) {
-        return key
-      } else {
-        return nil
-      }
-    }
-
-    for key in invalidatedExistingKeys {
-      prefetchedExisting.removeValue(forKey: key)
-      mutatedIDs.insert(key)
-    }
+    pruneCache(
+      &prefetchedSurvivors,
+      potentiallyUnified: &potentiallyUnifiedSurvivors,
+      allPotentiallyUnified: allSurvivorsPotentiallyUnified
+    )
+    pruneCache(
+      &prefetchedExisting,
+      potentiallyUnified: &potentiallyUnifiedExisting,
+      allPotentiallyUnified: allExistingPotentiallyUnified
+    )
   }
 
   static func revertMerges(
@@ -1937,25 +2003,29 @@ struct ContactStoreService: ContactStoreProviding {
     let photoFetchKeys = baseFetchKeys + [CNContactImageDataKey as any CNKeyDescriptor]
     let validContainers = backend.validContainerIdentifiers()
     var prefetchedSurvivorsWithoutPhoto: [String: CNContact] = [:]
+    var potentiallyUnifiedSurvivorIDs: Set<String> = []
+    var allSurvivorsPotentiallyUnified = false
     var prefetchedSurvivorQueryIDs: Set<String> = []
     var prefetchedExistingByID: [String: CNContact] = [:]
+    var potentiallyUnifiedExistingIDs: Set<String> = []
+    var allExistingPotentiallyUnified = false
     var prefetchedExistenceQueryIDs: Set<String> = []
+    var survivorFrequency: [String: Int] = [:]
+    var remainingAbsorbedMergeCountByID: [String: Int] = [:]
     var mutatedIDs: Set<String> = []
 
     if backend.supportsBatchedOperations && merges.count > 1 {
-      var survivorFrequency: [String: Int] = [:]
-      var absorbedMergeCountByID: [String: Int] = [:]
       for merge in merges {
         survivorFrequency[merge.survivorTargetIdentifier, default: 0] += 1
         var seenInMerge: Set<String> = []
         for item in merge.absorbedSnapshots {
           if seenInMerge.insert(item.activeContactIdentifier).inserted {
-            absorbedMergeCountByID[item.activeContactIdentifier, default: 0] += 1
+            remainingAbsorbedMergeCountByID[item.activeContactIdentifier, default: 0] += 1
           }
 
           if item.contact.identifier != item.activeContactIdentifier {
             if seenInMerge.insert(item.contact.identifier).inserted {
-              absorbedMergeCountByID[item.contact.identifier, default: 0] += 1
+              remainingAbsorbedMergeCountByID[item.contact.identifier, default: 0] += 1
             }
           }
         }
@@ -1969,7 +2039,7 @@ struct ContactStoreService: ContactStoreProviding {
         guard
           !merge.photoWasDonated,
           survivorFrequency[survivorID] == 1,
-          absorbedMergeCountByID[survivorID] == nil
+          remainingAbsorbedMergeCountByID[survivorID] == nil
         else {
           continue
         }
@@ -1979,10 +2049,19 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       if !survivorIDsWithoutPhoto.isEmpty {
-        prefetchedSurvivorsWithoutPhoto = backend.fetchStoredContacts(
+        let survivorBatch = backend.fetchStoredContactsWithProvenance(
           withIdentifiers: survivorIDsWithoutPhoto,
           keysToFetch: baseFetchKeys
         )
+        prefetchedSurvivorsWithoutPhoto = survivorBatch.contactsByID
+        if let unifiedIDs = survivorBatch.potentiallyUnifiedIDs {
+          potentiallyUnifiedSurvivorIDs = unifiedIDs
+          for (key, contact) in prefetchedSurvivorsWithoutPhoto where contact.identifier != key {
+            potentiallyUnifiedSurvivorIDs.insert(key)
+          }
+        } else {
+          allSurvivorsPotentiallyUnified = true
+        }
       }
 
       var allExistenceIDs: [String] = []
@@ -1997,7 +2076,7 @@ struct ContactStoreService: ContactStoreProviding {
         for item in merge.absorbedSnapshots {
           let activeID = item.activeContactIdentifier
           if survivorFrequency[activeID] == nil,
-            absorbedMergeCountByID[activeID] == 1,
+            remainingAbsorbedMergeCountByID[activeID] == 1,
             prefetchedExistenceQueryIDs.insert(activeID).inserted
           {
             allExistenceIDs.append(activeID)
@@ -2006,7 +2085,7 @@ struct ContactStoreService: ContactStoreProviding {
           let originalID = item.contact.identifier
           if originalID != activeID,
             survivorFrequency[originalID] == nil,
-            absorbedMergeCountByID[originalID] == 1,
+            remainingAbsorbedMergeCountByID[originalID] == 1,
             prefetchedExistenceQueryIDs.insert(originalID).inserted
           {
             allExistenceIDs.append(originalID)
@@ -2015,10 +2094,54 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       if !allExistenceIDs.isEmpty {
-        prefetchedExistingByID = backend.fetchStoredContacts(
+        let existingBatch = backend.fetchStoredContactsWithProvenance(
           withIdentifiers: allExistenceIDs,
           keysToFetch: idOnlyKeys
         )
+        prefetchedExistingByID = existingBatch.contactsByID
+        if let unifiedIDs = existingBatch.potentiallyUnifiedIDs {
+          potentiallyUnifiedExistingIDs = unifiedIDs
+          for (key, contact) in prefetchedExistingByID where contact.identifier != key {
+            potentiallyUnifiedExistingIDs.insert(key)
+          }
+        } else {
+          allExistingPotentiallyUnified = true
+        }
+      }
+    }
+
+    func releaseConsumedExistenceIDs(for merge: MergeGroupUndoSnapshot) {
+      guard !remainingAbsorbedMergeCountByID.isEmpty && !merge.absorbedSnapshots.isEmpty else {
+        return
+      }
+
+      var seenInMerge: Set<String> = []
+      func releaseID(_ identifier: String) {
+        guard seenInMerge.insert(identifier).inserted else {
+          return
+        }
+
+        guard let remaining = remainingAbsorbedMergeCountByID[identifier] else {
+          return
+        }
+
+        let updatedCount = remaining - 1
+        if updatedCount <= 0 {
+          remainingAbsorbedMergeCountByID.removeValue(forKey: identifier)
+          if survivorFrequency[identifier] == nil {
+            prefetchedExistingByID.removeValue(forKey: identifier)
+            potentiallyUnifiedExistingIDs.remove(identifier)
+          }
+        } else {
+          remainingAbsorbedMergeCountByID[identifier] = updatedCount
+        }
+      }
+
+      for item in merge.absorbedSnapshots {
+        releaseID(item.activeContactIdentifier)
+        if item.contact.identifier != item.activeContactIdentifier {
+          releaseID(item.contact.identifier)
+        }
       }
     }
 
@@ -2030,6 +2153,10 @@ struct ContactStoreService: ContactStoreProviding {
 
     for merge in merges {
       autoreleasepool {
+        defer {
+          releaseConsumedExistenceIDs(for: merge)
+        }
+
         let fetchKeys: [any CNKeyDescriptor]
         if merge.photoWasDonated {
           fetchKeys = photoFetchKeys
@@ -2038,19 +2165,31 @@ struct ContactStoreService: ContactStoreProviding {
         }
 
         let liveSurvivorCandidate: CNContact?
+        let liveSurvivorMayBeUnified: Bool
         let consumedPrefetchedSurvivor = prefetchedSurvivorsWithoutPhoto.removeValue(
           forKey: merge.survivorTargetIdentifier
         )
+        let wasPrefetchedUnified = potentiallyUnifiedSurvivorIDs.remove(
+          merge.survivorTargetIdentifier
+        ) != nil
         if !merge.photoWasDonated,
           prefetchedSurvivorQueryIDs.contains(merge.survivorTargetIdentifier),
           !mutatedIDs.contains(merge.survivorTargetIdentifier)
         {
           liveSurvivorCandidate = consumedPrefetchedSurvivor
+          if let candidate = consumedPrefetchedSurvivor {
+            liveSurvivorMayBeUnified = allSurvivorsPotentiallyUnified
+              || wasPrefetchedUnified
+              || candidate.identifier != merge.survivorTargetIdentifier
+          } else {
+            liveSurvivorMayBeUnified = false
+          }
         } else {
           liveSurvivorCandidate = backend.fetchStoredContact(
             withIdentifier: merge.survivorTargetIdentifier,
             keysToFetch: fetchKeys
           )
+          liveSurvivorMayBeUnified = true
         }
 
         guard let liveSurvivor = liveSurvivorCandidate else {
@@ -2086,7 +2225,7 @@ struct ContactStoreService: ContactStoreProviding {
 
         // First try a single atomic save request covering all not-yet-recreated absorbed cards and
         // the survivor revert so partial state is avoided whenever all target containers accept writes.
-        let existingByID: [String: CNContact]
+        var fetchedExistingByID: [String: CNContact]? = nil
         if backend.supportsBatchedOperations && !merge.absorbedSnapshots.isEmpty {
           var existenceIDs: [String] = []
           existenceIDs.reserveCapacity(merge.absorbedSnapshots.count * 2)
@@ -2109,16 +2248,12 @@ struct ContactStoreService: ContactStoreProviding {
             }
           }
 
-          if canUsePrefetch {
-            existingByID = prefetchedExistingByID
-          } else {
-            existingByID = backend.fetchStoredContacts(
+          if !canUsePrefetch {
+            fetchedExistingByID = backend.fetchStoredContacts(
               withIdentifiers: existenceIDs,
               keysToFetch: idOnlyKeys
             )
           }
-        } else {
-          existingByID = [:]
         }
 
         var missingAbsorbed: [DeletedContactUndoSnapshot] = []
@@ -2127,7 +2262,11 @@ struct ContactStoreService: ContactStoreProviding {
         for item in merge.absorbedSnapshots {
           let existingID: String?
           if backend.supportsBatchedOperations {
-            existingID = existingContactIdentifier(for: item, in: existingByID)
+            if let fetchedExistingByID {
+              existingID = existingContactIdentifier(for: item, in: fetchedExistingByID)
+            } else {
+              existingID = existingContactIdentifier(for: item, in: prefetchedExistingByID)
+            }
           } else {
             existingID = existingContactIdentifier(
               for: item,
@@ -2208,10 +2347,15 @@ struct ContactStoreService: ContactStoreProviding {
 
           invalidateAliasedPrefetchEntries(
             for: liveSurvivor,
+            liveSurvivorMayBeUnified: liveSurvivorMayBeUnified,
             survivorTargetIdentifier: merge.survivorTargetIdentifier,
             originalSurvivorIdentifier: merge.originalSurvivor.identifier,
             prefetchedSurvivors: &prefetchedSurvivorsWithoutPhoto,
+            potentiallyUnifiedSurvivors: &potentiallyUnifiedSurvivorIDs,
+            allSurvivorsPotentiallyUnified: allSurvivorsPotentiallyUnified,
             prefetchedExisting: &prefetchedExistingByID,
+            potentiallyUnifiedExisting: &potentiallyUnifiedExistingIDs,
+            allExistingPotentiallyUnified: allExistingPotentiallyUnified,
             mutatedIDs: &mutatedIDs
           )
           didCompleteAtomically = true
@@ -2238,10 +2382,15 @@ struct ContactStoreService: ContactStoreProviding {
             try backend.updateContact(fallbackSurvivorMutable)
             invalidateAliasedPrefetchEntries(
               for: liveSurvivor,
+              liveSurvivorMayBeUnified: liveSurvivorMayBeUnified,
               survivorTargetIdentifier: merge.survivorTargetIdentifier,
               originalSurvivorIdentifier: merge.originalSurvivor.identifier,
               prefetchedSurvivors: &prefetchedSurvivorsWithoutPhoto,
+              potentiallyUnifiedSurvivors: &potentiallyUnifiedSurvivorIDs,
+              allSurvivorsPotentiallyUnified: allSurvivorsPotentiallyUnified,
               prefetchedExisting: &prefetchedExistingByID,
+              potentiallyUnifiedExisting: &potentiallyUnifiedExistingIDs,
+              allExistingPotentiallyUnified: allExistingPotentiallyUnified,
               mutatedIDs: &mutatedIDs
             )
           } catch {
@@ -2792,15 +2941,24 @@ struct ContactStoreService: ContactStoreProviding {
     return try? store.unifiedContacts(matching: predicate, keysToFetch: keysToFetch).first
   }
 
+  struct StoredContactBatchResult {
+    let contactsByID: [String: CNContact]
+    /// Identifiers resolved via unified fallback or whose returned contact identifier differed from
+    /// the requested key. When `nil`, callers must conservatively treat every entry as potentially
+    /// unified (for example, test backends implementing only `fetchStoredContacts`).
+    let potentiallyUnifiedIDs: Set<String>?
+  }
+
   /// Fetches contacts by identifier in bounded chunks, preferring exact non-unified constituent
-  /// records first and falling back to `unifiedContacts` only for unmatched identifiers.
-  static func fetchStoredContacts(
+  /// records first and falling back to `unifiedContacts` only for unmatched identifiers, returning
+  /// which identifiers required the unified fallback.
+  static func fetchStoredContactsWithProvenance(
     withIdentifiers identifiers: [String],
     keysToFetch: [any CNKeyDescriptor],
     chunkSize: Int = saveBatchChunkSize,
     fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
     fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
-  ) -> [String: CNContact] {
+  ) -> StoredContactBatchResult {
     var uniqueIDs: [String] = []
     var seenIDs: Set<String> = []
     for identifier in identifiers where !identifier.isEmpty {
@@ -2810,11 +2968,12 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     guard !uniqueIDs.isEmpty else {
-      return [:]
+      return StoredContactBatchResult(contactsByID: [:], potentiallyUnifiedIDs: [])
     }
 
     let safeChunkSize = max(1, chunkSize)
     var results: [String: CNContact] = [:]
+    var potentiallyUnifiedIDs: Set<String> = []
     var startIndex = 0
 
     while startIndex < uniqueIDs.count {
@@ -2841,16 +3000,19 @@ struct ContactStoreService: ContactStoreProviding {
           let unifiedContacts = fetchUnified(remainingIDs, keysToFetch)
           for contact in unifiedContacts {
             results[contact.identifier] = contact
+            potentiallyUnifiedIDs.insert(contact.identifier)
           }
 
           if remainingIDs.count == 1 && unifiedContacts.count == 1 {
             results[remainingIDs[0]] = unifiedContacts[0]
+            potentiallyUnifiedIDs.insert(remainingIDs[0])
           } else {
             for missingID in remainingIDs where results[missingID] == nil {
               if let unifiedMatch = unifiedContacts.first(where: { contact in
                 return contact.isUnifiedWithContact(withIdentifier: missingID)
               }) {
                 results[missingID] = unifiedMatch
+                potentiallyUnifiedIDs.insert(missingID)
               }
             }
           }
@@ -2860,15 +3022,36 @@ struct ContactStoreService: ContactStoreProviding {
       startIndex = endIndex
     }
 
-    return results
+    return StoredContactBatchResult(
+      contactsByID: results,
+      potentiallyUnifiedIDs: potentiallyUnifiedIDs
+    )
   }
 
-  fileprivate static func fetchStoredContacts(
+  /// Fetches contacts by identifier in bounded chunks, preferring exact non-unified constituent
+  /// records first and falling back to `unifiedContacts` only for unmatched identifiers.
+  static func fetchStoredContacts(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor],
+    chunkSize: Int = saveBatchChunkSize,
+    fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
+    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [String: CNContact] {
+    return fetchStoredContactsWithProvenance(
+      withIdentifiers: identifiers,
+      keysToFetch: keysToFetch,
+      chunkSize: chunkSize,
+      fetchNonUnified: fetchNonUnified,
+      fetchUnified: fetchUnified
+    ).contactsByID
+  }
+
+  fileprivate static func fetchStoredContactsWithProvenance(
     withIdentifiers identifiers: [String],
     keysToFetch: [any CNKeyDescriptor],
     in store: CNContactStore
-  ) -> [String: CNContact] {
-    return fetchStoredContacts(
+  ) -> StoredContactBatchResult {
+    return fetchStoredContactsWithProvenance(
       withIdentifiers: identifiers,
       keysToFetch: keysToFetch,
       fetchNonUnified: { chunkIDs, keys in
@@ -2888,6 +3071,18 @@ struct ContactStoreService: ContactStoreProviding {
         return (try? store.unifiedContacts(matching: predicate, keysToFetch: keys)) ?? []
       }
     )
+  }
+
+  fileprivate static func fetchStoredContacts(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor],
+    in store: CNContactStore
+  ) -> [String: CNContact] {
+    return fetchStoredContactsWithProvenance(
+      withIdentifiers: identifiers,
+      keysToFetch: keysToFetch,
+      in: store
+    ).contactsByID
   }
 
   /// Resolves unified identifiers for newly added constituent identifiers in bounded chunks.
@@ -3277,6 +3472,10 @@ protocol UndoStoreBackend {
     withIdentifiers identifiers: [String],
     keysToFetch: [any CNKeyDescriptor]
   ) -> [String: CNContact]
+  func fetchStoredContactsWithProvenance(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> ContactStoreService.StoredContactBatchResult
   func validContainerIdentifiers() -> Set<String>
   func addContact(
     _ mutable: CNMutableContact,
@@ -3324,6 +3523,16 @@ extension UndoStoreBackend {
     }
 
     return results
+  }
+
+  func fetchStoredContactsWithProvenance(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> ContactStoreService.StoredContactBatchResult {
+    return ContactStoreService.StoredContactBatchResult(
+      contactsByID: fetchStoredContacts(withIdentifiers: identifiers, keysToFetch: keysToFetch),
+      potentiallyUnifiedIDs: nil
+    )
   }
 
   func addContacts(
@@ -3400,6 +3609,17 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
     keysToFetch: [any CNKeyDescriptor]
   ) -> [String: CNContact] {
     return ContactStoreService.fetchStoredContacts(
+      withIdentifiers: identifiers,
+      keysToFetch: keysToFetch,
+      in: store
+    )
+  }
+
+  func fetchStoredContactsWithProvenance(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> ContactStoreService.StoredContactBatchResult {
+    return ContactStoreService.fetchStoredContactsWithProvenance(
       withIdentifiers: identifiers,
       keysToFetch: keysToFetch,
       in: store

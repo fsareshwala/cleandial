@@ -33985,6 +33985,209 @@ struct DeferredThumbnailFetchTests {
     )
   }
 
+  @Test("revertMerges skips alias scans for non-unified batches and releases consumed prefetched existing IDs")
+  func revertMergesNonUnifiedFastPathAndPrefetchRelease() {
+    final class ProbeCountingContact: CNMutableContact {
+      let customID: String
+      let probeCounter: ProbeCounter
+
+      final class ProbeCounter {
+        var count = 0
+      }
+
+      init(customID: String, probeCounter: ProbeCounter) {
+        self.customID = customID
+        self.probeCounter = probeCounter
+        super.init()
+        self.givenName = "NonUnified"
+        self.familyName = customID
+        self.contactType = .person
+      }
+
+      required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+      }
+
+      override var identifier: String {
+        return customID
+      }
+
+      override func isKeyAvailable(_ key: String) -> Bool {
+        return true
+      }
+
+      override func isUnifiedWithContact(withIdentifier contactIdentifier: String) -> Bool {
+        probeCounter.count += 1
+        return false
+      }
+
+      override func mutableCopy() -> Any {
+        let copy = ProbeCountingContact(customID: customID, probeCounter: probeCounter)
+        return copy
+      }
+    }
+
+    final class NonUnifiedFastPathBackend: UndoStoreBackend {
+      let probeCounter: ProbeCountingContact.ProbeCounter
+      weak var weakFirstAbsorbed: CNContact?
+      var sawFirstAbsorbedReleasedDuringSecondMerge = false
+      var executeCount = 0
+      var singleFetchIDs: [String] = []
+      var batchFetchCalls: [(ids: [String], isIDOnly: Bool)] = []
+
+      init(probeCounter: ProbeCountingContact.ProbeCounter) {
+        self.probeCounter = probeCounter
+      }
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        singleFetchIDs.append(identifier)
+        return ProbeCountingContact(customID: identifier, probeCounter: probeCounter)
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        return fetchStoredContactsWithProvenance(
+          withIdentifiers: identifiers,
+          keysToFetch: keysToFetch
+        ).contactsByID
+      }
+
+      func fetchStoredContactsWithProvenance(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> ContactStoreService.StoredContactBatchResult {
+        let stringKeys = keysToFetch.compactMap { $0 as? String }
+        let isIDOnly = stringKeys == [CNContactIdentifierKey]
+        batchFetchCalls.append((ids: identifiers, isIDOnly: isIDOnly))
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          let contact = ProbeCountingContact(customID: identifier, probeCounter: probeCounter)
+          results[identifier] = contact
+          if isIDOnly && identifier == "A1" {
+            weakFirstAbsorbed = contact
+          }
+        }
+
+        return ContactStoreService.StoredContactBatchResult(
+          contactsByID: results,
+          potentiallyUnifiedIDs: []
+        )
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        return "recreated-\(UUID().uuidString)"
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {}
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        executeCount += 1
+        if executeCount == 2 && weakFirstAbsorbed == nil {
+          sawFirstAbsorbedReleasedDuringSecondMerge = true
+        }
+
+        return []
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let probeCounter = ProbeCountingContact.ProbeCounter()
+    let backend = NonUnifiedFastPathBackend(probeCounter: probeCounter)
+
+    let merge1 = MergeGroupUndoSnapshot(
+      originalSurvivor: ProbeCountingContact(customID: "S1", probeCounter: probeCounter),
+      survivorTargetIdentifier: "S1",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: makeTestCNContact(givenName: "Abs", familyName: "One"),
+          activeContactIdentifier: "A1",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+    let merge2 = MergeGroupUndoSnapshot(
+      originalSurvivor: ProbeCountingContact(customID: "S2", probeCounter: probeCounter),
+      survivorTargetIdentifier: "S2",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: makeTestCNContact(givenName: "Abs", familyName: "Two"),
+          activeContactIdentifier: "A2",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+    let merge3 = MergeGroupUndoSnapshot(
+      originalSurvivor: ProbeCountingContact(customID: "S3", probeCounter: probeCounter),
+      survivorTargetIdentifier: "S3",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: makeTestCNContact(givenName: "Abs", familyName: "Three"),
+          activeContactIdentifier: "A3",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+
+    let result = ContactStoreService.revertMerges([merge1, merge2, merge3], in: backend)
+    #expect(result.succeededCount == 3)
+    #expect(result.failedCount == 0)
+    #expect(backend.singleFetchIDs.isEmpty)
+    // Pure non-unified batch skips all isUnifiedWithContact alias probes.
+    #expect(probeCounter.count == 0)
+    // Unique prefetched absorbed entry A1 is released once merge1 completes.
+    #expect(backend.sawFirstAbsorbedReleasedDuringSecondMerge)
+    // Batch prefetch occurred once for survivors and once for existing IDs (no re-fetches).
+    #expect(backend.batchFetchCalls.count == 2)
+  }
+
   @MainActor
   @Test("executeDuplicateMergeGroups skips malformed groups missing survivor from sourceContacts")
   func executeDuplicateMergeGroupsSkipsMalformedGroups() async {
