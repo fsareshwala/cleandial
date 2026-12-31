@@ -28190,30 +28190,72 @@ struct CleanupEnhancementsTests {
       seededPhoneContacts: seededContacts
     )
 
-    // Verify display name and valid explicit-plus parse were seeded cleanly.
+    // Verify display name and valid explicit-plus parse were seeded cleanly, and that cache hits
+    // do not evaluate the lazy normalizedParseInput autoclosure.
     #expect(cache.displayName(for: validPlusCard) == "Ada Lovelace")
+    var validEvalCount = 0
+    func trackValidInput() -> String {
+      validEvalCount += 1
+      return "+1 (415) 555-0142"
+    }
+
     let validEntry = cache.explicitPlusParse(
       phoneID: validPlus.id,
       sanitized: "+1 (415) 555-0142",
-      normalizedParseInput: "+1 (415) 555-0142",
+      normalizedParseInput: trackValidInput(),
       safeRegion: "US",
       phoneNumberUtility: Contact.sharedPhoneNumberUtility
     )
+    #expect(validEvalCount == 0)
     #expect(validEntry.parsedIgnoreTypeTrue != nil)
     #expect(validEntry.e164 == "+14155550142")
     #expect(validEntry.international == "+1 415-555-0142")
 
     // Verify invalid explicit-plus parse was seeded as nil so engines do not re-parse it.
+    var invalidEvalCount = 0
+    func trackInvalidInput() -> String {
+      invalidEvalCount += 1
+      return "+1 000 123"
+    }
+
     let invalidEntry = cache.explicitPlusParse(
       phoneID: invalidPlus.id,
       sanitized: "+1 000 123",
-      normalizedParseInput: "+1 000 123",
+      normalizedParseInput: trackInvalidInput(),
       safeRegion: "US",
       phoneNumberUtility: Contact.sharedPhoneNumberUtility
     )
+    #expect(invalidEvalCount == 0)
     #expect(invalidEntry.parsedIgnoreTypeTrue == nil)
     #expect(invalidEntry.e164 == nil)
     #expect(invalidEntry.international == nil)
+
+    // Verify cache miss evaluates normalizedParseInput once and typedExplicitPlusParse reuses it.
+    var missEvalCount = 0
+    func trackMissInput() -> String {
+      missEvalCount += 1
+      return "+1 415-555-0188"
+    }
+
+    let missTyped = cache.typedExplicitPlusParse(
+      phoneID: "uncached-typed-id",
+      sanitized: "+1 415-555-0188",
+      normalizedParseInput: trackMissInput(),
+      safeRegion: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    #expect(missEvalCount == 1)
+    #expect(missTyped != nil)
+
+    let hitTyped = cache.typedExplicitPlusParse(
+      phoneID: "uncached-typed-id",
+      sanitized: "+1 415-555-0188",
+      normalizedParseInput: trackMissInput(),
+      safeRegion: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    #expect(missEvalCount == 1)
+    #expect(hitTyped != nil)
 
     // Verify non-explicit number was NOT pre-seeded as explicit-plus.
     let bareEntry = cache.explicitPlusParse(

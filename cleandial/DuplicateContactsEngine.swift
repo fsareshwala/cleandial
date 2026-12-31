@@ -1168,14 +1168,13 @@ enum DuplicateDetector {
       let cachedParsed: PhoneNumber?
       let cachedE164: String?
       if let scanCache {
-        let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(
-          sanitized,
-          phoneNumberUtility: phoneNumberUtility
-        )
         let entry = scanCache.explicitPlusParse(
           phoneID: phoneID,
           sanitized: sanitized,
-          normalizedParseInput: normalizedInput,
+          normalizedParseInput: CountryCodeResolver.normalizeExtensionForParsing(
+            sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          ),
           safeRegion: safeRegion,
           phoneNumberUtility: phoneNumberUtility
         )

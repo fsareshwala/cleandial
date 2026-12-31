@@ -333,7 +333,6 @@ enum CardPolishEngine {
     let formattedInternational: String?
     let phoneID: String?
     let explicitPlusSanitized: String?
-    let explicitPlusNormalizedInput: String?
   }
 
   private static func polishPhoneNumbers(
@@ -466,19 +465,24 @@ enum CardPolishEngine {
       let effectiveParsed: PhoneNumber?
       if labelUsesPhoneNumberType(entry.label),
         let sanitized = info.explicitPlusSanitized,
-        let normalizedInput = info.explicitPlusNormalizedInput,
         let phoneID = info.phoneID
       {
         if let scanCache {
           effectiveParsed = scanCache.typedExplicitPlusParse(
             phoneID: phoneID,
             sanitized: sanitized,
-            normalizedParseInput: normalizedInput,
+            normalizedParseInput: CountryCodeResolver.normalizeExtensionForParsing(
+              sanitized,
+              phoneNumberUtility: phoneNumberUtility
+            ),
             safeRegion: safeRegion,
             phoneNumberUtility: phoneNumberUtility
           )
         } else if let typedParsed = try? phoneNumberUtility.parse(
-          normalizedInput,
+          CountryCodeResolver.normalizeExtensionForParsing(
+            sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          ),
           withRegion: safeRegion,
           ignoreType: false
         ),
@@ -591,8 +595,7 @@ enum CardPolishEngine {
         hasExplicitPlus: false,
         formattedInternational: nil,
         phoneID: nil,
-        explicitPlusSanitized: nil,
-        explicitPlusNormalizedInput: nil
+        explicitPlusSanitized: nil
       )
     }
 
@@ -600,10 +603,6 @@ enum CardPolishEngine {
     let explicitExt = split.extensionDigits ?? ""
     let phoneID = "\(contact.identifier):\(entry.identifier)"
 
-    let normalizedParseInput = CountryCodeResolver.normalizeExtensionForParsing(
-      sanitized,
-      phoneNumberUtility: phoneNumberUtility
-    )
     let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized)
     if hasExplicitPlus {
       let cachedParsed: PhoneNumber?
@@ -613,7 +612,10 @@ enum CardPolishEngine {
         let cached = scanCache.explicitPlusParse(
           phoneID: phoneID,
           sanitized: sanitized,
-          normalizedParseInput: normalizedParseInput,
+          normalizedParseInput: CountryCodeResolver.normalizeExtensionForParsing(
+            sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          ),
           safeRegion: safeRegion,
           phoneNumberUtility: phoneNumberUtility
         )
@@ -622,7 +624,10 @@ enum CardPolishEngine {
         cachedIntl = cached.international
       } else if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
         let parsed = try? phoneNumberUtility.parse(
-          normalizedParseInput,
+          CountryCodeResolver.normalizeExtensionForParsing(
+            sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          ),
           withRegion: safeRegion,
           ignoreType: true
         ),
@@ -650,8 +655,7 @@ enum CardPolishEngine {
           hasExplicitPlus: true,
           formattedInternational: intl,
           phoneID: phoneID,
-          explicitPlusSanitized: sanitized,
-          explicitPlusNormalizedInput: normalizedParseInput
+          explicitPlusSanitized: sanitized
         )
       }
     }
@@ -699,8 +703,7 @@ enum CardPolishEngine {
         hasExplicitPlus: false,
         formattedInternational: resolution.selectedCandidate.internationalPreview,
         phoneID: nil,
-        explicitPlusSanitized: nil,
-        explicitPlusNormalizedInput: nil
+        explicitPlusSanitized: nil
       )
     }
 
@@ -711,8 +714,7 @@ enum CardPolishEngine {
       hasExplicitPlus: hasExplicitPlus,
       formattedInternational: nil,
       phoneID: nil,
-      explicitPlusSanitized: nil,
-      explicitPlusNormalizedInput: nil
+      explicitPlusSanitized: nil
     )
   }
 

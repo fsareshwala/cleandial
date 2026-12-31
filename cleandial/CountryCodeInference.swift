@@ -605,7 +605,7 @@ final class ContactScanCache {
   func explicitPlusParse(
     phoneID: String,
     sanitized: String,
-    normalizedParseInput: String,
+    normalizedParseInput: @autoclosure () -> String,
     safeRegion: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> CachedExplicitPlusParse {
@@ -621,7 +621,7 @@ final class ContactScanCache {
     let international: String?
     if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
       let candidate = try? phoneNumberUtility.parse(
-        normalizedParseInput,
+        normalizedParseInput(),
         withRegion: normalizedRegion,
         ignoreType: true
       ),
@@ -655,15 +655,26 @@ final class ContactScanCache {
   func typedExplicitPlusParse(
     phoneID: String,
     sanitized: String,
-    normalizedParseInput: String,
+    normalizedParseInput: @autoclosure () -> String,
     safeRegion: String,
     phoneNumberUtility: PhoneNumberUtility
   ) -> PhoneNumber? {
     let normalizedRegion = CountryCatalog.normalizedDefaultRegionCode(from: safeRegion)
+    var cachedNormalizedInput: String?
+    func resolveNormalizedInput() -> String {
+      if let cachedNormalizedInput {
+        return cachedNormalizedInput
+      }
+
+      let resolved = normalizedParseInput()
+      cachedNormalizedInput = resolved
+      return resolved
+    }
+
     var entry = explicitPlusParse(
       phoneID: phoneID,
       sanitized: sanitized,
-      normalizedParseInput: normalizedParseInput,
+      normalizedParseInput: resolveNormalizedInput(),
       safeRegion: normalizedRegion,
       phoneNumberUtility: phoneNumberUtility
     )
@@ -677,7 +688,7 @@ final class ContactScanCache {
 
     entry.didComputeIgnoreTypeFalse = true
     if let typedParsed = try? phoneNumberUtility.parse(
-      normalizedParseInput,
+      resolveNormalizedInput(),
       withRegion: normalizedRegion,
       ignoreType: false
     ),
