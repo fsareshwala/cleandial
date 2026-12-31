@@ -30001,6 +30001,101 @@ struct CleanupEnhancementsTests {
     #expect(resolved[unifiedB.identifier]?.map(\.identifier) == [constituentB1.identifier])
     #expect(resolved[unifiedC.identifier] == nil)
   }
+
+  @Test
+  func splitPhoneBodyAndExtensionUTF8MarkerGateMatchesReferenceRegex() throws {
+    let referenceRegex = try NSRegularExpression(
+      pattern:
+        #"(?i)(?:\s*,?\s*\(\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\)\s*$|\s*,?\s*\[\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\]\s*$|(?:;ext=\s*|(?:(?<=[0-9\)\]])\s*,\s*|\s+)(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)\]])\s*(?:extn\.?|ext\.?|x|#)\s*:?\s*)([0-9]{1,7})\s*$)"#
+    )
+
+    func referenceSplit(_ text: String) -> (body: String, extensionDigits: String?) {
+      let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+      guard let match = referenceRegex.firstMatch(in: text, options: [], range: nsRange),
+        let fullRange = Range(match.range(at: 0), in: text)
+      else {
+        return (text, nil)
+      }
+
+      var extRange: Range<String.Index>?
+      for groupIndex in 1..<match.numberOfRanges {
+        let groupNSRange = match.range(at: groupIndex)
+        if groupNSRange.location != NSNotFound {
+          extRange = Range(groupNSRange, in: text)
+          break
+        }
+      }
+
+      guard let extRange else {
+        return (text, nil)
+      }
+
+      let body = String(text[..<fullRange.lowerBound]).trimmingCharacters(
+        in: .whitespacesAndNewlines
+      )
+      if body.isEmpty {
+        return (text, nil)
+      }
+
+      return (body, String(text[extRange]))
+    }
+
+    let samples: [String] = [
+      "",
+      "+1 415 555 0100",
+      "(415) 555-0100",
+      "415-555-0100;1234",
+      "415-555-0100, 1234",
+      "+44 20 7946 0958 (1234)",
+      "+1 415 555 0100 ext 123",
+      "+1 415 555 0100 EXT. 4567",
+      "+1 415 555 0100 extn 89",
+      "+1 415 555 0100 EXTN. 1234567",
+      "+1 415 555 0100 extension: 42",
+      "+1 415 555 0100 x99",
+      "+1 415 555 0100 X. 101",
+      "+1 415 555 0100;ext=555",
+      "+1 415 555 0100, int. 303",
+      "+34 912 345 678 anexo 77",
+      "+1 415 555 0100#88",
+      "+1 415 555 0100 (#12)",
+      "+1 415 555 0100 [ext. 34]",
+      "ext 123",
+      "+1 415 555 0100 ext 12345678",
+      "abc-def-ghij",
+      "415-555-0100 note: home",
+      "+1 415 555 0100 ｅｘｔ 123",
+      "+1 415 555 0100 (int 45) — office",
+      "４１５-５５５-０１００",
+      "tel:+14155550100",
+      "alice@example.com",
+    ]
+
+    for sample in samples {
+      let actual = CountryCodeResolver.splitPhoneBodyAndExtension(from: sample)
+      let expected = referenceSplit(sample)
+      #expect(actual.body == expected.body)
+      #expect(actual.extensionDigits == expected.extensionDigits)
+    }
+
+    // Spot-check key parsed extractions explicitly.
+    #expect(
+      CountryCodeResolver.splitPhoneBodyAndExtension(from: "+1 415 555 0100 ext. 123")
+        == ("+1 415 555 0100", "123")
+    )
+    #expect(
+      CountryCodeResolver.splitPhoneBodyAndExtension(from: "+1 415 555 0100, int. 303")
+        == ("+1 415 555 0100", "303")
+    )
+    #expect(
+      CountryCodeResolver.splitPhoneBodyAndExtension(from: "+34 912 345 678 anexo 77")
+        == ("+34 912 345 678", "77")
+    )
+    #expect(
+      CountryCodeResolver.splitPhoneBodyAndExtension(from: "+1 415 555 0100#88")
+        == ("+1 415 555 0100", "88")
+    )
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

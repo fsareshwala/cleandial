@@ -5110,11 +5110,31 @@ enum CountryCodeResolver {
     return segments
   }
 
+  /// Every branch in `trailingExtensionRegex` requires at least one of `#`, `I`/`i`, or `X`/`x`;
+  /// non-ASCII bytes (`>= 0x80`) fall through to the regex to preserve Unicode matching parity.
+  private static func mayContainTrailingExtensionMarker(_ text: String) -> Bool {
+    for byte in text.utf8 {
+      if byte >= 0x80 {
+        return true
+      }
+
+      if byte == 0x23 || byte == 0x49 || byte == 0x69 || byte == 0x58 || byte == 0x78 {
+        return true
+      }
+    }
+
+    return false
+  }
+
   /// Splits a sanitized phone string into its base dialable body and optional numeric extension
   /// (capped at 7 digits to match `libphonenumber` / `PhoneNumberKit` extension parsing).
   static func splitPhoneBodyAndExtension(
     from text: String
   ) -> (body: String, extensionDigits: String?) {
+    guard mayContainTrailingExtensionMarker(text) else {
+      return (text, nil)
+    }
+
     guard let regex = trailingExtensionRegex else {
       return (text, nil)
     }
