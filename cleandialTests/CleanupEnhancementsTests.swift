@@ -30156,6 +30156,40 @@ struct CleanupEnhancementsTests {
     #expect(!CountryCodeResolver.containsDisallowedLetters("+1 (415) 555-0100 ext. 42"))
     #expect(!CountryCodeResolver.containsDisallowedLetters("４１５-５５５-０１００"))
   }
+
+  @Test
+  func foldTokenASCIIFastPathPreservesParityAcrossASCIIAndUnicodeInputs() {
+    let cases: [(input: String, expected: String)] = [
+      ("", ""),
+      ("   ", ""),
+      ("alice", "alice"),
+      ("Alice", "alice"),
+      ("ALICE SMITH", "alice smith"),
+      ("john doe 123", "john doe 123"),
+      ("John  Doe", "john doe"),
+      ("  Alice Smith  ", "alice smith"),
+      ("O'Connor", "o connor"),
+      ("Mary-Jane", "mary jane"),
+      ("Acme, Inc.", "acme inc"),
+      ("Tab\tName", "tab name"),
+      ("Line\nBreak", "line break"),
+      ("Café Müller", "cafe muller"),
+      ("José Álvarez", "jose alvarez"),
+      ("山田 太郎", "山田 太郎"),
+      ("🚀 Rocket Team", "🚀 rocket team"),
+      ("!!!", "!!!"),
+      ("★", "★"),
+      ("A", "a"),
+      ("9", "9"),
+      ("Z0 a9", "z0 a9"),
+      ("123 456 7890", "123 456 7890"),
+      ("\u{200E}Alice Smith\u{200F}", "alice smith"),
+    ]
+
+    for testCase in cases {
+      #expect(foldToken(testCase.input) == testCase.expected)
+    }
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy

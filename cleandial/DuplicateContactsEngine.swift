@@ -8812,10 +8812,70 @@ func foldPhoneticToken(_ raw: String) -> String {
   return foldToken(compat)
 }
 
+private func isASCIIAlphanumericByte(_ byte: UInt8) -> Bool {
+  if (byte >= 0x30 && byte <= 0x39)
+    || (byte >= 0x41 && byte <= 0x5A)
+    || (byte >= 0x61 && byte <= 0x7A)
+  {
+    return true
+  } else {
+    return false
+  }
+}
+
+/// Fast path for already-trimmed strings consisting solely of ASCII alphanumeric words separated
+/// by single `0x20` spaces, bypassing `Character` iteration and token array allocations.
+private func fastFoldCleanASCIIToken(_ text: String) -> String? {
+  let utf8 = text.utf8
+  guard let first = utf8.first, let last = utf8.last else {
+    return nil
+  }
+
+  if !isASCIIAlphanumericByte(first) || !isASCIIAlphanumericByte(last) {
+    return nil
+  }
+
+  var hasUppercase = false
+  var previousWasSpace = false
+  for byte in utf8 {
+    if isASCIIAlphanumericByte(byte) {
+      if byte >= 0x41 && byte <= 0x5A {
+        hasUppercase = true
+      }
+
+      previousWasSpace = false
+    } else if byte == 0x20 && !previousWasSpace {
+      previousWasSpace = true
+    } else {
+      return nil
+    }
+  }
+
+  if !hasUppercase {
+    return text
+  }
+
+  var lowercasedBytes = [UInt8]()
+  lowercasedBytes.reserveCapacity(utf8.count)
+  for byte in utf8 {
+    if byte >= 0x41 && byte <= 0x5A {
+      lowercasedBytes.append(byte + 32)
+    } else {
+      lowercasedBytes.append(byte)
+    }
+  }
+
+  return String(decoding: lowercasedBytes, as: UTF8.self)
+}
+
 func foldToken(_ raw: String) -> String {
   let trimmed = normalizeVisibleTextForTokenFolding(raw)
   guard !trimmed.isEmpty else {
     return ""
+  }
+
+  if let fastFolded = fastFoldCleanASCIIToken(trimmed) {
+    return fastFolded
   }
 
   let primaryTokens = extractFoldedPrimaryTokens(fromNormalizedVisible: trimmed)
