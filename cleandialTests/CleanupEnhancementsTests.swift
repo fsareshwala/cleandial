@@ -852,6 +852,93 @@ struct CleanupEnhancementsTests {
     #expect(VCardBackupExporter.defaultFilename().hasSuffix(".vcf"))
   }
 
+  @Test func cachedDateFormattersMatchFreshOutputAcrossLocalesCalendarsAndConcurrency() async {
+    let gregorian = Calendar(identifier: .gregorian)
+    let utc = try! #require(TimeZone(identifier: "UTC"))
+    let dateA = try! #require(
+      gregorian.date(from: DateComponents(timeZone: utc, year: 1994, month: 7, day: 19, hour: 12))
+    )
+    let dateB = try! #require(
+      gregorian.date(from: DateComponents(timeZone: utc, year: 2026, month: 1, day: 5, hour: 12))
+    )
+
+    let expectedFilenameFormatter = DateFormatter()
+    expectedFilenameFormatter.locale = Locale(identifier: "en_US_POSIX")
+    expectedFilenameFormatter.timeZone = .current
+    expectedFilenameFormatter.dateFormat = "yyyy-MM-dd"
+
+    for sampleDate in [dateA, dateB] {
+      let expectedStamp = expectedFilenameFormatter.string(from: sampleDate)
+      #expect(
+        VCardBackupExporter.defaultFilename(date: sampleDate)
+          == "CleanDial-Contacts-Backup-\(expectedStamp).vcf"
+      )
+    }
+
+    let scenarios: [(locale: Locale, calendar: Calendar, hasYear: Bool, date: Date)] = [
+      (Locale(identifier: "en_US"), Calendar(identifier: .gregorian), true, dateA),
+      (Locale(identifier: "en_US"), Calendar(identifier: .gregorian), false, dateA),
+      (Locale(identifier: "ja_JP@calendar=japanese"), Calendar(identifier: .japanese), true, dateB),
+      (Locale(identifier: "ja_JP@calendar=japanese"), Calendar(identifier: .japanese), false, dateB),
+      (Locale(identifier: "ar_SA@calendar=islamic-umalqura"), Calendar(identifier: .islamicUmmAlQura), true, dateB),
+    ]
+
+    var expectedOutputs: [String] = []
+    for scenario in scenarios {
+      let fresh = DateFormatter()
+      fresh.locale = scenario.locale
+      fresh.calendar = scenario.calendar
+      fresh.timeZone = utc
+      if scenario.hasYear {
+        fresh.setLocalizedDateFormatFromTemplate("yMMMd")
+      } else {
+        fresh.setLocalizedDateFormatFromTemplate("MMMd")
+      }
+
+      expectedOutputs.append(fresh.string(from: scenario.date))
+    }
+
+    for (index, scenario) in scenarios.enumerated() {
+      let actual = ContactMerger.formatBirthdayDate(
+        scenario.date,
+        hasYear: scenario.hasYear,
+        locale: scenario.locale,
+        calendar: scenario.calendar,
+        timeZone: utc
+      )
+      #expect(actual == expectedOutputs[index])
+    }
+
+    await withTaskGroup(of: Bool.self) { group in
+      for iteration in 0..<40 {
+        let scenarioIndex = iteration % scenarios.count
+        let scenario = scenarios[scenarioIndex]
+        let expectedBirthday = expectedOutputs[scenarioIndex]
+        let expectedFilename = "CleanDial-Contacts-Backup-\(expectedFilenameFormatter.string(from: scenario.date)).vcf"
+
+        group.addTask {
+          let actualBirthday = ContactMerger.formatBirthdayDate(
+            scenario.date,
+            hasYear: scenario.hasYear,
+            locale: scenario.locale,
+            calendar: scenario.calendar,
+            timeZone: utc
+          )
+          let actualFilename = VCardBackupExporter.defaultFilename(date: scenario.date)
+          if actualBirthday == expectedBirthday && actualFilename == expectedFilename {
+            return true
+          } else {
+            return false
+          }
+        }
+      }
+
+      for await didMatch in group {
+        #expect(didMatch)
+      }
+    }
+  }
+
   @MainActor
   @Test func viewModelEndToEndIgnoreReaches100PercentSearchContainerUndoAndBackupWork() async {
     let defaults = makeIsolatedDefaults()

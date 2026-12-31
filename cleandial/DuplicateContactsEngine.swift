@@ -8096,6 +8096,55 @@ enum ContactMerger {
     return nil
   }
 
+  private struct BirthdayFormatterKey: Hashable {
+    let localeIdentifier: String
+    let calendarIdentifier: Calendar.Identifier
+    let timeZoneIdentifier: String
+    let template: String
+  }
+
+  private static let birthdayFormatterLock = NSLock()
+  private static var birthdayFormatterCache: [BirthdayFormatterKey: DateFormatter] = [:]
+
+  static func formatBirthdayDate(
+    _ date: Date,
+    hasYear: Bool,
+    locale: Locale = .current,
+    calendar: Calendar = .current,
+    timeZone: TimeZone = .current
+  ) -> String {
+    let template: String
+    if hasYear {
+      template = "yMMMd"
+    } else {
+      template = "MMMd"
+    }
+
+    let key = BirthdayFormatterKey(
+      localeIdentifier: locale.identifier,
+      calendarIdentifier: calendar.identifier,
+      timeZoneIdentifier: timeZone.identifier,
+      template: template
+    )
+
+    return birthdayFormatterLock.withLock {
+      let formatter: DateFormatter
+      if let cached = birthdayFormatterCache[key] {
+        formatter = cached
+      } else {
+        let created = DateFormatter()
+        created.locale = locale
+        created.calendar = calendar
+        created.timeZone = timeZone
+        created.setLocalizedDateFormatFromTemplate(template)
+        birthdayFormatterCache[key] = created
+        formatter = created
+      }
+
+      return formatter.string(from: date)
+    }
+  }
+
   private static func formatBirthdaySummary(for contact: CNContact) -> String? {
     guard contact.isKeyAvailable(CNContactBirthdayKey), let bday = contact.birthday else {
       return nil
@@ -8126,14 +8175,7 @@ enum ContactMerger {
       return nil
     }
 
-    let formatter = DateFormatter()
-    if validYear != nil {
-      formatter.setLocalizedDateFormatFromTemplate("yMMMd")
-    } else {
-      formatter.setLocalizedDateFormatFromTemplate("MMMd")
-    }
-
-    return formatter.string(from: date)
+    return formatBirthdayDate(date, hasYear: validYear != nil)
   }
 
   private static func formatPostalAddressOneLine(_ address: CNPostalAddress) -> String {

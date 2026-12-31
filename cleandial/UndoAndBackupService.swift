@@ -273,11 +273,19 @@ struct CleanupUndoEntry: Identifiable, @unchecked Sendable {
 // MARK: - Privacy-Safe vCard Backup Serialization & FileDocument
 
 enum VCardBackupExporter {
-  static func defaultFilename(date: Date = Date()) -> String {
+  private static let filenameFormatterLock = NSLock()
+  private static let filenameFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "yyyy-MM-dd"
-    let stamp = formatter.string(from: date)
+    return formatter
+  }()
+
+  static func defaultFilename(date: Date = Date()) -> String {
+    let stamp = filenameFormatterLock.withLock {
+      filenameFormatter.timeZone = .current
+      return filenameFormatter.string(from: date)
+    }
     return "CleanDial-Contacts-Backup-\(stamp).vcf"
   }
 
