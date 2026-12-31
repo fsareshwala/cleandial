@@ -31813,4 +31813,408 @@ struct DeferredThumbnailFetchTests {
     #expect(rebuilt.hydratedThumbnails == ["ada-1": photoAda])
     #expect(rebuilt.confirmationSignature == groups[0].confirmationSignature)
   }
+
+  @Test("fetchStoredContacts prefers non-unified constituents and falls back to unified in chunks")
+  func fetchStoredContactsConstituentFirstWithUnifiedFallback() {
+    let constituentA = makeTestCNContact(givenName: "Ada", familyName: "Lovelace")
+    let constituentB = makeTestCNContact(givenName: "Alan", familyName: "Turing")
+    let unifiedC = makeTestCNContact(givenName: "Grace", familyName: "Hopper")
+
+    var nonUnifiedChunkSizes: [Int] = []
+    var unifiedChunkIDs: [[String]] = []
+
+    let result = ContactStoreService.fetchStoredContacts(
+      withIdentifiers: [
+        constituentA.identifier,
+        unifiedC.identifier,
+        constituentA.identifier,
+        "",
+        constituentB.identifier,
+        "missing-id",
+      ],
+      keysToFetch: [CNContactIdentifierKey as any CNKeyDescriptor],
+      chunkSize: 2,
+      fetchNonUnified: { chunkIDs, _ in
+        nonUnifiedChunkSizes.append(chunkIDs.count)
+        return [constituentA, constituentB].filter { contact in
+          return chunkIDs.contains(contact.identifier)
+        }
+      },
+      fetchUnified: { remainingIDs, _ in
+        unifiedChunkIDs.append(remainingIDs)
+        return [unifiedC].filter { contact in
+          return remainingIDs.contains(contact.identifier)
+        }
+      }
+    )
+
+    #expect(nonUnifiedChunkSizes == [2, 2])
+    #expect(unifiedChunkIDs == [[unifiedC.identifier], ["missing-id"]])
+    #expect(result[constituentA.identifier]?.givenName == "Ada")
+    #expect(result[constituentB.identifier]?.givenName == "Alan")
+    #expect(result[unifiedC.identifier]?.givenName == "Grace")
+    #expect(result["missing-id"] == nil)
+  }
+
+  @Test("resolveUnifiedIdentifiers batches chunks and preserves unmatched fallback IDs")
+  func resolveUnifiedIdentifiersBatchedChunks() {
+    var requestedChunks: [[String]] = []
+    let standalone = makeTestCNContact(givenName: "Solo", familyName: "Card")
+
+    let resolved = ContactStoreService.resolveUnifiedIdentifiers(
+      forNewIdentifiers: [standalone.identifier, "new-1", standalone.identifier, "", "new-2"],
+      chunkSize: 2,
+      fetchUnified: { chunkIDs, _ in
+        requestedChunks.append(chunkIDs)
+        return [standalone].filter { contact in
+          return chunkIDs.contains(contact.identifier)
+        }
+      }
+    )
+
+    #expect(requestedChunks == [[standalone.identifier, "new-1"], ["new-2"]])
+    #expect(resolved[standalone.identifier] == standalone.identifier)
+    #expect(resolved["new-1"] == "new-1")
+    #expect(resolved["new-2"] == "new-2")
+  }
+
+  @Test("restoreContacts batches fetches and updates with per-item fallback and cancellation")
+  func restoreContactsBatchedFallbackAndCancellation() {
+    enum BatchUndoError: Error {
+      case chunkRejected
+    }
+
+    final class BatchedRestoreBackend: UndoStoreBackend {
+      var storedByID: [String: CNContact] = [:]
+      var failingTargetIDs: Set<String> = []
+      var fetchBatchCalls: [[String]] = []
+      var updateBatchCalls: [[String]] = []
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedByID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        fetchBatchCalls.append(identifiers)
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = storedByID[identifier] {
+            results[identifier] = contact
+          }
+        }
+
+        return results
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        return mutable.identifier
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        try updateContacts([mutable])
+      }
+
+      func updateContacts(_ mutables: [CNMutableContact]) throws {
+        updateBatchCalls.append(mutables.map(\.identifier))
+        for mutable in mutables {
+          if failingTargetIDs.contains(mutable.identifier) {
+            throw BatchUndoError.chunkRejected
+          }
+        }
+
+        for mutable in mutables {
+          storedByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+        }
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        return []
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let c1 = makeTestCNContact(givenName: "Before1", familyName: "Test")
+    let c2 = makeTestCNContact(givenName: "Before2", familyName: "Test")
+    let c3 = makeTestCNContact(givenName: "Before3", familyName: "Test")
+    let missingSnapshot = makeTestCNContact(givenName: "Missing", familyName: "Test")
+
+    let live1 = (c1.mutableCopy() as! CNMutableContact)
+    live1.givenName = "After1"
+    let live2 = (c2.mutableCopy() as! CNMutableContact)
+    live2.givenName = "After2"
+    let live3 = (c3.mutableCopy() as! CNMutableContact)
+    live3.givenName = "After3"
+
+    let backend = BatchedRestoreBackend()
+    backend.storedByID[c1.identifier] = live1
+    backend.storedByID[c2.identifier] = live2
+    backend.storedByID[c3.identifier] = live3
+    backend.failingTargetIDs.insert(c2.identifier)
+
+    let snapshots = [
+      ModifiedContactUndoSnapshot(snapshot: c1, targetIdentifier: c1.identifier),
+      ModifiedContactUndoSnapshot(snapshot: c2, targetIdentifier: c2.identifier),
+      ModifiedContactUndoSnapshot(snapshot: c3, targetIdentifier: c3.identifier),
+      ModifiedContactUndoSnapshot(
+        snapshot: missingSnapshot,
+        targetIdentifier: missingSnapshot.identifier
+      ),
+    ]
+
+    let result = ContactStoreService.restoreContacts(
+      snapshots,
+      in: backend,
+      maxChunkSize: 4
+    )
+    #expect(backend.fetchBatchCalls.count == 1)
+    #expect(backend.updateBatchCalls.count == 4)
+    #expect(backend.updateBatchCalls[0].count == 3)
+    #expect(result.succeededCount == 2)
+    #expect(result.failedCount == 1)
+    #expect(result.missingTargetCount == 1)
+    #expect(result.succeededIdentifiers.contains(c1.identifier))
+    #expect(result.succeededIdentifiers.contains(c3.identifier))
+    #expect(result.succeededIdentifiers.contains(missingSnapshot.identifier))
+    #expect(!result.succeededIdentifiers.contains(c2.identifier))
+    #expect(backend.storedByID[c1.identifier]?.givenName == "Before1")
+    #expect(backend.storedByID[c2.identifier]?.givenName == "After2")
+    #expect(backend.storedByID[c3.identifier]?.givenName == "Before3")
+
+    // Verify cancellation skips remaining chunks.
+    let cancelBackend = BatchedRestoreBackend()
+    cancelBackend.storedByID[c1.identifier] = live1
+    var cancelChecks = 0
+    let cancelledResult = ContactStoreService.restoreContacts(
+      [ModifiedContactUndoSnapshot(snapshot: c1, targetIdentifier: c1.identifier)],
+      in: cancelBackend,
+      maxChunkSize: 1,
+      isCancelled: {
+        cancelChecks += 1
+        return true
+      }
+    )
+    #expect(cancelChecks >= 1)
+    #expect(cancelBackend.fetchBatchCalls.isEmpty)
+    #expect(cancelledResult == .empty)
+  }
+
+  @Test("recreateContacts batches existence checks, adds, fallback, and unified ID resolution")
+  func recreateContactsBatchedFallbackAndUnifiedResolution() {
+    enum BatchAddError: Error {
+      case containerRejected
+    }
+
+    final class BatchedRecreateBackend: UndoStoreBackend {
+      var storedByID: [String: CNContact] = [:]
+      var rejectedContainers: Set<String> = []
+      var fetchBatchCalls: [[String]] = []
+      var addBatchCalls: [Int] = []
+      var singleAddCalls: [(department: String, containerID: String?)] = []
+      var unifiedResolveCalls: [[String]] = []
+      var restoredGroupsByDepartment: [String: [String]] = [:]
+      var unifiedMap: [String: String] = [:]
+      private var nextID = 0
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedByID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        fetchBatchCalls.append(identifiers)
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = storedByID[identifier] {
+            results[identifier] = contact
+          }
+        }
+
+        return results
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud", "readonly"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        singleAddCalls.append((department: mutable.departmentName, containerID: containerIdentifier))
+        if let containerIdentifier, rejectedContainers.contains(containerIdentifier) {
+          throw BatchAddError.containerRejected
+        }
+
+        nextID += 1
+        let newID = "minted-\(nextID)-\(mutable.departmentName)"
+        storedByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        return newID
+      }
+
+      func addContacts(
+        _ additions: [(mutable: CNMutableContact, containerIdentifier: String?)]
+      ) throws -> [String] {
+        addBatchCalls.append(additions.count)
+        for addition in additions {
+          if let cid = addition.containerIdentifier, rejectedContainers.contains(cid) {
+            throw BatchAddError.containerRejected
+          }
+        }
+
+        var minted: [String] = []
+        for addition in additions {
+          nextID += 1
+          let newID = "minted-\(nextID)-\(addition.mutable.departmentName)"
+          storedByID[newID] = (addition.mutable.copy() as? CNContact) ?? addition.mutable
+          minted.append(newID)
+        }
+
+        return minted
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {}
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        return []
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {
+        restoredGroupsByDepartment[mutable.departmentName] = groupIdentifiers
+      }
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        if let mapped = unifiedMap[firstNewID] {
+          return mapped
+        }
+
+        return firstNewID
+      }
+
+      func resolveUnifiedIdentifiers(forNewIdentifiers identifiers: [String]) -> [String: String] {
+        unifiedResolveCalls.append(identifiers)
+        var resolved: [String: String] = [:]
+        for identifier in identifiers {
+          resolved[identifier] = resolveUnifiedIdentifier(forNewIdentifier: identifier)
+        }
+
+        return resolved
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let existing = makeTestCNContact(givenName: "Existing", familyName: "Card")
+    let cA = (makeTestCNContact(givenName: "Alpha", familyName: "Card").mutableCopy() as! CNMutableContact)
+    cA.departmentName = "A"
+    let cB = (makeTestCNContact(givenName: "Beta", familyName: "Card").mutableCopy() as! CNMutableContact)
+    cB.departmentName = "B"
+
+    let backend = BatchedRecreateBackend()
+    backend.storedByID[existing.identifier] = existing
+    backend.rejectedContainers.insert("readonly")
+    backend.unifiedMap["minted-1-A"] = "unified-A"
+
+    let snapshots = [
+      DeletedContactUndoSnapshot(
+        contact: existing,
+        activeContactIdentifier: "transient-existing",
+        imageData: nil,
+        containerIdentifier: "icloud",
+        groupIdentifiers: [],
+        sourceTargetIdentifier: "transient-existing"
+      ),
+      DeletedContactUndoSnapshot(
+        contact: cA,
+        activeContactIdentifier: cA.identifier,
+        imageData: nil,
+        containerIdentifier: "icloud",
+        groupIdentifiers: ["grp-a"],
+        sourceTargetIdentifier: "source-A"
+      ),
+      DeletedContactUndoSnapshot(
+        contact: cB,
+        activeContactIdentifier: cB.identifier,
+        imageData: nil,
+        containerIdentifier: "readonly",
+        groupIdentifiers: ["grp-b"],
+        sourceTargetIdentifier: "source-B"
+      ),
+    ]
+
+    let result = ContactStoreService.recreateContacts(
+      snapshots,
+      in: backend,
+      maxChunkSize: 10
+    )
+    #expect(backend.fetchBatchCalls.count == 1)
+    #expect(backend.addBatchCalls == [2])
+    #expect(backend.singleAddCalls.count == 3)
+    #expect(backend.singleAddCalls[0].department == "A")
+    #expect(backend.singleAddCalls[0].containerID == "icloud")
+    #expect(backend.singleAddCalls[1].department == "B")
+    #expect(backend.singleAddCalls[1].containerID == "readonly")
+    #expect(backend.singleAddCalls[2].department == "B")
+    #expect(backend.singleAddCalls[2].containerID == nil)
+    #expect(backend.unifiedResolveCalls.count == 1)
+    #expect(result.succeededCount == 2)
+    #expect(result.failedCount == 0)
+    #expect(result.recreatedIdentifierMap["transient-existing"] == existing.identifier)
+    #expect(result.recreatedIdentifierMap["source-A"] == "unified-A")
+    #expect(result.recreatedIdentifierMap["source-B"] == "minted-2-B")
+    #expect(backend.restoredGroupsByDepartment["A"] == ["grp-a"])
+    #expect(backend.restoredGroupsByDepartment["B"] == ["grp-b"])
+  }
 }

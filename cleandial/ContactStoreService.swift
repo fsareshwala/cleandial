@@ -610,7 +610,7 @@ struct ContactStoreService: ContactStoreProviding {
     let payload: Payload
   }
 
-  private enum SaveBatchError: Error {
+  fileprivate enum SaveBatchError: Error {
     case mutableCopyFailed
   }
 
@@ -1251,45 +1251,111 @@ struct ContactStoreService: ContactStoreProviding {
 
   static func restoreContacts(
     _ snapshots: [ModifiedContactUndoSnapshot],
-    in backend: any UndoStoreBackend
+    in backend: any UndoStoreBackend,
+    maxChunkSize: Int = saveBatchChunkSize,
+    isCancelled: () -> Bool = {
+      return Task.isCancelled
+    }
   ) -> SaveOperationResult {
+    guard !snapshots.isEmpty else {
+      return .empty
+    }
+
     let keys = bulkEnumerationKeys()
+    let rawItems = snapshots.map { item in
+      return SaveBatchItem(
+        identifier: item.targetIdentifier,
+        weight: 1,
+        payload: item
+      )
+    }
+    let chunks = partitionIntoUniqueIDChunks(rawItems, maxChunkSize: maxChunkSize)
     var succeeded = 0
     var failed = 0
     var missingTargets = 0
     var completedIdentifiers: Set<String> = []
 
-    for item in snapshots {
+    for chunk in chunks {
+      if isCancelled() {
+        break
+      }
+
       autoreleasepool {
-        guard
-          let liveContact = backend.fetchStoredContact(
-            withIdentifier: item.targetIdentifier,
-            keysToFetch: keys
+        let chunkIDs = chunk.map(\.identifier)
+        let fetchedByID = backend.fetchStoredContacts(
+          withIdentifiers: chunkIDs,
+          keysToFetch: keys
+        )
+        var updatesToSave: [SaveBatchItem<(snapshot: ModifiedContactUndoSnapshot, liveMutable: CNMutableContact)>] = []
+        updatesToSave.reserveCapacity(chunk.count)
+        var snapshotIDByTargetID: [String: String] = [:]
+
+        for batchItem in chunk {
+          let item = batchItem.payload
+          guard let liveContact = fetchedByID[item.targetIdentifier] else {
+            missingTargets += 1
+            completedIdentifiers.insert(item.targetIdentifier)
+            completedIdentifiers.insert(item.snapshot.identifier)
+            continue
+          }
+
+          guard
+            let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
+            let snapshotMutable = item.snapshot.mutableCopy() as? CNMutableContact
+          else {
+            failed += 1
+            continue
+          }
+
+          copyBulkMergedFields(from: snapshotMutable, to: liveMutable)
+          snapshotIDByTargetID[item.targetIdentifier] = item.snapshot.identifier
+          updatesToSave.append(
+            SaveBatchItem(
+              identifier: item.targetIdentifier,
+              weight: 1,
+              payload: (snapshot: item, liveMutable: liveMutable)
+            )
           )
-        else {
-          missingTargets += 1
-          completedIdentifiers.insert(item.targetIdentifier)
-          completedIdentifiers.insert(item.snapshot.identifier)
-          return
         }
 
-        guard
-          let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
-          let snapshotMutable = item.snapshot.mutableCopy() as? CNMutableContact
-        else {
-          failed += 1
-          return
-        }
+        if backend.supportsBatchedOperations {
+          let batchResult = executeBatchedSave(
+            updatesToSave,
+            maxChunkSize: maxChunkSize,
+            isCancelled: isCancelled,
+            executeChunk: { saveChunk in
+              try backend.updateContacts(saveChunk.map(\.payload.liveMutable))
+            },
+            onItemFailure: { error, _ in
+              let nsError = error as NSError
+              print("Error restoring contact (\(nsError.domain) code \(nsError.code))")
+            }
+          )
+          succeeded += batchResult.succeededCount
+          failed += batchResult.failedCount
+          for targetID in batchResult.succeededIdentifiers {
+            completedIdentifiers.insert(targetID)
+            if let snapshotID = snapshotIDByTargetID[targetID] {
+              completedIdentifiers.insert(snapshotID)
+            }
+          }
+        } else {
+          for updateItem in updatesToSave {
+            if isCancelled() {
+              break
+            }
 
-        copyBulkMergedFields(from: snapshotMutable, to: liveMutable)
-
-        do {
-          try backend.updateContact(liveMutable)
-          succeeded += 1
-          completedIdentifiers.insert(item.targetIdentifier)
-          completedIdentifiers.insert(item.snapshot.identifier)
-        } catch {
-          failed += 1
+            do {
+              try backend.updateContact(updateItem.payload.liveMutable)
+              succeeded += 1
+              completedIdentifiers.insert(updateItem.payload.snapshot.targetIdentifier)
+              completedIdentifiers.insert(updateItem.payload.snapshot.snapshot.identifier)
+            } catch {
+              failed += 1
+              let nsError = error as NSError
+              print("Error restoring contact (\(nsError.domain) code \(nsError.code))")
+            }
+          }
         }
       }
     }
@@ -1300,6 +1366,23 @@ struct ContactStoreService: ContactStoreProviding {
       missingTargetCount: missingTargets,
       succeededIdentifiers: completedIdentifiers
     )
+  }
+
+  private static func existingContactIdentifier(
+    for item: DeletedContactUndoSnapshot,
+    in existingByID: [String: CNContact]
+  ) -> String? {
+    if existingByID[item.activeContactIdentifier] != nil {
+      return item.activeContactIdentifier
+    }
+
+    if item.activeContactIdentifier != item.contact.identifier,
+      existingByID[item.contact.identifier] != nil
+    {
+      return item.contact.identifier
+    }
+
+    return nil
   }
 
   private static func existingContactIdentifier(
@@ -1365,100 +1448,232 @@ struct ContactStoreService: ContactStoreProviding {
     }
   }
 
+  private static func addRecreatedItemWithFallback(
+    _ item: DeletedContactUndoSnapshot,
+    fresh: CNMutableContact,
+    in backend: any UndoStoreBackend,
+    succeeded: inout Int,
+    failed: inout Int,
+    completedIdentifiers: inout Set<String>,
+    recreatedIdentifierMap: inout [String: String],
+    firstNewIDBySourceTarget: inout [String: String]
+  ) {
+    do {
+      let newIdentifier = try backend.addContact(
+        fresh,
+        toContainerWithIdentifier: item.containerIdentifier
+      )
+      succeeded += 1
+      recordRecreatedIdentifier(
+        newIdentifier,
+        for: item,
+        recreatedIdentifierMap: &recreatedIdentifierMap,
+        firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+      )
+      if !newIdentifier.isEmpty {
+        completedIdentifiers.insert(newIdentifier)
+      }
+
+      completedIdentifiers.insert(item.activeContactIdentifier)
+      completedIdentifiers.insert(item.contact.identifier)
+      backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fresh)
+    } catch {
+      // Fall back to default container with a fresh mutable instance if the original container rejected or moved.
+      let fallbackFresh = VCardBackupExporter.makeFreshMutableContact(
+        from: item.contact,
+        explicitImageData: item.imageData
+      )
+      do {
+        let newIdentifier = try backend.addContact(
+          fallbackFresh,
+          toContainerWithIdentifier: nil
+        )
+        succeeded += 1
+        recordRecreatedIdentifier(
+          newIdentifier,
+          for: item,
+          recreatedIdentifierMap: &recreatedIdentifierMap,
+          firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+        )
+        if !newIdentifier.isEmpty {
+          completedIdentifiers.insert(newIdentifier)
+        }
+
+        completedIdentifiers.insert(item.activeContactIdentifier)
+        completedIdentifiers.insert(item.contact.identifier)
+        backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fallbackFresh)
+      } catch {
+        failed += 1
+        let nsError = error as NSError
+        print("Error recreating contact (\(nsError.domain) code \(nsError.code))")
+      }
+    }
+  }
+
   static func recreateContacts(
     _ snapshots: [DeletedContactUndoSnapshot],
-    in backend: any UndoStoreBackend
+    in backend: any UndoStoreBackend,
+    maxChunkSize: Int = saveBatchChunkSize,
+    isCancelled: () -> Bool = {
+      return Task.isCancelled
+    }
   ) -> SaveOperationResult {
+    guard !snapshots.isEmpty else {
+      return .empty
+    }
+
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    let safeChunkSize = max(1, maxChunkSize)
     var succeeded = 0
     var failed = 0
     var completedIdentifiers: Set<String> = []
     var recreatedIdentifierMap: [String: String] = [:]
     var firstNewIDBySourceTarget: [String: String] = [:]
+    var startIndex = 0
 
-    for item in snapshots {
+    while startIndex < snapshots.count {
+      if isCancelled() {
+        break
+      }
+
+      let endIndex = min(snapshots.count, startIndex + safeChunkSize)
+      let chunk = Array(snapshots[startIndex..<endIndex])
+
       autoreleasepool {
-        // Never mint a duplicate copy if the original or previously recreated record already exists.
-        if let existingID = existingContactIdentifier(
-          for: item,
-          keysToFetch: idOnlyKeys,
-          in: backend
-        ) {
-          completedIdentifiers.insert(existingID)
-          completedIdentifiers.insert(item.activeContactIdentifier)
-          completedIdentifiers.insert(item.contact.identifier)
-          recordAlreadyExistingIdentifier(
-            existingID,
-            for: item,
-            recreatedIdentifierMap: &recreatedIdentifierMap,
-            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
-          )
-
-          return
+        var existenceIDs: [String] = []
+        existenceIDs.reserveCapacity(chunk.count * 2)
+        for item in chunk {
+          existenceIDs.append(item.activeContactIdentifier)
+          if item.contact.identifier != item.activeContactIdentifier {
+            existenceIDs.append(item.contact.identifier)
+          }
         }
 
-        let fresh = VCardBackupExporter.makeFreshMutableContact(
-          from: item.contact,
-          explicitImageData: item.imageData
+        let existingByID = backend.fetchStoredContacts(
+          withIdentifiers: existenceIDs,
+          keysToFetch: idOnlyKeys
         )
+        var pendingAdditions: [(item: DeletedContactUndoSnapshot, fresh: CNMutableContact)] = []
+        pendingAdditions.reserveCapacity(chunk.count)
 
-        do {
-          let newIdentifier = try backend.addContact(
-            fresh,
-            toContainerWithIdentifier: item.containerIdentifier
-          )
-          succeeded += 1
-          recordRecreatedIdentifier(
-            newIdentifier,
-            for: item,
-            recreatedIdentifierMap: &recreatedIdentifierMap,
-            firstNewIDBySourceTarget: &firstNewIDBySourceTarget
-          )
-          if !newIdentifier.isEmpty {
-            completedIdentifiers.insert(newIdentifier)
-          }
-
-          completedIdentifiers.insert(item.activeContactIdentifier)
-          completedIdentifiers.insert(item.contact.identifier)
-          backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fresh)
-        } catch {
-          // Fall back to default container with a fresh mutable instance if the original container rejected or moved.
-          let fallbackFresh = VCardBackupExporter.makeFreshMutableContact(
-            from: item.contact,
-            explicitImageData: item.imageData
-          )
-          do {
-            let newIdentifier = try backend.addContact(
-              fallbackFresh,
-              toContainerWithIdentifier: nil
-            )
-            succeeded += 1
-            recordRecreatedIdentifier(
-              newIdentifier,
+        for item in chunk {
+          // Never mint a duplicate copy if the original or previously recreated record already exists.
+          if let existingID = existingContactIdentifier(for: item, in: existingByID) {
+            completedIdentifiers.insert(existingID)
+            completedIdentifiers.insert(item.activeContactIdentifier)
+            completedIdentifiers.insert(item.contact.identifier)
+            recordAlreadyExistingIdentifier(
+              existingID,
               for: item,
               recreatedIdentifierMap: &recreatedIdentifierMap,
               firstNewIDBySourceTarget: &firstNewIDBySourceTarget
             )
-            if !newIdentifier.isEmpty {
-              completedIdentifiers.insert(newIdentifier)
+            continue
+          }
+
+          let fresh = VCardBackupExporter.makeFreshMutableContact(
+            from: item.contact,
+            explicitImageData: item.imageData
+          )
+          pendingAdditions.append((item: item, fresh: fresh))
+        }
+
+        if pendingAdditions.isEmpty {
+          return
+        }
+
+        if backend.supportsBatchedOperations && pendingAdditions.count > 1 {
+          do {
+            let batchInput = pendingAdditions.map { entry in
+              return (
+                mutable: entry.fresh,
+                containerIdentifier: entry.item.containerIdentifier
+              )
+            }
+            let mintedIDs = try backend.addContacts(batchInput)
+            for (idx, entry) in pendingAdditions.enumerated() {
+              let newIdentifier: String
+              if idx < mintedIDs.count {
+                newIdentifier = mintedIDs[idx]
+              } else {
+                newIdentifier = entry.fresh.identifier
+              }
+
+              succeeded += 1
+              recordRecreatedIdentifier(
+                newIdentifier,
+                for: entry.item,
+                recreatedIdentifierMap: &recreatedIdentifierMap,
+                firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+              )
+              if !newIdentifier.isEmpty {
+                completedIdentifiers.insert(newIdentifier)
+              }
+
+              completedIdentifiers.insert(entry.item.activeContactIdentifier)
+              completedIdentifiers.insert(entry.item.contact.identifier)
+              backend.restoreGroupMemberships(
+                entry.item.groupIdentifiers,
+                forAddedContact: entry.fresh
+              )
             }
 
-            completedIdentifiers.insert(item.activeContactIdentifier)
-            completedIdentifiers.insert(item.contact.identifier)
-            backend.restoreGroupMemberships(item.groupIdentifiers, forAddedContact: fallbackFresh)
-          } catch {
-            failed += 1
             return
+          } catch {
+            // Fall through to per-item add with default-container fallback on transactional chunk failure.
+          }
+        }
+
+        for entry in pendingAdditions {
+          if isCancelled() {
+            break
+          }
+
+          autoreleasepool {
+            let freshForItem: CNMutableContact
+            if backend.supportsBatchedOperations && pendingAdditions.count > 1 {
+              freshForItem = VCardBackupExporter.makeFreshMutableContact(
+                from: entry.item.contact,
+                explicitImageData: entry.item.imageData
+              )
+            } else {
+              freshForItem = entry.fresh
+            }
+
+            addRecreatedItemWithFallback(
+              entry.item,
+              fresh: freshForItem,
+              in: backend,
+              succeeded: &succeeded,
+              failed: &failed,
+              completedIdentifiers: &completedIdentifiers,
+              recreatedIdentifierMap: &recreatedIdentifierMap,
+              firstNewIDBySourceTarget: &firstNewIDBySourceTarget
+            )
           }
         }
       }
+
+      startIndex = endIndex
     }
 
+    var sourceTargetsNeedingUnifiedLookup: [(sourceTargetID: String, firstNewID: String)] = []
+    var newIDsToResolve: [String] = []
     for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
     where recreatedIdentifierMap[sourceTargetID] == nil {
-      let unifiedID = backend.resolveUnifiedIdentifier(forNewIdentifier: firstNewID)
-      if !unifiedID.isEmpty && unifiedID != sourceTargetID {
-        recreatedIdentifierMap[sourceTargetID] = unifiedID
+      sourceTargetsNeedingUnifiedLookup.append(
+        (sourceTargetID: sourceTargetID, firstNewID: firstNewID)
+      )
+      newIDsToResolve.append(firstNewID)
+    }
+
+    if !newIDsToResolve.isEmpty {
+      let resolvedByNewID = backend.resolveUnifiedIdentifiers(forNewIdentifiers: newIDsToResolve)
+      for entry in sourceTargetsNeedingUnifiedLookup {
+        let unifiedID = resolvedByNewID[entry.firstNewID] ?? entry.firstNewID
+        if !unifiedID.isEmpty && unifiedID != entry.sourceTargetID {
+          recreatedIdentifierMap[entry.sourceTargetID] = unifiedID
+        }
       }
     }
 
@@ -2185,6 +2400,162 @@ struct ContactStoreService: ContactStoreProviding {
     return try? store.unifiedContacts(matching: predicate, keysToFetch: keysToFetch).first
   }
 
+  /// Fetches contacts by identifier in bounded chunks, preferring exact non-unified constituent
+  /// records first and falling back to `unifiedContacts` only for unmatched identifiers.
+  static func fetchStoredContacts(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor],
+    chunkSize: Int = saveBatchChunkSize,
+    fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
+    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [String: CNContact] {
+    var uniqueIDs: [String] = []
+    var seenIDs: Set<String> = []
+    for identifier in identifiers where !identifier.isEmpty {
+      if seenIDs.insert(identifier).inserted {
+        uniqueIDs.append(identifier)
+      }
+    }
+
+    guard !uniqueIDs.isEmpty else {
+      return [:]
+    }
+
+    let safeChunkSize = max(1, chunkSize)
+    var results: [String: CNContact] = [:]
+    var startIndex = 0
+
+    while startIndex < uniqueIDs.count {
+      let endIndex = min(uniqueIDs.count, startIndex + safeChunkSize)
+      let chunkIDs = Array(uniqueIDs[startIndex..<endIndex])
+
+      autoreleasepool {
+        var matchedIDs: Set<String> = []
+        let constituentContacts = fetchNonUnified(chunkIDs, keysToFetch)
+        for contact in constituentContacts {
+          matchedIDs.insert(contact.identifier)
+          results[contact.identifier] = contact
+        }
+
+        let remainingIDs = chunkIDs.filter { identifier in
+          if matchedIDs.contains(identifier) {
+            return false
+          } else {
+            return true
+          }
+        }
+
+        if !remainingIDs.isEmpty {
+          let unifiedContacts = fetchUnified(remainingIDs, keysToFetch)
+          for contact in unifiedContacts {
+            results[contact.identifier] = contact
+          }
+
+          if remainingIDs.count == 1 && unifiedContacts.count == 1 {
+            results[remainingIDs[0]] = unifiedContacts[0]
+          } else {
+            for missingID in remainingIDs where results[missingID] == nil {
+              if let unifiedMatch = unifiedContacts.first(where: { contact in
+                return contact.isUnifiedWithContact(withIdentifier: missingID)
+              }) {
+                results[missingID] = unifiedMatch
+              }
+            }
+          }
+        }
+      }
+
+      startIndex = endIndex
+    }
+
+    return results
+  }
+
+  fileprivate static func fetchStoredContacts(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor],
+    in store: CNContactStore
+  ) -> [String: CNContact] {
+    return fetchStoredContacts(
+      withIdentifiers: identifiers,
+      keysToFetch: keysToFetch,
+      fetchNonUnified: { chunkIDs, keys in
+        let predicate = CNContact.predicateForContacts(withIdentifiers: chunkIDs)
+        let request = CNContactFetchRequest(keysToFetch: keys)
+        request.unifyResults = false
+        request.predicate = predicate
+        var fetched: [CNContact] = []
+        try? store.enumerateContacts(with: request) { contact, _ in
+          fetched.append(contact)
+        }
+
+        return fetched
+      },
+      fetchUnified: { remainingIDs, keys in
+        let predicate = CNContact.predicateForContacts(withIdentifiers: remainingIDs)
+        return (try? store.unifiedContacts(matching: predicate, keysToFetch: keys)) ?? []
+      }
+    )
+  }
+
+  /// Resolves unified identifiers for newly added constituent identifiers in bounded chunks.
+  static func resolveUnifiedIdentifiers(
+    forNewIdentifiers identifiers: [String],
+    chunkSize: Int = saveBatchChunkSize,
+    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [String: String] {
+    var uniqueIDs: [String] = []
+    var seenIDs: Set<String> = []
+    for identifier in identifiers where !identifier.isEmpty {
+      if seenIDs.insert(identifier).inserted {
+        uniqueIDs.append(identifier)
+      }
+    }
+
+    guard !uniqueIDs.isEmpty else {
+      return [:]
+    }
+
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    let safeChunkSize = max(1, chunkSize)
+    var resolved: [String: String] = [:]
+    var startIndex = 0
+
+    while startIndex < uniqueIDs.count {
+      let endIndex = min(uniqueIDs.count, startIndex + safeChunkSize)
+      let chunkIDs = Array(uniqueIDs[startIndex..<endIndex])
+
+      autoreleasepool {
+        let unifiedContacts = fetchUnified(chunkIDs, idOnlyKeys)
+        var unifiedIDsPresent: Set<String> = []
+        for contact in unifiedContacts {
+          unifiedIDsPresent.insert(contact.identifier)
+        }
+
+        if chunkIDs.count == 1 && unifiedContacts.count == 1 {
+          resolved[chunkIDs[0]] = unifiedContacts[0].identifier
+          return
+        }
+
+        for candidateID in chunkIDs {
+          if unifiedIDsPresent.contains(candidateID) {
+            resolved[candidateID] = candidateID
+          } else if let match = unifiedContacts.first(where: { contact in
+            return contact.isUnifiedWithContact(withIdentifier: candidateID)
+          }) {
+            resolved[candidateID] = match.identifier
+          } else {
+            resolved[candidateID] = candidateID
+          }
+        }
+      }
+
+      startIndex = endIndex
+    }
+
+    return resolved
+  }
+
   static func resolveConstituentsByUnifiedID(
     forUnifiedContacts unifiedContacts: [CNContact],
     keysToFetch: [any CNKeyDescriptor],
@@ -2478,16 +2849,25 @@ struct ContactStoreService: ContactStoreProviding {
 }
 
 protocol UndoStoreBackend {
+  var supportsBatchedOperations: Bool { get }
   func fetchStoredContact(
     withIdentifier identifier: String,
     keysToFetch: [any CNKeyDescriptor]
   ) -> CNContact?
+  func fetchStoredContacts(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> [String: CNContact]
   func validContainerIdentifiers() -> Set<String>
   func addContact(
     _ mutable: CNMutableContact,
     toContainerWithIdentifier containerIdentifier: String?
   ) throws -> String
+  func addContacts(
+    _ additions: [(mutable: CNMutableContact, containerIdentifier: String?)]
+  ) throws -> [String]
   func updateContact(_ mutable: CNMutableContact) throws
+  func updateContacts(_ mutables: [CNMutableContact]) throws
   func executeAtomicMergeRevert(
     adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
     updating survivorMutable: CNMutableContact
@@ -2497,6 +2877,7 @@ protocol UndoStoreBackend {
     forAddedContact mutable: CNMutableContact
   )
   func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String
+  func resolveUnifiedIdentifiers(forNewIdentifiers identifiers: [String]) -> [String: String]
   func removeDonatedGroupMemberships(
     _ groupIdentifiers: [String],
     fromSurvivor liveSurvivor: CNContact,
@@ -2504,11 +2885,72 @@ protocol UndoStoreBackend {
   )
 }
 
+extension UndoStoreBackend {
+  var supportsBatchedOperations: Bool {
+    return false
+  }
+
+  func fetchStoredContacts(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> [String: CNContact] {
+    var results: [String: CNContact] = [:]
+    var seenIDs: Set<String> = []
+    for identifier in identifiers where !identifier.isEmpty {
+      if seenIDs.insert(identifier).inserted {
+        if let contact = fetchStoredContact(withIdentifier: identifier, keysToFetch: keysToFetch) {
+          results[identifier] = contact
+        }
+      }
+    }
+
+    return results
+  }
+
+  func addContacts(
+    _ additions: [(mutable: CNMutableContact, containerIdentifier: String?)]
+  ) throws -> [String] {
+    var mintedIDs: [String] = []
+    mintedIDs.reserveCapacity(additions.count)
+    for addition in additions {
+      let newID = try addContact(
+        addition.mutable,
+        toContainerWithIdentifier: addition.containerIdentifier
+      )
+      mintedIDs.append(newID)
+    }
+
+    return mintedIDs
+  }
+
+  func updateContacts(_ mutables: [CNMutableContact]) throws {
+    for mutable in mutables {
+      try updateContact(mutable)
+    }
+  }
+
+  func resolveUnifiedIdentifiers(forNewIdentifiers identifiers: [String]) -> [String: String] {
+    var resolved: [String: String] = [:]
+    var seenIDs: Set<String> = []
+    for identifier in identifiers where !identifier.isEmpty {
+      if seenIDs.insert(identifier).inserted {
+        resolved[identifier] = resolveUnifiedIdentifier(forNewIdentifier: identifier)
+      }
+    }
+
+    return resolved
+  }
+}
+
 private struct CNContactStoreUndoBackend: UndoStoreBackend {
   let store: CNContactStore
   private let groupsByID: [String: CNGroup]
   private let containerIDs: Set<String>
   private let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+
+  var supportsBatchedOperations: Bool {
+    return true
+  }
 
   init(store: CNContactStore) {
     self.store = store
@@ -2534,6 +2976,17 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
     )
   }
 
+  func fetchStoredContacts(
+    withIdentifiers identifiers: [String],
+    keysToFetch: [any CNKeyDescriptor]
+  ) -> [String: CNContact] {
+    return ContactStoreService.fetchStoredContacts(
+      withIdentifiers: identifiers,
+      keysToFetch: keysToFetch,
+      in: store
+    )
+  }
+
   func validContainerIdentifiers() -> Set<String> {
     return containerIDs
   }
@@ -2548,9 +3001,34 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
     return mutable.identifier
   }
 
+  func addContacts(
+    _ additions: [(mutable: CNMutableContact, containerIdentifier: String?)]
+  ) throws -> [String] {
+    let saveRequest = CNSaveRequest()
+    for addition in additions {
+      saveRequest.add(addition.mutable, toContainerWithIdentifier: addition.containerIdentifier)
+    }
+
+    try store.execute(saveRequest)
+    return additions.map(\.mutable.identifier)
+  }
+
   func updateContact(_ mutable: CNMutableContact) throws {
     let saveRequest = CNSaveRequest()
     saveRequest.update(mutable)
+    try store.execute(saveRequest)
+  }
+
+  func updateContacts(_ mutables: [CNMutableContact]) throws {
+    let saveRequest = CNSaveRequest()
+    for mutable in mutables {
+      guard let freshCopy = mutable.mutableCopy() as? CNMutableContact else {
+        throw ContactStoreService.SaveBatchError.mutableCopyFailed
+      }
+
+      saveRequest.update(freshCopy)
+    }
+
     try store.execute(saveRequest)
   }
 
@@ -2587,6 +3065,16 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
       (try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first?.identifier)
       ?? firstNewID
     return unifiedID
+  }
+
+  func resolveUnifiedIdentifiers(forNewIdentifiers identifiers: [String]) -> [String: String] {
+    return ContactStoreService.resolveUnifiedIdentifiers(
+      forNewIdentifiers: identifiers,
+      fetchUnified: { chunkIDs, keys in
+        let predicate = CNContact.predicateForContacts(withIdentifiers: chunkIDs)
+        return (try? store.unifiedContacts(matching: predicate, keysToFetch: keys)) ?? []
+      }
+    )
   }
 
   func removeDonatedGroupMemberships(
