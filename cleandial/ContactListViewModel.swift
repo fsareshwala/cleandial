@@ -108,11 +108,46 @@ final class ContactListViewModel {
       rebuildContactsNeedingFormatting(from: validContacts)
     }
   }
-  var countryCodeItems: [CountryCodeItem] = []
-  var duplicateGroups: [DuplicateGroup] = []
-  var invalidContacts: [Contact] = []
-  var cardPolishItems: [CardPolishItem] = []
-  var incompleteCardItems: [IncompleteCardItem] = []
+  var countryCodeItems: [CountryCodeItem] = [] {
+    didSet {
+      countryListVersion &+= 1
+      if !isUpdatingSearchIndexesInternally {
+        searchIndexes.country.removeAll(keepingCapacity: true)
+      }
+    }
+  }
+  var duplicateGroups: [DuplicateGroup] = [] {
+    didSet {
+      duplicateListVersion &+= 1
+      if !isUpdatingSearchIndexesInternally {
+        searchIndexes.duplicate.removeAll(keepingCapacity: true)
+      }
+    }
+  }
+  var invalidContacts: [Contact] = [] {
+    didSet {
+      invalidListVersion &+= 1
+      if !isUpdatingSearchIndexesInternally {
+        searchIndexes.invalid.removeAll(keepingCapacity: true)
+      }
+    }
+  }
+  var cardPolishItems: [CardPolishItem] = [] {
+    didSet {
+      polishListVersion &+= 1
+      if !isUpdatingSearchIndexesInternally {
+        searchIndexes.polish.removeAll(keepingCapacity: true)
+      }
+    }
+  }
+  var incompleteCardItems: [IncompleteCardItem] = [] {
+    didSet {
+      incompleteListVersion &+= 1
+      if !isUpdatingSearchIndexesInternally {
+        searchIndexes.incomplete.removeAll(keepingCapacity: true)
+      }
+    }
+  }
   var selectedCategory: CleanupCategory = .formatNumbers
   var searchText: String = "" {
     didSet {
@@ -167,6 +202,200 @@ final class ContactListViewModel {
   private struct EvaluatedCountryConfiguration: Equatable {
     let defaultRegionCode: String
     let pinnedRegionCodes: [String]
+  }
+
+  private var formatListVersion: Int = 0
+  private var countryListVersion: Int = 0
+  private var duplicateListVersion: Int = 0
+  private var invalidListVersion: Int = 0
+  private var polishListVersion: Int = 0
+  private var incompleteListVersion: Int = 0
+
+  @ObservationIgnored
+  private var isUpdatingSearchIndexesInternally = false
+  @ObservationIgnored
+  private var searchIndexes: SearchIndexes = .empty
+  @ObservationIgnored
+  private var formatFilterCache: FilteredSliceCache<Contact>?
+  @ObservationIgnored
+  private var countryFilterCache: PartitionedSliceCache<CountryCodeItem>?
+  @ObservationIgnored
+  private var duplicateFilterCache: PartitionedSliceCache<DuplicateGroup>?
+  @ObservationIgnored
+  private var invalidFilterCache: FilteredSliceCache<InvalidNumberItem>?
+  @ObservationIgnored
+  private var polishFilterCache: PartitionedSliceCache<CardPolishItem>?
+  @ObservationIgnored
+  private var incompleteFilterCache: PartitionedSliceCache<IncompleteCardItem>?
+
+  struct PreparedSearchQuery: Equatable, Sendable {
+    let rawTrimmedLowercased: String
+    let strippedQuery: String
+    let explicitExtensionDigits: String?
+    let digitQuery: String?
+
+    nonisolated init(rawQuery: String) {
+      let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(rawQuery).lowercased()
+      self.rawTrimmedLowercased = trimmed
+      guard !trimmed.isEmpty else {
+        self.strippedQuery = ""
+        self.explicitExtensionDigits = nil
+        self.digitQuery = nil
+        return
+      }
+
+      self.strippedQuery = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(trimmed)
+
+      let sanitizedQuery = CountryCodeResolver.sanitizeRawPhoneString(trimmed)
+      if !sanitizedQuery.hasPrefix("#") {
+        let probeSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: "0 \(sanitizedQuery)")
+        if probeSplit.body == "0",
+          let extDigits = probeSplit.extensionDigits,
+          !extDigits.isEmpty
+        {
+          self.explicitExtensionDigits = extDigits
+          self.digitQuery = nil
+          return
+        }
+      }
+
+      self.explicitExtensionDigits = nil
+      let queryDigits = CountryCodeResolver.extractAllASCIIDigits(from: trimmed)
+      if queryDigits.count >= 3 {
+        self.digitQuery = queryDigits
+      } else {
+        self.digitQuery = nil
+      }
+    }
+
+    nonisolated var isEmpty: Bool {
+      return rawTrimmedLowercased.isEmpty
+    }
+  }
+
+  struct PreparedSearchDocument: Sendable {
+    let trimmedLowercasedFields: [String]
+    let strippedLowercasedFields: [String]
+    let extensionTokens: [String]
+    let digitFields: [String]
+
+    nonisolated init(fields: [String]) {
+      var trimmedFields: [String] = []
+      var strippedFields: [String] = []
+      var extTokens: [String] = []
+      var digits: [String] = []
+      trimmedFields.reserveCapacity(fields.count)
+      strippedFields.reserveCapacity(fields.count)
+      digits.reserveCapacity(fields.count)
+
+      for field in fields {
+        let trimmedField = CountryCodeResolver.trimInvisibleAndWhitespace(field).lowercased()
+        if trimmedField.isEmpty {
+          continue
+        }
+
+        trimmedFields.append(trimmedField)
+        let stripped = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(trimmedField)
+        if !stripped.isEmpty {
+          strippedFields.append(stripped)
+        }
+
+        let sanitizedField = CountryCodeResolver.sanitizeRawPhoneString(field)
+        let directSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedField)
+        if let directExt = directSplit.extensionDigits,
+          ContactListViewModel.isPlausiblePhoneBodyBeforeExtension(directSplit.body)
+        {
+          extTokens.append(directExt)
+        }
+
+        let segments = ContactListViewModel.splitMultiNumberSearchSegments(sanitizedField)
+        if segments.count > 1 {
+          for segment in segments {
+            let segSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: segment)
+            if let segExt = segSplit.extensionDigits,
+              ContactListViewModel.isPlausiblePhoneBodyBeforeExtension(segSplit.body)
+            {
+              extTokens.append(segExt)
+            }
+          }
+        }
+
+        let fieldDigits = CountryCodeResolver.extractAllASCIIDigits(from: field)
+        if fieldDigits.count >= 3 {
+          digits.append(fieldDigits)
+        }
+      }
+
+      self.trimmedLowercasedFields = trimmedFields
+      self.strippedLowercasedFields = strippedFields
+      self.extensionTokens = extTokens
+      self.digitFields = digits
+    }
+
+    nonisolated func matches(_ query: PreparedSearchQuery) -> Bool {
+      if query.isEmpty {
+        return true
+      }
+
+      for field in trimmedLowercasedFields {
+        if field.contains(query.rawTrimmedLowercased) {
+          return true
+        }
+      }
+
+      if !query.strippedQuery.isEmpty {
+        for field in strippedLowercasedFields {
+          if field.contains(query.strippedQuery) {
+            return true
+          }
+        }
+      }
+
+      if let explicitExt = query.explicitExtensionDigits {
+        for token in extensionTokens {
+          if token.contains(explicitExt) {
+            return true
+          }
+        }
+
+        return false
+      }
+
+      if let queryDigits = query.digitQuery {
+        for fieldDigits in digitFields {
+          if fieldDigits.contains(queryDigits) {
+            return true
+          }
+        }
+      }
+
+      return false
+    }
+  }
+
+  private struct SearchIndexes: Sendable {
+    var format: [String: PreparedSearchDocument] = [:]
+    var country: [String: PreparedSearchDocument] = [:]
+    var duplicate: [String: PreparedSearchDocument] = [:]
+    var invalid: [String: PreparedSearchDocument] = [:]
+    var polish: [String: PreparedSearchDocument] = [:]
+    var incomplete: [String: PreparedSearchDocument] = [:]
+
+    static let empty = SearchIndexes()
+  }
+
+  private struct FilteredSliceCache<Item> {
+    let query: String
+    let version: Int
+    let items: [Item]
+  }
+
+  private struct PartitionedSliceCache<Item> {
+    let query: String
+    let version: Int
+    let all: [Item]
+    let ready: [Item]
+    let needsReview: [Item]
   }
 
   private var hasStartedInitialLoad = false
@@ -339,7 +568,14 @@ final class ContactListViewModel {
 
   /// Stored cache of non-ignored `validContacts` requiring `International` formatting, updated at
   /// publish/streaming/mutation sites to avoid repeated SHA-256 hashing on every SwiftUI body pass.
-  private(set) var contactsNeedingFormatting: [Contact] = []
+  private(set) var contactsNeedingFormatting: [Contact] = [] {
+    didSet {
+      formatListVersion &+= 1
+      if !isUpdatingSearchIndexesInternally {
+        searchIndexes.format.removeAll(keepingCapacity: true)
+      }
+    }
+  }
 
   @ObservationIgnored
   private var isUpdatingValidContactsInternally: Bool = false
@@ -374,14 +610,41 @@ final class ContactListViewModel {
   }
 
   var filteredContactsNeedingFormatting: [Contact] {
+    let currentQuery = searchText
+    let currentVersion = formatListVersion
     let base = contactsNeedingFormatting
-    guard isSearchActive else {
-      return base
+    if let cache = formatFilterCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache.items
     }
 
-    return base.filter { contact in
-      return Self.formatContactMatchesSearch(contact, query: searchText)
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    let result: [Contact]
+    if prepared.isEmpty {
+      result = base
+    } else {
+      result = base.filter { contact in
+        let document: PreparedSearchDocument
+        if let cached = searchIndexes.format[contact.id] {
+          document = cached
+        } else {
+          let built = Self.makeFormatSearchDocument(for: contact)
+          searchIndexes.format[contact.id] = built
+          document = built
+        }
+
+        return document.matches(prepared)
+      }
     }
+
+    formatFilterCache = FilteredSliceCache(
+      query: currentQuery,
+      version: currentVersion,
+      items: result
+    )
+    return result
   }
 
   var pendingFormatCount: Int {
@@ -423,30 +686,66 @@ final class ContactListViewModel {
     countryCodeItems.filter { $0.isReadyToApply }
   }
 
-  var filteredNeedsReviewCountryCodeItems: [CountryCodeItem] {
-    let base = needsReviewCountryCodeItems
-    guard isSearchActive else {
-      return base
+  private func memoizedCountrySlices() -> PartitionedSliceCache<CountryCodeItem> {
+    let currentQuery = searchText
+    let currentVersion = countryListVersion
+    if let cache = countryFilterCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
     }
 
-    return base.filter { Self.countryItemMatchesSearch($0, query: searchText) }
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    let visible: [CountryCodeItem]
+    if prepared.isEmpty {
+      visible = countryCodeItems
+    } else {
+      visible = countryCodeItems.filter { item in
+        let document: PreparedSearchDocument
+        if let cached = searchIndexes.country[item.id] {
+          document = cached
+        } else {
+          let built = Self.makeCountrySearchDocument(for: item)
+          searchIndexes.country[item.id] = built
+          document = built
+        }
+
+        return document.matches(prepared)
+      }
+    }
+
+    var ready: [CountryCodeItem] = []
+    var needsReview: [CountryCodeItem] = []
+    for item in visible {
+      if item.isReadyToApply {
+        ready.append(item)
+      } else {
+        needsReview.append(item)
+      }
+    }
+
+    let built = PartitionedSliceCache(
+      query: currentQuery,
+      version: currentVersion,
+      all: visible,
+      ready: ready,
+      needsReview: needsReview
+    )
+    countryFilterCache = built
+    return built
+  }
+
+  var filteredNeedsReviewCountryCodeItems: [CountryCodeItem] {
+    return memoizedCountrySlices().needsReview
   }
 
   var filteredReadyCountryCodeItems: [CountryCodeItem] {
-    let base = readyCountryCodeItems
-    guard isSearchActive else {
-      return base
-    }
-
-    return base.filter { Self.countryItemMatchesSearch($0, query: searchText) }
+    return memoizedCountrySlices().ready
   }
 
   private var visibleCountryCodeItems: [CountryCodeItem] {
-    guard isSearchActive else {
-      return countryCodeItems
-    }
-
-    return countryCodeItems.filter { Self.countryItemMatchesSearch($0, query: searchText) }
+    return memoizedCountrySlices().all
   }
 
   var selectedCountryCodeCount: Int {
@@ -492,30 +791,66 @@ final class ContactListViewModel {
     duplicateGroups.filter { $0.isReadyToMerge }
   }
 
-  var filteredNeedsReviewDuplicateGroups: [DuplicateGroup] {
-    let base = needsReviewDuplicateGroups
-    guard isSearchActive else {
-      return base
+  private func memoizedDuplicateSlices() -> PartitionedSliceCache<DuplicateGroup> {
+    let currentQuery = searchText
+    let currentVersion = duplicateListVersion
+    if let cache = duplicateFilterCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
     }
 
-    return base.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    let visible: [DuplicateGroup]
+    if prepared.isEmpty {
+      visible = duplicateGroups
+    } else {
+      visible = duplicateGroups.filter { group in
+        let document: PreparedSearchDocument
+        if let cached = searchIndexes.duplicate[group.id] {
+          document = cached
+        } else {
+          let built = Self.makeDuplicateSearchDocument(for: group)
+          searchIndexes.duplicate[group.id] = built
+          document = built
+        }
+
+        return document.matches(prepared)
+      }
+    }
+
+    var ready: [DuplicateGroup] = []
+    var needsReview: [DuplicateGroup] = []
+    for group in visible {
+      if group.isReadyToMerge {
+        ready.append(group)
+      } else {
+        needsReview.append(group)
+      }
+    }
+
+    let built = PartitionedSliceCache(
+      query: currentQuery,
+      version: currentVersion,
+      all: visible,
+      ready: ready,
+      needsReview: needsReview
+    )
+    duplicateFilterCache = built
+    return built
+  }
+
+  var filteredNeedsReviewDuplicateGroups: [DuplicateGroup] {
+    return memoizedDuplicateSlices().needsReview
   }
 
   var filteredReadyDuplicateGroups: [DuplicateGroup] {
-    let base = readyDuplicateGroups
-    guard isSearchActive else {
-      return base
-    }
-
-    return base.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
+    return memoizedDuplicateSlices().ready
   }
 
   private var visibleDuplicateGroups: [DuplicateGroup] {
-    guard isSearchActive else {
-      return duplicateGroups
-    }
-
-    return duplicateGroups.filter { Self.duplicateGroupMatchesSearch($0, query: searchText) }
+    return memoizedDuplicateSlices().all
   }
 
   var selectedDuplicateGroupCount: Int {
@@ -563,14 +898,41 @@ final class ContactListViewModel {
   }
 
   var filteredInvalidNumberItems: [InvalidNumberItem] {
+    let currentQuery = searchText
+    let currentVersion = invalidListVersion
     let base = invalidNumberItems
-    guard isSearchActive else {
-      return base
+    if let cache = invalidFilterCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache.items
     }
 
-    return base.filter { item in
-      return Self.invalidItemMatchesSearch(item, query: searchText)
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    let result: [InvalidNumberItem]
+    if prepared.isEmpty {
+      result = base
+    } else {
+      result = base.filter { item in
+        let document: PreparedSearchDocument
+        if let cached = searchIndexes.invalid[item.id] {
+          document = cached
+        } else {
+          let built = Self.makeInvalidSearchDocument(for: item)
+          searchIndexes.invalid[item.id] = built
+          document = built
+        }
+
+        return document.matches(prepared)
+      }
     }
+
+    invalidFilterCache = FilteredSliceCache(
+      query: currentQuery,
+      version: currentVersion,
+      items: result
+    )
+    return result
   }
 
   // MARK: - Derived Card Polish State
@@ -583,30 +945,66 @@ final class ContactListViewModel {
     cardPolishItems.filter { $0.needsReview }
   }
 
-  var filteredReadyCardPolishItems: [CardPolishItem] {
-    let base = readyCardPolishItems
-    guard isSearchActive else {
-      return base
+  private func memoizedPolishSlices() -> PartitionedSliceCache<CardPolishItem> {
+    let currentQuery = searchText
+    let currentVersion = polishListVersion
+    if let cache = polishFilterCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
     }
 
-    return base.filter { Self.cardPolishItemMatchesSearch($0, query: searchText) }
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    let visible: [CardPolishItem]
+    if prepared.isEmpty {
+      visible = cardPolishItems
+    } else {
+      visible = cardPolishItems.filter { item in
+        let document: PreparedSearchDocument
+        if let cached = searchIndexes.polish[item.id] {
+          document = cached
+        } else {
+          let built = Self.makeCardPolishSearchDocument(for: item)
+          searchIndexes.polish[item.id] = built
+          document = built
+        }
+
+        return document.matches(prepared)
+      }
+    }
+
+    var ready: [CardPolishItem] = []
+    var needsReview: [CardPolishItem] = []
+    for item in visible {
+      if item.isReadyToApply {
+        ready.append(item)
+      } else {
+        needsReview.append(item)
+      }
+    }
+
+    let built = PartitionedSliceCache(
+      query: currentQuery,
+      version: currentVersion,
+      all: visible,
+      ready: ready,
+      needsReview: needsReview
+    )
+    polishFilterCache = built
+    return built
+  }
+
+  var filteredReadyCardPolishItems: [CardPolishItem] {
+    return memoizedPolishSlices().ready
   }
 
   var filteredNeedsReviewCardPolishItems: [CardPolishItem] {
-    let base = needsReviewCardPolishItems
-    guard isSearchActive else {
-      return base
-    }
-
-    return base.filter { Self.cardPolishItemMatchesSearch($0, query: searchText) }
+    return memoizedPolishSlices().needsReview
   }
 
   private var visibleCardPolishItems: [CardPolishItem] {
-    guard isSearchActive else {
-      return cardPolishItems
-    }
-
-    return cardPolishItems.filter { Self.cardPolishItemMatchesSearch($0, query: searchText) }
+    return memoizedPolishSlices().all
   }
 
   var selectedCardPolishCount: Int {
@@ -658,30 +1056,66 @@ final class ContactListViewModel {
     }
   }
 
-  var filteredReadyIncompleteCardItems: [IncompleteCardItem] {
-    let base = readyIncompleteCardItems
-    guard isSearchActive else {
-      return base
+  private func memoizedIncompleteSlices() -> PartitionedSliceCache<IncompleteCardItem> {
+    let currentQuery = searchText
+    let currentVersion = incompleteListVersion
+    if let cache = incompleteFilterCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
     }
 
-    return base.filter { Self.incompleteItemMatchesSearch($0, query: searchText) }
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    let visible: [IncompleteCardItem]
+    if prepared.isEmpty {
+      visible = incompleteCardItems
+    } else {
+      visible = incompleteCardItems.filter { item in
+        let document: PreparedSearchDocument
+        if let cached = searchIndexes.incomplete[item.id] {
+          document = cached
+        } else {
+          let built = Self.makeIncompleteSearchDocument(for: item)
+          searchIndexes.incomplete[item.id] = built
+          document = built
+        }
+
+        return document.matches(prepared)
+      }
+    }
+
+    var ready: [IncompleteCardItem] = []
+    var needsReview: [IncompleteCardItem] = []
+    for item in visible {
+      if item.kind.isReadyToRemoveByDefault {
+        ready.append(item)
+      } else {
+        needsReview.append(item)
+      }
+    }
+
+    let built = PartitionedSliceCache(
+      query: currentQuery,
+      version: currentVersion,
+      all: visible,
+      ready: ready,
+      needsReview: needsReview
+    )
+    incompleteFilterCache = built
+    return built
+  }
+
+  var filteredReadyIncompleteCardItems: [IncompleteCardItem] {
+    return memoizedIncompleteSlices().ready
   }
 
   var filteredNeedsReviewIncompleteCardItems: [IncompleteCardItem] {
-    let base = needsReviewIncompleteCardItems
-    guard isSearchActive else {
-      return base
-    }
-
-    return base.filter { Self.incompleteItemMatchesSearch($0, query: searchText) }
+    return memoizedIncompleteSlices().needsReview
   }
 
   private var visibleIncompleteCardItems: [IncompleteCardItem] {
-    guard isSearchActive else {
-      return incompleteCardItems
-    }
-
-    return incompleteCardItems.filter { Self.incompleteItemMatchesSearch($0, query: searchText) }
+    return memoizedIncompleteSlices().all
   }
 
   var selectedIncompleteCardCount: Int {
@@ -1207,7 +1641,9 @@ final class ContactListViewModel {
     validContacts[index].isChecked = updatedState
     isUpdatingValidContactsInternally = false
     if let formattingIndex = contactsNeedingFormatting.firstIndex(where: { $0.id == contactID }) {
+      isUpdatingSearchIndexesInternally = true
       contactsNeedingFormatting[formattingIndex].isChecked = updatedState
+      isUpdatingSearchIndexesInternally = false
     }
 
     userFormatChecksByID[contactID] = SavedPhoneCheck(
@@ -1231,11 +1667,14 @@ final class ContactListViewModel {
 
     isUpdatingValidContactsInternally = false
 
+    isUpdatingSearchIndexesInternally = true
     for index in contactsNeedingFormatting.indices {
       if activeIDs.contains(contactsNeedingFormatting[index].id) {
         contactsNeedingFormatting[index].isChecked = isChecked
       }
     }
+
+    isUpdatingSearchIndexesInternally = false
   }
 
   // MARK: - Country Code Selection & Override Actions
@@ -1250,7 +1689,9 @@ final class ContactListViewModel {
       return
     }
 
+    isUpdatingSearchIndexesInternally = true
     countryCodeItems[index].isChecked.toggle()
+    isUpdatingSearchIndexesInternally = false
     let newState = countryCodeItems[index].isChecked
     let rawPhone = countryCodeItems[index].contact.phoneNumber
     userCountryChecksByID[itemID] = SavedPhoneCheck(
@@ -1268,6 +1709,11 @@ final class ContactListViewModel {
 
   func setAllReadyCountryCodesChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleCountryCodeItems.map(\.id))
+    isUpdatingSearchIndexesInternally = true
+    defer {
+      isUpdatingSearchIndexesInternally = false
+    }
+
     for index in countryCodeItems.indices {
       let itemID = countryCodeItems[index].id
       guard visibleIDs.contains(itemID) else {
@@ -1323,8 +1769,11 @@ final class ContactListViewModel {
     }
 
     let rawPhone = countryCodeItems[index].contact.phoneNumber
+    isUpdatingSearchIndexesInternally = true
     countryCodeItems[index].isUserOverridden = true
     countryCodeItems[index].isChecked = true
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.country.removeValue(forKey: itemID)
     manualCountryOverridesByID[itemID] = SavedCountryOverride(
       rawPhoneNumber: rawPhone,
       candidate: countryCodeItems[index].selectedCandidate,
@@ -1379,7 +1828,9 @@ final class ContactListViewModel {
       return
     }
 
+    isUpdatingSearchIndexesInternally = true
     duplicateGroups[index].isChecked.toggle()
+    isUpdatingSearchIndexesInternally = false
     userDuplicateChecksByID[groupID] = SavedDuplicateCheck(
       isChecked: duplicateGroups[index].isChecked,
       wasNeedsReview: duplicateGroups[index].needsReview
@@ -1389,6 +1840,7 @@ final class ContactListViewModel {
 
   func setAllReadyDuplicateGroupsChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleDuplicateGroups.map(\.id))
+    isUpdatingSearchIndexesInternally = true
     for index in duplicateGroups.indices {
       guard visibleIDs.contains(duplicateGroups[index].id) else {
         continue
@@ -1409,6 +1861,7 @@ final class ContactListViewModel {
       }
     }
 
+    isUpdatingSearchIndexesInternally = false
     reconcilePendingBatchConfirmations()
   }
 
@@ -1427,7 +1880,10 @@ final class ContactListViewModel {
       pinnedRegionCodes: pinnedCountryRegionCodes,
       countryProfile: countryProfile
     )
+    isUpdatingSearchIndexesInternally = true
     duplicateGroups[index] = rebuilt
+    isUpdatingSearchIndexesInternally = false
+    searchIndexes.duplicate.removeValue(forKey: groupID)
 
     if rebuilt.customization.isDefault {
       duplicateCustomizationsByID.removeValue(forKey: groupID)
@@ -1779,7 +2235,9 @@ final class ContactListViewModel {
       return
     }
 
+    isUpdatingSearchIndexesInternally = true
     cardPolishItems[index].isChecked.toggle()
+    isUpdatingSearchIndexesInternally = false
     userCardPolishChecksByID[itemID] = SavedCardCheck(
       signature: cardPolishItems[index].changeSignature,
       isChecked: cardPolishItems[index].isChecked,
@@ -1789,6 +2247,11 @@ final class ContactListViewModel {
 
   func setAllReadyCardPolishChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleCardPolishItems.map(\.id))
+    isUpdatingSearchIndexesInternally = true
+    defer {
+      isUpdatingSearchIndexesInternally = false
+    }
+
     for index in cardPolishItems.indices {
       guard visibleIDs.contains(cardPolishItems[index].id) else {
         continue
@@ -1872,7 +2335,9 @@ final class ContactListViewModel {
       return
     }
 
+    isUpdatingSearchIndexesInternally = true
     incompleteCardItems[index].isChecked.toggle()
+    isUpdatingSearchIndexesInternally = false
     userIncompleteChecksByID[itemID] = SavedCardCheck(
       signature: incompleteCardItems[index].stateSignature,
       isChecked: incompleteCardItems[index].isChecked,
@@ -1883,6 +2348,11 @@ final class ContactListViewModel {
 
   func setAllReadyIncompleteCardsChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleIncompleteCardItems.map(\.id))
+    isUpdatingSearchIndexesInternally = true
+    defer {
+      isUpdatingSearchIndexesInternally = false
+    }
+
     for index in incompleteCardItems.indices {
       guard visibleIDs.contains(incompleteCardItems[index].id) else {
         continue
@@ -2435,6 +2905,13 @@ final class ContactListViewModel {
     incompleteCardItems = []
     availableContainers = []
     activeIgnoredItems = []
+    searchIndexes = .empty
+    formatFilterCache = nil
+    countryFilterCache = nil
+    duplicateFilterCache = nil
+    invalidFilterCache = nil
+    polishFilterCache = nil
+    incompleteFilterCache = nil
     precomputedInvalidItemsByID = [:]
     streamedTotalPhoneCount = 0
     allValidContactsCache = []
@@ -2475,6 +2952,7 @@ final class ContactListViewModel {
     let cardPolishItems: [CardPolishItem]
     let incompleteItems: [IncompleteCardItem]
     let containers: [ContactAccountContainer]
+    let searchIndexes: SearchIndexes
   }
 
   private func fetchContacts() async {
@@ -2585,6 +3063,7 @@ final class ContactListViewModel {
       let savedPolishChecks = userCardPolishChecksByID
       let savedIncompleteChecks = userIncompleteChecksByID
       let storeRef = contactStore
+      let validSnapshot = stagedValidContacts
 
       let resolutionTask = Task.detached(priority: .userInitiated) {
         () -> BackgroundResolutionResult? in
@@ -2661,6 +3140,15 @@ final class ContactListViewModel {
           return nil
         }
 
+        let builtSearchIndexes = Self.buildSearchIndexes(
+          validContacts: validSnapshot,
+          countryItems: items,
+          duplicateGroups: groups,
+          invalidItems: analyzedInvalids,
+          polishItems: polish,
+          incompleteItems: incomplete
+        )
+
         return BackgroundResolutionResult(
           profile: builtProfile,
           countryItems: items,
@@ -2669,7 +3157,8 @@ final class ContactListViewModel {
           duplicateGroups: groups,
           cardPolishItems: polish,
           incompleteItems: incomplete,
-          containers: containers
+          containers: containers,
+          searchIndexes: builtSearchIndexes
         )
       }
 
@@ -2772,7 +3261,8 @@ final class ContactListViewModel {
       precomputedInvalidMap: precomputedMap,
       polishItems: detectedPolish,
       incompleteItems: detectedIncomplete,
-      evaluatedCountryConfiguration: resolvedCountryConfiguration
+      evaluatedCountryConfiguration: resolvedCountryConfiguration,
+      precomputedSearchIndexes: resolved.searchIndexes
     )
 
     pruneSavedUserSelections(
@@ -2794,8 +3284,35 @@ final class ContactListViewModel {
     precomputedInvalidMap: [String: InvalidNumberItem],
     polishItems: [CardPolishItem],
     incompleteItems: [IncompleteCardItem],
-    evaluatedCountryConfiguration: EvaluatedCountryConfiguration
+    evaluatedCountryConfiguration: EvaluatedCountryConfiguration,
+    precomputedSearchIndexes: SearchIndexes? = nil
   ) {
+    isUpdatingSearchIndexesInternally = true
+    defer {
+      isUpdatingSearchIndexesInternally = false
+    }
+
+    if var indexes = precomputedSearchIndexes {
+      for item in countryItems where item.isUserOverridden {
+        indexes.country.removeValue(forKey: item.id)
+      }
+
+      for group in duplicates where !group.customization.isDefault {
+        indexes.duplicate.removeValue(forKey: group.id)
+      }
+
+      searchIndexes = indexes
+    } else {
+      searchIndexes = .empty
+    }
+
+    formatFilterCache = nil
+    countryFilterCache = nil
+    duplicateFilterCache = nil
+    invalidFilterCache = nil
+    polishFilterCache = nil
+    incompleteFilterCache = nil
+
     var matchedIgnored: [IgnoredCleanupItem] = []
     var seenIgnoredDigests: Set<String> = []
     func appendMatchedIgnoredIfUnique(_ item: IgnoredCleanupItem) {
@@ -3209,7 +3726,8 @@ final class ContactListViewModel {
           [InvalidNumberItem],
           [DuplicateGroup],
           [CardPolishItem],
-          [IncompleteCardItem]
+          [IncompleteCardItem],
+          SearchIndexes
         )? in
         if Task.isCancelled {
           return nil
@@ -3275,7 +3793,24 @@ final class ContactListViewModel {
           return nil
         }
 
-        return (newItems, unresolvedInvalids, analyzedInvalids, groups, polish, incomplete)
+        let builtSearchIndexes = Self.buildSearchIndexes(
+          validContacts: cachedValid,
+          countryItems: newItems,
+          duplicateGroups: groups,
+          invalidItems: analyzedInvalids,
+          polishItems: polish,
+          incompleteItems: incomplete
+        )
+
+        return (
+          newItems,
+          unresolvedInvalids,
+          analyzedInvalids,
+          groups,
+          polish,
+          incomplete,
+          builtSearchIndexes
+        )
       }
 
       let outcome = await withTaskCancellationHandler {
@@ -3294,7 +3829,8 @@ final class ContactListViewModel {
           analyzedInvalids,
           rawRefreshedGroups,
           rawPolish,
-          rawIncomplete
+          rawIncomplete,
+          builtSearchIndexes
         ) = outcome
       else {
         return
@@ -3343,7 +3879,8 @@ final class ContactListViewModel {
         precomputedInvalidMap: invalidMap,
         polishItems: refreshedPolish,
         incompleteItems: refreshedIncomplete,
-        evaluatedCountryConfiguration: evaluatedConfiguration
+        evaluatedCountryConfiguration: evaluatedConfiguration,
+        precomputedSearchIndexes: builtSearchIndexes
       )
     }
   }
@@ -3593,86 +4130,6 @@ final class ContactListViewModel {
     return CountryCodeResolver.splitMultiNumberSegments(text)
   }
 
-  nonisolated private static func fieldContainsExtensionDigits(
-    _ targetExtensionDigits: String,
-    in field: String
-  ) -> Bool {
-    let sanitizedField = CountryCodeResolver.sanitizeRawPhoneString(field)
-    let directSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedField)
-    if let directExt = directSplit.extensionDigits,
-      isPlausiblePhoneBodyBeforeExtension(directSplit.body),
-      directExt.contains(targetExtensionDigits)
-    {
-      return true
-    }
-
-    let segments = splitMultiNumberSearchSegments(sanitizedField)
-    if segments.count > 1 {
-      for segment in segments {
-        let segSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: segment)
-        if let segExt = segSplit.extensionDigits,
-          isPlausiblePhoneBodyBeforeExtension(segSplit.body),
-          segExt.contains(targetExtensionDigits)
-        {
-          return true
-        }
-      }
-    }
-
-    return false
-  }
-
-  nonisolated private static func matchesSearch(query rawQuery: String, fields: [String]) -> Bool {
-    let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(rawQuery).lowercased()
-    guard !trimmed.isEmpty else {
-      return true
-    }
-
-    let strippedQuery = CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(trimmed)
-    for field in fields {
-      let trimmedField = CountryCodeResolver.trimInvisibleAndWhitespace(field).lowercased()
-      if trimmedField.contains(trimmed) {
-        return true
-      }
-
-      if !strippedQuery.isEmpty
-        && CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(trimmedField)
-          .contains(strippedQuery)
-      {
-        return true
-      }
-    }
-
-    let sanitizedQuery = CountryCodeResolver.sanitizeRawPhoneString(trimmed)
-    if !sanitizedQuery.hasPrefix("#") {
-      let probeSplit = CountryCodeResolver.splitPhoneBodyAndExtension(from: "0 \(sanitizedQuery)")
-      if probeSplit.body == "0",
-        let explicitExtDigits = probeSplit.extensionDigits,
-        !explicitExtDigits.isEmpty
-      {
-        for field in fields {
-          if fieldContainsExtensionDigits(explicitExtDigits, in: field) {
-            return true
-          }
-        }
-
-        return false
-      }
-    }
-
-    let queryDigits = CountryCodeResolver.extractAllASCIIDigits(from: trimmed)
-    if queryDigits.count >= 3 {
-      for field in fields {
-        let fieldDigits = CountryCodeResolver.extractAllASCIIDigits(from: field)
-        if fieldDigits.contains(queryDigits) {
-          return true
-        }
-      }
-    }
-
-    return false
-  }
-
   nonisolated private static func appendEmailSearchFields(
     from deviceContact: CNContact,
     to fields: inout [String]
@@ -3689,10 +4146,45 @@ final class ContactListViewModel {
     }
   }
 
-  nonisolated private static func formatContactMatchesSearch(
-    _ contact: Contact,
-    query: String
-  ) -> Bool {
+  nonisolated private static func buildSearchIndexes(
+    validContacts: [Contact],
+    countryItems: [CountryCodeItem],
+    duplicateGroups: [DuplicateGroup],
+    invalidItems: [InvalidNumberItem],
+    polishItems: [CardPolishItem],
+    incompleteItems: [IncompleteCardItem]
+  ) -> SearchIndexes {
+    var indexes = SearchIndexes()
+    for contact in validContacts where contact.needsFormatting() {
+      indexes.format[contact.id] = makeFormatSearchDocument(for: contact)
+    }
+
+    for item in countryItems {
+      indexes.country[item.id] = makeCountrySearchDocument(for: item)
+    }
+
+    for group in duplicateGroups {
+      indexes.duplicate[group.id] = makeDuplicateSearchDocument(for: group)
+    }
+
+    for item in invalidItems {
+      indexes.invalid[item.id] = makeInvalidSearchDocument(for: item)
+    }
+
+    for item in polishItems {
+      indexes.polish[item.id] = makeCardPolishSearchDocument(for: item)
+    }
+
+    for item in incompleteItems {
+      indexes.incomplete[item.id] = makeIncompleteSearchDocument(for: item)
+    }
+
+    return indexes
+  }
+
+  nonisolated private static func makeFormatSearchDocument(
+    for contact: Contact
+  ) -> PreparedSearchDocument {
     var fields: [String] = [
       contact.name,
       contact.phoneNumber,
@@ -3700,13 +4192,12 @@ final class ContactListViewModel {
       contact.phoneNumberLabel,
     ]
     appendEmailSearchFields(from: contact.deviceContact, to: &fields)
-    return matchesSearch(query: query, fields: fields)
+    return PreparedSearchDocument(fields: fields)
   }
 
-  nonisolated private static func invalidItemMatchesSearch(
-    _ item: InvalidNumberItem,
-    query: String
-  ) -> Bool {
+  nonisolated private static func makeInvalidSearchDocument(
+    for item: InvalidNumberItem
+  ) -> PreparedSearchDocument {
     var fields: [String] = [
       item.contact.name,
       item.contact.phoneNumber,
@@ -3715,13 +4206,12 @@ final class ContactListViewModel {
       item.proposedPreview ?? "",
     ]
     appendEmailSearchFields(from: item.contact.deviceContact, to: &fields)
-    return matchesSearch(query: query, fields: fields)
+    return PreparedSearchDocument(fields: fields)
   }
 
-  nonisolated private static func countryItemMatchesSearch(
-    _ item: CountryCodeItem,
-    query: String
-  ) -> Bool {
+  nonisolated private static func makeCountrySearchDocument(
+    for item: CountryCodeItem
+  ) -> PreparedSearchDocument {
     let region = item.selectedCandidate.regionCode
     let countryName = CountryCatalog.localizedName(for: region)
     var fields: [String] = [
@@ -3741,13 +4231,12 @@ final class ContactListViewModel {
     }
 
     appendEmailSearchFields(from: item.contact.deviceContact, to: &fields)
-    return matchesSearch(query: query, fields: fields)
+    return PreparedSearchDocument(fields: fields)
   }
 
-  nonisolated private static func duplicateGroupMatchesSearch(
-    _ group: DuplicateGroup,
-    query: String
-  ) -> Bool {
+  nonisolated private static func makeDuplicateSearchDocument(
+    for group: DuplicateGroup
+  ) -> PreparedSearchDocument {
     var fields: [String] = [
       group.mergedPreview.displayName,
       group.mergedPreview.organizationSummary ?? "",
@@ -3776,13 +4265,12 @@ final class ContactListViewModel {
       }
     }
 
-    return matchesSearch(query: query, fields: fields)
+    return PreparedSearchDocument(fields: fields)
   }
 
-  nonisolated private static func cardPolishItemMatchesSearch(
-    _ item: CardPolishItem,
-    query: String
-  ) -> Bool {
+  nonisolated private static func makeCardPolishSearchDocument(
+    for item: CardPolishItem
+  ) -> PreparedSearchDocument {
     var fields: [String] = [
       item.displayName,
       item.proposedDisplayName,
@@ -3801,13 +4289,12 @@ final class ContactListViewModel {
       }
     }
 
-    return matchesSearch(query: query, fields: fields)
+    return PreparedSearchDocument(fields: fields)
   }
 
-  nonisolated private static func incompleteItemMatchesSearch(
-    _ item: IncompleteCardItem,
-    query: String
-  ) -> Bool {
+  nonisolated private static func makeIncompleteSearchDocument(
+    for item: IncompleteCardItem
+  ) -> PreparedSearchDocument {
     var fields: [String] = [
       item.displayTitle,
       item.detailSummary,
@@ -3821,7 +4308,49 @@ final class ContactListViewModel {
       }
     }
 
-    return matchesSearch(query: query, fields: fields)
+    return PreparedSearchDocument(fields: fields)
+  }
+
+  nonisolated private static func formatContactMatchesSearch(
+    _ contact: Contact,
+    query: String
+  ) -> Bool {
+    return makeFormatSearchDocument(for: contact).matches(PreparedSearchQuery(rawQuery: query))
+  }
+
+  nonisolated private static func invalidItemMatchesSearch(
+    _ item: InvalidNumberItem,
+    query: String
+  ) -> Bool {
+    return makeInvalidSearchDocument(for: item).matches(PreparedSearchQuery(rawQuery: query))
+  }
+
+  nonisolated private static func countryItemMatchesSearch(
+    _ item: CountryCodeItem,
+    query: String
+  ) -> Bool {
+    return makeCountrySearchDocument(for: item).matches(PreparedSearchQuery(rawQuery: query))
+  }
+
+  nonisolated private static func duplicateGroupMatchesSearch(
+    _ group: DuplicateGroup,
+    query: String
+  ) -> Bool {
+    return makeDuplicateSearchDocument(for: group).matches(PreparedSearchQuery(rawQuery: query))
+  }
+
+  nonisolated private static func cardPolishItemMatchesSearch(
+    _ item: CardPolishItem,
+    query: String
+  ) -> Bool {
+    return makeCardPolishSearchDocument(for: item).matches(PreparedSearchQuery(rawQuery: query))
+  }
+
+  nonisolated private static func incompleteItemMatchesSearch(
+    _ item: IncompleteCardItem,
+    query: String
+  ) -> Bool {
+    return makeIncompleteSearchDocument(for: item).matches(PreparedSearchQuery(rawQuery: query))
   }
 
   nonisolated private static func localeNameOrder(_ lhs: Contact, _ rhs: Contact) -> Bool {

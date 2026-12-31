@@ -27710,6 +27710,97 @@ struct CleanupEnhancementsTests {
     #expect(viewModel.contactsNeedingFormatting.count == 1)
     #expect(viewModel.contactsNeedingFormatting[0].name == "Dave OtherContainer")
   }
+
+  @MainActor
+  @Test func preparedSearchIndexAndMemoizedSlicesMatchExactQueriesAndInvalidateOnMutations() async {
+    // 1. Direct query/document tests: invisible scalars, email, multi-segment extensions, and digit floor.
+    let multiExtDoc = ContactListViewModel.PreparedSearchDocument(
+      fields: [
+        "Alice\u{200E} Smith",
+        "alice.smith@example.com",
+        "+1 415-555-0100, (ext. 4321) / +1 415-555-0199 x9876",
+        "Work",
+      ]
+    )
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "alice smith")))
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "al\u{200B}ice")))
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "example.com")))
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "ext 4321")))
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "x 9876")))
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "5550199")))
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "ext 555")) == false)
+    #expect(multiExtDoc.matches(ContactListViewModel.PreparedSearchQuery(rawQuery: "9-9")) == false)
+
+    // 2. ViewModel memoization & invalidation across selection, country override, ignore, and switch.
+    let formatCard = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "SearchFormat",
+      phones: [(label: CNLabelWork, value: "+14155550111")],
+      emails: [(label: CNLabelWork, value: "alice.format@example.com")]
+    )
+    let countryCard = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "SearchCountry",
+      phones: [(label: CNLabelHome, value: "800-555-0199")],
+      emails: [(label: CNLabelHome, value: "bob.country@example.com")]
+    )
+    let multiInvalidCard = makeTestCNContact(
+      givenName: "Carol",
+      familyName: "SearchInvalid",
+      phones: [
+        (label: CNLabelWork, value: "+1 415-555-0133 ext. 2468 / +1 415-555-0144 ext. 1357"),
+      ]
+    )
+
+    let mockStore = EnhancementMockStore()
+    mockStore.allRecords = [formatCard, countryCard, multiInvalidCard].flatMap { card in
+      makePhoneContacts(from: card).map { StreamedContactRecord.phoneEntry($0) }
+    }
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoredStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let viewModel = ContactListViewModel(
+      contactStore: mockStore,
+      preferences: prefs,
+      ignoredStore: ignoredStore
+    )
+
+    await viewModel.getContacts()
+    let initialReady = await viewModel.awaitPendingEvaluations()
+    #expect(initialReady)
+
+    // Format search + memoized repeated reads + selection toggle invalidation.
+    viewModel.searchText = "alice.format"
+    #expect(viewModel.filteredContactsNeedingFormatting.count == 1)
+    #expect(viewModel.filteredContactsNeedingFormatting[0].isChecked == true)
+    let formatID = viewModel.filteredContactsNeedingFormatting[0].id
+    viewModel.toggleSelection(for: formatID)
+    #expect(viewModel.filteredContactsNeedingFormatting[0].isChecked == false)
+
+    // Ignore invalidates memoized slice immediately.
+    viewModel.ignoreFormatContact(viewModel.filteredContactsNeedingFormatting[0])
+    #expect(viewModel.filteredContactsNeedingFormatting.isEmpty)
+
+    // Country search + manual override invalidation to new country name.
+    viewModel.searchText = "united states"
+    let usMatches = viewModel.filteredReadyCountryCodeItems
+    #expect(usMatches.count == 1)
+    if let firstUS = usMatches.first {
+      viewModel.selectCountryCode("CA", for: firstUS.id)
+      viewModel.searchText = "canada"
+      let caMatches = viewModel.filteredReadyCountryCodeItems
+      #expect(caMatches.count == 1)
+      #expect(caMatches.first?.selectedCandidate.regionCode == "CA")
+    }
+
+    // Multi-number extension search in Invalid category.
+    viewModel.searchText = "ext 2468"
+    #expect(viewModel.filteredInvalidNumberItems.count == 1)
+    viewModel.searchText = "x1357"
+    #expect(viewModel.filteredInvalidNumberItems.count == 1)
+  }
 }
 
 // MARK: - Partial-Key CNContact / CNMutableContact Test Spy
