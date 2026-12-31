@@ -37561,4 +37561,107 @@ struct OffThreadIgnoreDigestFilteringTests {
     #expect(gbBareWithPhotoFlag.recorder.violations.isEmpty)
     #expect(gbExplicitWithPhotoFlag.recorder.violations.isEmpty)
   }
+
+  @MainActor
+  @Test func fetchContactsRetryHoistsContainersAndNamelessThumbnails() async throws {
+    let namelessPhoto = Data([0xFF, 0xD8, 0xFF, 0xAA])
+    let namelessCard = DeferredThumbnailFetchTests.makeSpyContact(
+      id: "retry-nameless-1",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0144",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let barePhoneCard = DeferredThumbnailFetchTests.makeSpyContact(
+      id: "retry-bare-1",
+      givenName: "Grace",
+      familyName: "Hopper",
+      phone: "020 7946 0958",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+
+    let store = EnhancementMockStore()
+    store.containers = [
+      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 2),
+    ]
+    store.allRecords =
+      [.phonelessContact(namelessCard.contact)]
+      + makePhoneContacts(from: barePhoneCard.contact).map { .phoneEntry($0) }
+    store.simulatedThumbnailsByID = [
+      "retry-nameless-1": namelessPhoto,
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    let countLock = NSLock()
+    var containerFetchCount = 0
+    var didPause = false
+    let enteredFetch = AsyncStream.makeStream(of: Void.self)
+    let releaseFetch = DispatchSemaphore(value: 0)
+
+    store.onFetchContainers = {
+      let shouldPause = countLock.withLock { () -> Bool in
+        containerFetchCount += 1
+        if didPause {
+          return false
+        }
+
+        didPause = true
+        return true
+      }
+
+      if shouldPause {
+        enteredFetch.continuation.yield(())
+        enteredFetch.continuation.finish()
+        _ = releaseFetch.wait(timeout: .now() + 5)
+      }
+    }
+
+    let fetchTask = Task {
+      await viewModel.getContacts()
+    }
+    var didEnterFetch = false
+    for await _ in enteredFetch.stream {
+      didEnterFetch = true
+      break
+    }
+
+    #expect(didEnterFetch == true)
+
+    // Change default region mid-flight to force the retry loop to run a second iteration.
+    viewModel.setDefaultCountryRegionCode("GB")
+    releaseFetch.signal()
+    await fetchTask.value
+    store.onFetchContainers = nil
+
+    let finalContainerFetchCount = countLock.withLock {
+      return containerFetchCount
+    }
+    #expect(finalContainerFetchCount == 1)
+    #expect(store.thumbnailFetchRequests == [Set(["retry-nameless-1"])])
+    #expect(viewModel.defaultCountryRegionCode == "GB")
+    #expect(
+      viewModel.incompleteCardItems.contains(where: { item in
+        return item.id == "retry-nameless-1"
+      }) == true
+    )
+    #expect(
+      viewModel.countryCodeItems.contains(where: { item in
+        return item.contact.deviceContact.identifier == "retry-bare-1"
+          && item.selectedCandidate.regionCode == "GB"
+      }) == true
+    )
+    #expect(namelessCard.recorder.violations.isEmpty)
+    #expect(barePhoneCard.recorder.violations.isEmpty)
+  }
 }

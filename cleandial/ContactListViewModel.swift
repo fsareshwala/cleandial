@@ -144,7 +144,20 @@ private final class ScanThumbnailMemo {
   func snapshot(
     keepingDuplicateGroups duplicateGroups: [DuplicateGroup]
   ) -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
-    guard !cachedThumbnailsByID.isEmpty || !queriedThumbnailIDs.isEmpty else {
+    return Self.prune(
+      thumbnailsByID: cachedThumbnailsByID,
+      queriedIDs: queriedThumbnailIDs,
+      keepingDuplicateGroups: duplicateGroups
+    )
+  }
+
+  /// Prunes thumbnail bytes and queried IDs to identifiers present in `duplicateGroups`.
+  static func prune(
+    thumbnailsByID: [String: Data],
+    queriedIDs: Set<String>,
+    keepingDuplicateGroups duplicateGroups: [DuplicateGroup]
+  ) -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
+    guard !thumbnailsByID.isEmpty || !queriedIDs.isEmpty else {
       return ([:], [])
     }
 
@@ -159,8 +172,8 @@ private final class ScanThumbnailMemo {
       return ([:], [])
     }
 
-    let hasStaleQueriedID = !queriedThumbnailIDs.isSubset(of: retainedIDs)
-    let hasStaleThumbnailKey = cachedThumbnailsByID.keys.contains { identifier in
+    let hasStaleQueriedID = !queriedIDs.isSubset(of: retainedIDs)
+    let hasStaleThumbnailKey = thumbnailsByID.keys.contains { identifier in
       if retainedIDs.contains(identifier) {
         return false
       } else {
@@ -168,13 +181,13 @@ private final class ScanThumbnailMemo {
       }
     }
     guard hasStaleQueriedID || hasStaleThumbnailKey else {
-      return (cachedThumbnailsByID, queriedThumbnailIDs)
+      return (thumbnailsByID, queriedIDs)
     }
 
-    let prunedThumbnails = cachedThumbnailsByID.filter { entry in
+    let prunedThumbnails = thumbnailsByID.filter { entry in
       return retainedIDs.contains(entry.key)
     }
-    let prunedQueriedIDs = queriedThumbnailIDs.intersection(retainedIDs)
+    let prunedQueriedIDs = queriedIDs.intersection(retainedIDs)
     return (prunedThumbnails, prunedQueriedIDs)
   }
 }
@@ -3431,6 +3444,13 @@ final class ContactListViewModel {
 
     var resolved: BackgroundResolutionResult?
     var resolvedCountryConfiguration: EvaluatedCountryConfiguration?
+    let storeRef = contactStore
+    let validSnapshot = stagedValidContacts
+    var cachedContainers: [ContactAccountContainer]?
+    var cachedProfile: AddressBookCountryProfile?
+    var cachedRawIncomplete: [IncompleteCardItem]?
+    var scanThumbnailsByID: [String: Data] = [:]
+    var scanQueriedThumbnailIDs: Set<String> = []
 
     while true {
       let defaultRegion = defaultCountryRegionCode
@@ -3443,8 +3463,11 @@ final class ContactListViewModel {
       let savedIncompleteChecks = userIncompleteChecksByID
       let snapshotIgnoredDigests = ignoredDigests
       let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
-      let storeRef = contactStore
-      let validSnapshot = stagedValidContacts
+      let priorContainers = cachedContainers
+      let priorProfile = cachedProfile
+      let priorRawIncomplete = cachedRawIncomplete
+      let priorThumbnailsByID = scanThumbnailsByID
+      let priorQueriedThumbnailIDs = scanQueriedThumbnailIDs
 
       let resolutionTask = Task.detached(priority: .userInitiated) {
         () -> BackgroundResolutionResult? in
@@ -3452,11 +3475,23 @@ final class ContactListViewModel {
           return nil
         }
 
-        let containers = storeRef.fetchContainers()
-        let builtProfile = AddressBookCountryProfile.build(
-          from: allStreamedPhoneContacts,
-          additionalDeviceContacts: uniqueDeviceContacts
-        )
+        let containers: [ContactAccountContainer]
+        if let priorContainers {
+          containers = priorContainers
+        } else {
+          containers = storeRef.fetchContainers()
+        }
+
+        let builtProfile: AddressBookCountryProfile
+        if let priorProfile {
+          builtProfile = priorProfile
+        } else {
+          builtProfile = AddressBookCountryProfile.build(
+            from: allStreamedPhoneContacts,
+            additionalDeviceContacts: uniqueDeviceContacts
+          )
+        }
+
         let scanCache = ContactScanCache(
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
@@ -3483,7 +3518,10 @@ final class ContactListViewModel {
           return nil
         }
 
-        let thumbnailMemo = ScanThumbnailMemo { identifiers in
+        let thumbnailMemo = ScanThumbnailMemo(
+          initialThumbnailsByID: priorThumbnailsByID,
+          initialQueriedIDs: priorQueriedThumbnailIDs
+        ) { identifiers in
           return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
         }
         var groups = DuplicateDetector.detectGroups(
@@ -3518,12 +3556,18 @@ final class ContactListViewModel {
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
 
-        let rawIncomplete = IncompleteCardsEngine.detectItems(
-          from: uniqueDeviceContacts,
-          thumbnailDataProvider: { identifiers in
-            return thumbnailMemo.thumbnails(for: identifiers)
-          }
-        )
+        let rawIncomplete: [IncompleteCardItem]
+        if let priorRawIncomplete {
+          rawIncomplete = priorRawIncomplete
+        } else {
+          rawIncomplete = IncompleteCardsEngine.detectItems(
+            from: uniqueDeviceContacts,
+            thumbnailDataProvider: { identifiers in
+              return thumbnailMemo.thumbnails(for: identifiers)
+            }
+          )
+        }
+
         var incomplete = rawIncomplete
         Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
@@ -3570,7 +3614,9 @@ final class ContactListViewModel {
           incompleteItems: incomplete
         )
 
-        let thumbnailSnapshot = thumbnailMemo.snapshot(keepingDuplicateGroups: groups)
+        // Defer pruning until the retry loop exits so nameless-only or newly-grouped
+        // thumbnails stay memoized across country-configuration retries.
+        let thumbnailSnapshot = thumbnailMemo.snapshot()
         return BackgroundResolutionResult(
           profile: builtProfile,
           sortedValidContacts: sortedValid,
@@ -3606,6 +3652,11 @@ final class ContactListViewModel {
       }
 
       if defaultCountryRegionCode != defaultRegion || pinnedCountryRegionCodes != pinnedRegions {
+        cachedContainers = unwrapped.containers
+        cachedProfile = unwrapped.profile
+        cachedRawIncomplete = unwrapped.rawIncompleteItems
+        scanThumbnailsByID = unwrapped.scanThumbnailsByID
+        scanQueriedThumbnailIDs = unwrapped.queriedThumbnailIDs
         continue
       }
 
@@ -3679,8 +3730,13 @@ final class ContactListViewModel {
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
     allIncompleteItemsCache = resolved.rawIncompleteItems
-    cachedScanThumbnailsByID = resolved.scanThumbnailsByID
-    cachedQueriedThumbnailIDs = resolved.queriedThumbnailIDs
+    let prunedThumbnails = ScanThumbnailMemo.prune(
+      thumbnailsByID: resolved.scanThumbnailsByID,
+      queriedIDs: resolved.queriedThumbnailIDs,
+      keepingDuplicateGroups: resolved.duplicateGroups
+    )
+    cachedScanThumbnailsByID = prunedThumbnails.thumbnailsByID
+    cachedQueriedThumbnailIDs = prunedThumbnails.queriedIDs
     streamedTotalPhoneCount = allStreamedPhoneContacts.count
     countryProfile = resolved.profile
 
