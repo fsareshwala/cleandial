@@ -437,6 +437,8 @@ final class ContactListViewModel {
   private var explicitInvalidContactsCache: [Contact] = []
   private var nonExplicitContactsCache: [Contact] = []
   private var allUniqueDeviceContactsCache: [CNContact] = []
+  @ObservationIgnored
+  private var allIncompleteItemsCache: [IncompleteCardItem]?
 
   private struct SavedPhoneCheck: Sendable {
     let rawPhoneNumber: String
@@ -2991,6 +2993,7 @@ final class ContactListViewModel {
     explicitInvalidContactsCache = []
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
+    allIncompleteItemsCache = nil
     streamedTotalPhoneCount = 0
     countryProfile = .empty
     lastPublishedCountryConfiguration = nil
@@ -3181,6 +3184,7 @@ final class ContactListViewModel {
     explicitInvalidContactsCache = []
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
+    allIncompleteItemsCache = nil
     countryProfile = .empty
     userFormatChecksByID = [:]
     userCountryChecksByID = [:]
@@ -3215,12 +3219,14 @@ final class ContactListViewModel {
     let analyzedInvalids: [InvalidNumberItem]
     let duplicateGroups: [DuplicateGroup]
     let cardPolishItems: [CardPolishItem]
+    let rawIncompleteItems: [IncompleteCardItem]
     let incompleteItems: [IncompleteCardItem]
     let containers: [ContactAccountContainer]
     let searchIndexes: SearchIndexes
   }
 
   private func fetchContacts() async {
+    allIncompleteItemsCache = nil
     let streamProgressively = !hasCompletedInitialLoad
     if streamProgressively {
       clearValidContacts()
@@ -3397,12 +3403,13 @@ final class ContactListViewModel {
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
 
-        var incomplete = IncompleteCardsEngine.detectItems(
+        let rawIncomplete = IncompleteCardsEngine.detectItems(
           from: uniqueDeviceContacts,
           thumbnailDataProvider: { identifiers in
             return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
           }
         )
+        var incomplete = rawIncomplete
         Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
         var combinedRawInvalids = explicitInvalidContacts + invalids
@@ -3441,6 +3448,7 @@ final class ContactListViewModel {
           analyzedInvalids: analyzedInvalids,
           duplicateGroups: groups,
           cardPolishItems: polish,
+          rawIncompleteItems: rawIncomplete,
           incompleteItems: incomplete,
           containers: containers,
           searchIndexes: builtSearchIndexes
@@ -3534,6 +3542,7 @@ final class ContactListViewModel {
     explicitInvalidContactsCache = explicitInvalidContacts
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
+    allIncompleteItemsCache = resolved.rawIncompleteItems
     streamedTotalPhoneCount = allStreamedPhoneContacts.count
     countryProfile = resolved.profile
 
@@ -4031,6 +4040,7 @@ final class ContactListViewModel {
     let cachedExplicitInvalids = explicitInvalidContactsCache
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
+    let cachedIncomplete = allIncompleteItemsCache
     guard !cachedNonExplicit.isEmpty || !cachedDeviceContacts.isEmpty else {
       if hasCompletedInitialLoad {
         lastPublishedCountryConfiguration = currentCountryConfiguration
@@ -4134,12 +4144,19 @@ final class ContactListViewModel {
         )
         Self.applySavedCardPolishChecks(savedPolishChecks, to: &polish)
 
-        var incomplete = IncompleteCardsEngine.detectItems(
-          from: cachedDeviceContacts,
-          thumbnailDataProvider: { identifiers in
-            return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
-          }
-        )
+        let rawIncomplete: [IncompleteCardItem]
+        if let cachedIncomplete {
+          rawIncomplete = cachedIncomplete
+        } else {
+          rawIncomplete = IncompleteCardsEngine.detectItems(
+            from: cachedDeviceContacts,
+            thumbnailDataProvider: { identifiers in
+              return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+            }
+          )
+        }
+
+        var incomplete = rawIncomplete
         Self.applySavedIncompleteChecks(savedIncompleteChecks, to: &incomplete)
 
         var combinedRawInvalids = cachedExplicitInvalids + unresolvedInvalids
@@ -4176,7 +4193,7 @@ final class ContactListViewModel {
           analyzedInvalids,
           groups,
           polish,
-          incomplete,
+          rawIncomplete,
           builtSearchIndexes
         )
       }
@@ -4251,6 +4268,7 @@ final class ContactListViewModel {
       Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &refreshedPolish)
 
       var refreshedIncomplete = rawIncomplete
+      allIncompleteItemsCache = rawIncomplete
       Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &refreshedIncomplete)
 
       var invalidMap: [String: InvalidNumberItem] = [:]

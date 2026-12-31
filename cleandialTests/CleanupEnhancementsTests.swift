@@ -98,6 +98,8 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
   var customDeletedSnapshotsByID: [String: (containerID: String?, groupIDs: [String])] = [:]
   var customDeletedSnapshotBatchHandler: (([CNContact]) -> [DeletedContactUndoSnapshot])?
   var simulatedGroupMembershipSnapshot: ContactGroupMembershipSnapshot?
+  var simulatedThumbnailsByID: [String: Data] = [:]
+  private(set) var thumbnailFetchRequests: [Set<String>] = []
   private(set) var loadGroupSnapshotCallCount = 0
   private(set) var fetchGroupIdentifiersCallCount = 0
   private(set) var snapshotPassedToCaptureDeletedCount = 0
@@ -337,6 +339,26 @@ private final class EnhancementMockStore: ContactStoreProviding, @unchecked Send
           groupIdentifiers: custom?.groupIDs ?? []
         )
       }
+    }
+  }
+
+  func resetThumbnailFetchRequests() {
+    lock.withLock {
+      thumbnailFetchRequests = []
+    }
+  }
+
+  func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+    return lock.withLock {
+      thumbnailFetchRequests.append(identifiers)
+      var result: [String: Data] = [:]
+      for identifier in identifiers {
+        if let data = simulatedThumbnailsByID[identifier] {
+          result[identifier] = data
+        }
+      }
+
+      return result
     }
   }
 
@@ -36512,5 +36534,117 @@ struct DeferredThumbnailFetchTests {
     #expect(partialResolution.constituentContainerIDByContactID["const-1"] == "icloud")
     #expect(partialResolution.constituentContainerIDByContactID["const-2"] == "carddav")
     #expect(recorder.violations.isEmpty)
+  }
+
+  @MainActor
+  @Test func incompleteCardItemsCacheReusesAcrossCountryReevaluationAndInvalidates() async throws {
+    let photoData = Data([0xFF, 0xD8, 0xFF, 0x01])
+    let namelessCard = Self.makeSpyContact(
+      id: "nameless-cache-1",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0199",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let barePhoneCard = Self.makeSpyContact(
+      id: "bare-cache-1",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "415-555-0100",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+
+    let store = EnhancementMockStore()
+    store.containers = [
+      ContactAccountContainer(id: "icloud", name: "iCloud", type: .cardDAV, contactCount: 2),
+      ContactAccountContainer(id: "local", name: "On My Device", type: .local, contactCount: 1),
+    ]
+    store.allRecords = [
+      .phonelessContact(namelessCard.contact),
+      .phonelessContact(barePhoneCard.contact),
+    ]
+    store.recordsByContainer = [
+      "icloud": [
+        .phonelessContact(namelessCard.contact),
+        .phonelessContact(barePhoneCard.contact),
+      ],
+      "local": [
+        .phonelessContact(namelessCard.contact),
+      ],
+    ]
+    store.simulatedThumbnailsByID = [
+      "nameless-cache-1": photoData,
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+
+    // 1. Initial load populates the cache and fetches the nameless card thumbnail once.
+    await viewModel.getContacts()
+    #expect(store.thumbnailFetchRequests == [Set(["nameless-cache-1"])])
+    #expect(viewModel.incompleteCardItems.count == 1)
+    #expect(viewModel.incompleteCardItems[0].id == "nameless-cache-1")
+    #expect(viewModel.incompleteCardItems[0].isChecked == false)
+
+    // 2. Changing default country reuses cached incomplete items while preserving saved checks.
+    store.resetThumbnailFetchRequests()
+    viewModel.toggleIncompleteCardSelection(for: "nameless-cache-1")
+    #expect(viewModel.incompleteCardItems[0].isChecked == true)
+
+    viewModel.setDefaultCountryRegionCode("GB")
+    let didFinishDefaultChange = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishDefaultChange == true)
+    #expect(store.thumbnailFetchRequests.isEmpty)
+    #expect(viewModel.incompleteCardItems.count == 1)
+    #expect(viewModel.incompleteCardItems[0].id == "nameless-cache-1")
+    #expect(viewModel.incompleteCardItems[0].isChecked == true)
+
+    // 3. Ignoring an item and toggling a pinned country still hits the cache and filters ignored.
+    let itemToIgnore = try #require(viewModel.incompleteCardItems.first)
+    viewModel.ignoreIncompleteCardItem(itemToIgnore)
+    #expect(viewModel.incompleteCardItems.isEmpty)
+    #expect(viewModel.activeIgnoredItems.count == 1)
+
+    viewModel.togglePinnedCountryRegionCode("CA")
+    let didFinishPinChange = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishPinChange == true)
+    #expect(store.thumbnailFetchRequests.isEmpty)
+    #expect(viewModel.incompleteCardItems.isEmpty)
+    #expect(viewModel.activeIgnoredItems.count == 1)
+
+    // 4. Restoring the ignored item invalidates the cache and reloads thumbnails.
+    let digestToRestore = try #require(viewModel.activeIgnoredItems.first?.digest)
+    viewModel.restoreIgnoredSuggestion(digest: digestToRestore)
+    let didFinishRestore = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishRestore == true)
+    #expect(store.thumbnailFetchRequests == [Set(["nameless-cache-1"])])
+    #expect(viewModel.incompleteCardItems.count == 1)
+    #expect(viewModel.incompleteCardItems[0].isChecked == false)
+
+    // 5. Reload invalidates the cache and re-fetches thumbnails.
+    store.resetThumbnailFetchRequests()
+    await viewModel.getContacts()
+    #expect(store.thumbnailFetchRequests == [Set(["nameless-cache-1"])])
+    #expect(viewModel.incompleteCardItems.count == 1)
+
+    // 6. Container switch invalidates the cache and re-fetches thumbnails.
+    store.resetThumbnailFetchRequests()
+    viewModel.setSelectedContainerID("local")
+    let didFinishSwitch = await viewModel.awaitPendingEvaluations()
+    #expect(didFinishSwitch == true)
+    #expect(store.thumbnailFetchRequests == [Set(["nameless-cache-1"])])
+    #expect(viewModel.incompleteCardItems.count == 1)
+
+    #expect(namelessCard.recorder.violations.isEmpty)
+    #expect(barePhoneCard.recorder.violations.isEmpty)
   }
 }
