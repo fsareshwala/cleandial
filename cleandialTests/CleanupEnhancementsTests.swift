@@ -33627,4 +33627,198 @@ struct DeferredThumbnailFetchTests {
     #expect(resolved[unifiedA.identifier]?.map(\.identifier) == [linkedForA.identifier])
     #expect(resolved[unifiedB.identifier] == nil)
   }
+
+  @Test("revertMerges invalidates unified survivor and absorbed aliases in prefetch cache")
+  func revertMergesInvalidatesUnifiedAliasesInPrefetchCache() {
+    final class UnifiedAliasUndoBackend: UndoStoreBackend {
+      var contactsByQueryID: [String: CNContact] = [:]
+      var updatedIDs: [String] = []
+      var singleFetchIDs: [String] = []
+      var batchFetchCalls: [(ids: [String], isIDOnly: Bool)] = []
+      var failAtomicOnceForID: String?
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        singleFetchIDs.append(identifier)
+        return contactsByQueryID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        let stringKeys = keysToFetch.compactMap { $0 as? String }
+        let isIDOnly = stringKeys == [CNContactIdentifierKey]
+        batchFetchCalls.append((ids: identifiers, isIDOnly: isIDOnly))
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = contactsByQueryID[identifier] {
+            results[identifier] = contact
+          }
+        }
+
+        return results
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        return "recreated-\(UUID().uuidString)"
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        updatedIDs.append(mutable.identifier)
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        if failAtomicOnceForID == survivorMutable.identifier {
+          failAtomicOnceForID = nil
+          throw NSError(domain: "TestError", code: 1)
+        }
+
+        try updateContact(survivorMutable)
+        var minted: [String] = []
+        for addition in additions {
+          minted.append(
+            try addContact(
+              addition.mutable,
+              toContainerWithIdentifier: addition.containerIdentifier
+            )
+          )
+        }
+
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let makeUnifiedSpy: (String, Set<String>) -> CNMutableContact = { id, linkedIDs in
+      let recorder = PartialKeyViolationRecorder()
+      var backing = PartialKeyContactBacking()
+      backing.givenName = "Ada"
+      backing.familyName = "Unified"
+      backing.contactType = .person
+      let keys: Set<String> = [
+        CNContactIdentifierKey,
+        CNContactTypeKey,
+        CNContactGivenNameKey,
+        CNContactFamilyNameKey,
+      ]
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: keys,
+        backing: backing,
+        recorder: recorder,
+        unifiedWithIdentifiers: linkedIDs
+      )
+    }
+
+    let unifiedU1 = makeUnifiedSpy("U1", Set(["C1", "C2", "C3"]))
+    let separateSurvivor = makeTestCNContact(givenName: "Separate", familyName: "Card")
+    let absorbedAlias = makeTestCNContact(givenName: "Absorbed", familyName: "Alias")
+
+    let mergeC1 = MergeGroupUndoSnapshot(
+      originalSurvivor: makeTestCNContact(givenName: "Ada", familyName: "One"),
+      survivorTargetIdentifier: "C1",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: []
+    )
+    let mergeC2 = MergeGroupUndoSnapshot(
+      originalSurvivor: makeTestCNContact(givenName: "Ada", familyName: "Two"),
+      survivorTargetIdentifier: "C2",
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: []
+    )
+    let mergeC3AsAbsorbed = MergeGroupUndoSnapshot(
+      originalSurvivor: separateSurvivor,
+      survivorTargetIdentifier: separateSurvivor.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedAlias,
+          activeContactIdentifier: "C3",
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: []
+        )
+      ]
+    )
+
+    // 1. Atomic update of U1 fetched under C1 invalidates prefetched survivor C2 and absorbed C3.
+    let atomicBackend = UnifiedAliasUndoBackend()
+    atomicBackend.contactsByQueryID["C1"] = unifiedU1
+    atomicBackend.contactsByQueryID["C2"] = unifiedU1
+    atomicBackend.contactsByQueryID["U1"] = unifiedU1
+    atomicBackend.contactsByQueryID["C3"] = unifiedU1
+    atomicBackend.contactsByQueryID[separateSurvivor.identifier] = separateSurvivor
+
+    let atomicResult = ContactStoreService.revertMerges(
+      [mergeC1, mergeC2, mergeC3AsAbsorbed],
+      in: atomicBackend
+    )
+    #expect(atomicResult.succeededCount == 3)
+    #expect(atomicResult.failedCount == 0)
+    #expect(atomicBackend.singleFetchIDs == ["C2"])
+    #expect(
+      atomicBackend.batchFetchCalls.filter { call in
+        return call.isIDOnly && call.ids.contains("C3")
+      }.count == 2
+    )
+
+    // 2. Fallback updateContact path after atomic failure also invalidates unified aliases.
+    let fallbackBackend = UnifiedAliasUndoBackend()
+    fallbackBackend.contactsByQueryID["C1"] = unifiedU1
+    fallbackBackend.contactsByQueryID["C2"] = unifiedU1
+    fallbackBackend.contactsByQueryID["U1"] = unifiedU1
+    fallbackBackend.contactsByQueryID["C3"] = unifiedU1
+    fallbackBackend.contactsByQueryID[separateSurvivor.identifier] = separateSurvivor
+    fallbackBackend.failAtomicOnceForID = "U1"
+
+    let fallbackResult = ContactStoreService.revertMerges(
+      [mergeC1, mergeC2, mergeC3AsAbsorbed],
+      in: fallbackBackend
+    )
+    #expect(fallbackResult.succeededCount == 3)
+    #expect(fallbackResult.failedCount == 0)
+    #expect(fallbackBackend.singleFetchIDs == ["C2"])
+    #expect(
+      fallbackBackend.batchFetchCalls.filter { call in
+        return call.isIDOnly && call.ids.contains("C3")
+      }.count == 2
+    )
+  }
 }

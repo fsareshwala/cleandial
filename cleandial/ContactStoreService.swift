@@ -1851,6 +1851,54 @@ struct ContactStoreService: ContactStoreProviding {
     }
   }
 
+  private static func invalidateAliasedPrefetchEntries(
+    for liveSurvivor: CNContact,
+    survivorTargetIdentifier: String,
+    originalSurvivorIdentifier: String,
+    prefetchedSurvivors: inout [String: CNContact],
+    prefetchedExisting: inout [String: CNContact],
+    mutatedIDs: inout Set<String>
+  ) {
+    let liveIdentifier = liveSurvivor.identifier
+    mutatedIDs.insert(liveIdentifier)
+    mutatedIDs.insert(survivorTargetIdentifier)
+    mutatedIDs.insert(originalSurvivorIdentifier)
+
+    // When a survivor is unified with constituent IDs, mutating it fetched under one ID makes
+    // prefetched entries keyed by its unified ID or sibling constituent IDs stale.
+    let invalidatedSurvivorKeys = prefetchedSurvivors.compactMap { key, contact -> String? in
+      if key == liveIdentifier
+        || contact.identifier == liveIdentifier
+        || liveSurvivor.isUnifiedWithContact(withIdentifier: key)
+      {
+        return key
+      } else {
+        return nil
+      }
+    }
+
+    for key in invalidatedSurvivorKeys {
+      prefetchedSurvivors.removeValue(forKey: key)
+      mutatedIDs.insert(key)
+    }
+
+    let invalidatedExistingKeys = prefetchedExisting.compactMap { key, contact -> String? in
+      if key == liveIdentifier
+        || contact.identifier == liveIdentifier
+        || liveSurvivor.isUnifiedWithContact(withIdentifier: key)
+      {
+        return key
+      } else {
+        return nil
+      }
+    }
+
+    for key in invalidatedExistingKeys {
+      prefetchedExisting.removeValue(forKey: key)
+      mutatedIDs.insert(key)
+    }
+  }
+
   static func revertMerges(
     _ merges: [MergeGroupUndoSnapshot],
     in backend: any UndoStoreBackend
@@ -2129,8 +2177,14 @@ struct ContactStoreService: ContactStoreProviding {
             mutatedIDs.insert(newID)
           }
 
-          mutatedIDs.insert(merge.survivorTargetIdentifier)
-          mutatedIDs.insert(merge.originalSurvivor.identifier)
+          invalidateAliasedPrefetchEntries(
+            for: liveSurvivor,
+            survivorTargetIdentifier: merge.survivorTargetIdentifier,
+            originalSurvivorIdentifier: merge.originalSurvivor.identifier,
+            prefetchedSurvivors: &prefetchedSurvivorsWithoutPhoto,
+            prefetchedExisting: &prefetchedExistingByID,
+            mutatedIDs: &mutatedIDs
+          )
           didCompleteAtomically = true
         } catch {
           didCompleteAtomically = false
@@ -2153,8 +2207,14 @@ struct ContactStoreService: ContactStoreProviding {
           applyMergeUndoFields(from: originalMutable, merge: merge, to: fallbackSurvivorMutable)
           do {
             try backend.updateContact(fallbackSurvivorMutable)
-            mutatedIDs.insert(merge.survivorTargetIdentifier)
-            mutatedIDs.insert(merge.originalSurvivor.identifier)
+            invalidateAliasedPrefetchEntries(
+              for: liveSurvivor,
+              survivorTargetIdentifier: merge.survivorTargetIdentifier,
+              originalSurvivorIdentifier: merge.originalSurvivor.identifier,
+              prefetchedSurvivors: &prefetchedSurvivorsWithoutPhoto,
+              prefetchedExisting: &prefetchedExistingByID,
+              mutatedIDs: &mutatedIDs
+            )
           } catch {
             failed += 1
             return
