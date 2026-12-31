@@ -35409,4 +35409,228 @@ struct DeferredThumbnailFetchTests {
     #expect(viewModel.isApplyingUndo == false)
     #expect(viewModel.undoStack.isEmpty)
   }
+
+  @Test func executeDuplicateMergeOperationsChunksAndReleasesDonorPhotoPrefetches() {
+    let recorder = PartialKeyViolationRecorder()
+    let image1 = Data([0x01, 0x02, 0x03])
+    let imageUnified = Data([0x04, 0x05, 0x06])
+    let imageShared = Data([0x07, 0x08, 0x09])
+    let imageInline = Data([0x0A, 0x0B, 0x0C])
+
+    func makeSurvivor(_ id: String) -> PartialKeySpyMutableContact {
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: [CNContactGivenNameKey, CNContactImageDataKey],
+        backing: PartialKeyContactBacking(givenName: id, imageData: nil),
+        recorder: recorder
+      )
+    }
+
+    func makeAbsorbed(
+      _ id: String,
+      availableKeys: Set<String> = [CNContactGivenNameKey, CNContactImageDataAvailableKey],
+      imageDataAvailable: Bool = true,
+      imageData: Data? = nil
+    ) -> PartialKeySpyMutableContact {
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: availableKeys,
+        backing: PartialKeyContactBacking(
+          givenName: id,
+          imageData: imageData,
+          imageDataAvailable: imageDataAvailable
+        ),
+        recorder: recorder
+      )
+    }
+
+    func makeOp(
+      survivorID: String,
+      absorbed: [CNMutableContact],
+      donorID: String?
+    ) -> DuplicateMergeOperation {
+      let survivor = makeSurvivor(survivorID)
+      return DuplicateMergeOperation(
+        survivorMutableContact: survivor,
+        survivorIdentifier: survivorID,
+        absorbedContactsToDelete: absorbed,
+        absorbedIdentifiers: absorbed.map(\.identifier),
+        photoDonorIdentifier: donorID
+      )
+    }
+
+    let inlineDonor = makeAbsorbed(
+      "donor-inline",
+      availableKeys: [CNContactGivenNameKey, CNContactImageDataKey, CNContactImageDataAvailableKey],
+      imageDataAvailable: true,
+      imageData: imageInline
+    )
+    let inlineOp = makeOp(
+      survivorID: "surv-inline",
+      absorbed: [inlineDonor],
+      donorID: "donor-inline"
+    )
+    let unavailableDonor = makeAbsorbed(
+      "donor-unavailable",
+      availableKeys: [CNContactGivenNameKey, CNContactImageDataAvailableKey],
+      imageDataAvailable: false,
+      imageData: nil
+    )
+    let unavailableOp = makeOp(
+      survivorID: "surv-unavailable",
+      absorbed: [unavailableDonor],
+      donorID: "donor-unavailable"
+    )
+    let batchOp1 = makeOp(
+      survivorID: "surv-1",
+      absorbed: [makeAbsorbed("donor-1")],
+      donorID: "donor-1"
+    )
+    let batchOp2 = makeOp(
+      survivorID: "surv-2",
+      absorbed: [makeAbsorbed("donor-missing")],
+      donorID: "donor-missing"
+    )
+    let batchOp3 = makeOp(
+      survivorID: "surv-3",
+      absorbed: [makeAbsorbed("donor-unified")],
+      donorID: "donor-unified"
+    )
+    let batchOp4 = makeOp(
+      survivorID: "surv-4",
+      absorbed: [makeAbsorbed("donor-empty")],
+      donorID: "donor-empty"
+    )
+    let selfDonorOp = makeOp(
+      survivorID: "surv-self",
+      absorbed: [makeAbsorbed("abs-self")],
+      donorID: "surv-self"
+    )
+    let sharedDonorOpA = makeOp(
+      survivorID: "surv-shared-a",
+      absorbed: [makeAbsorbed("donor-shared")],
+      donorID: "donor-shared"
+    )
+    let sharedDonorOpB = makeOp(
+      survivorID: "surv-shared-b",
+      absorbed: [makeAbsorbed("donor-shared")],
+      donorID: "donor-shared"
+    )
+
+    let allOps = [
+      inlineOp,
+      unavailableOp,
+      batchOp1,
+      batchOp2,
+      batchOp3,
+      batchOp4,
+      selfDonorOp,
+      sharedDonorOpA,
+      sharedDonorOpB,
+    ]
+
+    let unifiedDonorRecord = PartialKeySpyMutableContact(
+      customIdentifier: "donor-unified-backing",
+      availableKeys: [CNContactImageDataKey],
+      backing: PartialKeyContactBacking(imageData: imageUnified),
+      recorder: recorder,
+      unifiedWithIdentifiers: ["donor-unified"]
+    )
+    weak var weakChunk1Donor: PartialKeySpyMutableContact?
+    var chunk1DonorAliveDuringChunk2 = false
+    var batchCalls: [[String]] = []
+    var singleCalls: [String] = []
+    var savedPhotosBySurvivor: [String: Data?] = [:]
+
+    ContactStoreService.executeDuplicateMergeOperations(
+      allOps,
+      chunkSize: 3,
+      fetchContactsBatch: { identifiers, keys in
+        #expect(keys.count == 2)
+        batchCalls.append(identifiers)
+        if batchCalls.count == 2 {
+          chunk1DonorAliveDuringChunk2 = weakChunk1Donor != nil
+        }
+
+        return ContactStoreService.fetchStoredContacts(
+          withIdentifiers: identifiers,
+          keysToFetch: keys,
+          fetchNonUnified: { chunkIDs, _ in
+            return chunkIDs.compactMap { id in
+              if id == "donor-1" {
+                let record = PartialKeySpyMutableContact(
+                  customIdentifier: "donor-1",
+                  availableKeys: [CNContactImageDataKey],
+                  backing: PartialKeyContactBacking(imageData: image1),
+                  recorder: recorder
+                )
+                weakChunk1Donor = record
+                return record
+              }
+
+              if id == "donor-empty" {
+                return PartialKeySpyMutableContact(
+                  customIdentifier: "donor-empty",
+                  availableKeys: [CNContactImageDataKey],
+                  backing: PartialKeyContactBacking(imageData: Data()),
+                  recorder: recorder
+                )
+              }
+
+              if id == "donor-shared" {
+                return PartialKeySpyMutableContact(
+                  customIdentifier: "donor-shared",
+                  availableKeys: [CNContactImageDataKey],
+                  backing: PartialKeyContactBacking(imageData: imageShared),
+                  recorder: recorder
+                )
+              }
+
+              return nil
+            }
+          },
+          fetchUnified: { remainingIDs, _ in
+            if remainingIDs.contains("donor-unified") {
+              return [unifiedDonorRecord]
+            }
+
+            return []
+          }
+        )
+      },
+      fetchContact: { identifier, _ in
+        singleCalls.append(identifier)
+        return nil
+      },
+      executeOperation: { operation, survivorToSave in
+        savedPhotosBySurvivor[operation.survivorIdentifier] = survivorToSave.imageData
+      }
+    )
+
+    // Verify chunked batch calls:
+    // Chunk 1: [inlineOp, unavailableOp, batchOp1] -> ["donor-1"]
+    // Chunk 2: [batchOp2, batchOp3, batchOp4] -> ["donor-missing", "donor-unified", "donor-empty"]
+    // Chunk 3: [selfDonorOp, sharedDonorOpA, sharedDonorOpB] -> ["donor-shared"] (deduped!)
+    #expect(batchCalls.count == 3)
+    #expect(batchCalls[0] == ["donor-1"])
+    #expect(batchCalls[1] == ["donor-missing", "donor-unified", "donor-empty"])
+    #expect(batchCalls[2] == ["donor-shared"])
+
+    // Chunk 1's fetched donor contact must be released before chunk 2 begins.
+    #expect(chunk1DonorAliveDuringChunk2 == false)
+
+    // Missing/empty/inline/unavailable/self/prefetched donors must NEVER trigger single fetchContact.
+    #expect(singleCalls.isEmpty)
+    #expect(recorder.violations.isEmpty)
+
+    #expect(savedPhotosBySurvivor["surv-inline"] == .some(imageInline))
+    #expect(savedPhotosBySurvivor["surv-unavailable"] == .some(nil))
+    #expect(savedPhotosBySurvivor["surv-1"] == .some(image1))
+    #expect(savedPhotosBySurvivor["surv-2"] == .some(nil))
+    #expect(savedPhotosBySurvivor["surv-3"] == .some(imageUnified))
+    #expect(savedPhotosBySurvivor["surv-4"] == .some(nil))
+    #expect(savedPhotosBySurvivor["surv-self"] == .some(nil))
+    #expect(savedPhotosBySurvivor["surv-shared-a"] == .some(imageShared))
+    #expect(savedPhotosBySurvivor["surv-shared-b"] == .some(imageShared))
+  }
 }

@@ -313,8 +313,10 @@ and `CountryCatalog.swift`; section **Files** list additions.
     `rebuildDuplicateGroup`), auto-reconciling/dismissing on edits/filter/refresh/country changes.
 - **Lossless merge (`ContactMerger`, `ContactStoreService.mergeDuplicateGroups(_:)`):**
   - Updates survivor (`settingLabel`/`settingValue`, `isKeyAvailable(_:)` `AGENTS.md §3`), deletes
-    absorbed cards (`CNSaveRequest`), keeps `CNGroup`s best-effort, lazily fetches
-    `photoDonorIdentifier`, records `MergeGroupUndoSnapshot` (`§13`).
+    absorbed cards (`CNSaveRequest`), keeps `CNGroup`s best-effort, prefetches
+    `photoDonorIdentifier` full-resolution photos in bounded chunks inside `autoreleasepool`
+    (releasing consumed donors, skipping inline/unavailable donors, avoiding double-queries for
+    missing donors), records `MergeGroupUndoSnapshot` (`§13`).
   - Scores survivorship (`previousFamilyName` + phonetics weighted; `namePrefix`/`middleName`/
     `nameSuffix`/`nickname` = 0); unions non-blank/slash phones (upgrades bare matching phones to
     `+` + labels), emails, `CNContact.dates` (`dates`: `nil` calendar → `.gregorian`, undefined

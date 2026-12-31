@@ -893,6 +893,149 @@ struct ContactStoreService: ContactStoreProviding {
     return await mergeDuplicateGroups(operations, groupMembershipSnapshot: nil)
   }
 
+  static let donorPhotoPrefetchChunkSize = 20
+
+  static func executeDuplicateMergeOperations(
+    _ operations: [DuplicateMergeOperation],
+    chunkSize: Int = donorPhotoPrefetchChunkSize,
+    fetchContactsBatch: ([String], [any CNKeyDescriptor]) -> [String: CNContact],
+    fetchContact: (String, [any CNKeyDescriptor]) -> CNContact?,
+    executeOperation: (DuplicateMergeOperation, CNMutableContact) -> Void
+  ) {
+    enum DonorPlan {
+      case skip
+      case inlineAvailable(CNContact)
+      case needsBatchFetch(String)
+    }
+
+    let safeChunkSize = max(1, chunkSize)
+    let photoKeys: [any CNKeyDescriptor] = [
+      CNContactIdentifierKey as any CNKeyDescriptor,
+      CNContactImageDataKey as any CNKeyDescriptor,
+    ]
+    var startIndex = 0
+    while startIndex < operations.count {
+      let endIndex = min(operations.count, startIndex + safeChunkSize)
+      let chunk = Array(operations[startIndex..<endIndex])
+      autoreleasepool {
+        var donorPlans: [DonorPlan] = []
+        donorPlans.reserveCapacity(chunk.count)
+        var donorIDsToFetch: [String] = []
+        var seenDonorIDsToFetch: Set<String> = []
+        var prefetchedDonorByID: [String: CNContact] = [:]
+        var prefetchedDonorUseCounts: [String: Int] = [:]
+        var queriedMissingDonorIDs: Set<String> = []
+
+        for operation in chunk {
+          guard !operation.absorbedContactsToDelete.isEmpty else {
+            donorPlans.append(.skip)
+            continue
+          }
+
+          guard
+            let donorID = operation.photoDonorIdentifier,
+            !donorID.isEmpty,
+            donorID != operation.survivorIdentifier
+          else {
+            donorPlans.append(.skip)
+            continue
+          }
+
+          if let matchingDonor = operation.absorbedContactsToDelete.first(where: { candidate in
+            return candidate.identifier == donorID
+          }) {
+            if matchingDonor.isKeyAvailable(CNContactImageDataKey),
+              let imageData = matchingDonor.imageData,
+              !imageData.isEmpty
+            {
+              donorPlans.append(.inlineAvailable(matchingDonor))
+              continue
+            }
+
+            if matchingDonor.isKeyAvailable(CNContactImageDataAvailableKey)
+              && !matchingDonor.imageDataAvailable
+            {
+              donorPlans.append(.skip)
+              continue
+            }
+          }
+
+          donorPlans.append(.needsBatchFetch(donorID))
+          prefetchedDonorUseCounts[donorID, default: 0] += 1
+          if seenDonorIDsToFetch.insert(donorID).inserted {
+            donorIDsToFetch.append(donorID)
+          }
+        }
+
+        if !donorIDsToFetch.isEmpty {
+          let fetchedByID = fetchContactsBatch(donorIDsToFetch, photoKeys)
+          for donorID in donorIDsToFetch {
+            if let fetched = fetchedByID[donorID],
+              fetched.isKeyAvailable(CNContactImageDataKey),
+              let imageData = fetched.imageData,
+              !imageData.isEmpty
+            {
+              prefetchedDonorByID[donorID] = fetched
+            } else {
+              queriedMissingDonorIDs.insert(donorID)
+            }
+          }
+        }
+
+        for (index, operation) in chunk.enumerated() {
+          autoreleasepool {
+            guard !operation.absorbedContactsToDelete.isEmpty else {
+              return
+            }
+
+            let plan = donorPlans[index]
+            var didHandleDonorLookup = false
+            let survivorToSave = prepareSurvivorForSave(
+              operation: operation,
+              fetchContact: { identifier, keys in
+                if !didHandleDonorLookup,
+                  let donorID = operation.photoDonorIdentifier,
+                  identifier == donorID
+                {
+                  didHandleDonorLookup = true
+                  switch plan {
+                  case .skip:
+                    return nil
+                  case .inlineAvailable(let inlineDonor):
+                    return inlineDonor
+                  case .needsBatchFetch(let batchDonorID):
+                    if queriedMissingDonorIDs.contains(batchDonorID) {
+                      return nil
+                    }
+
+                    guard let prefetched = prefetchedDonorByID[batchDonorID] else {
+                      return nil
+                    }
+
+                    let remainingUses = (prefetchedDonorUseCounts[batchDonorID] ?? 1) - 1
+                    if remainingUses <= 0 {
+                      prefetchedDonorUseCounts.removeValue(forKey: batchDonorID)
+                      prefetchedDonorByID.removeValue(forKey: batchDonorID)
+                    } else {
+                      prefetchedDonorUseCounts[batchDonorID] = remainingUses
+                    }
+
+                    return prefetched
+                  }
+                }
+
+                return fetchContact(identifier, keys)
+              }
+            )
+            executeOperation(operation, survivorToSave)
+          }
+        }
+      }
+
+      startIndex = endIndex
+    }
+  }
+
   @discardableResult
   func mergeDuplicateGroups(
     _ operations: [DuplicateMergeOperation],
@@ -915,14 +1058,23 @@ struct ContactStoreService: ContactStoreProviding {
       var failed = 0
       var succeededIDs: Set<String> = []
 
-      for operation in operations {
-        autoreleasepool {
-          guard !operation.absorbedContactsToDelete.isEmpty else {
-            return
-          }
-
-          let survivorToSave = Self.prepareSurvivorForSave(operation: operation, in: store)
-
+      Self.executeDuplicateMergeOperations(
+        operations,
+        fetchContactsBatch: { identifiers, keys in
+          return Self.fetchStoredContacts(
+            withIdentifiers: identifiers,
+            keysToFetch: keys,
+            in: store
+          )
+        },
+        fetchContact: { identifier, keys in
+          return Self.fetchStoredContact(
+            withIdentifier: identifier,
+            keysToFetch: keys,
+            in: store
+          )
+        },
+        executeOperation: { operation, survivorToSave in
           // Execute survivor update and absorbed duplicate deletions atomically in one CNSaveRequest.
           let saveRequest = CNSaveRequest()
           saveRequest.update(survivorToSave)
@@ -949,7 +1101,7 @@ struct ContactStoreService: ContactStoreProviding {
             in: store
           )
         }
-      }
+      )
 
       return SaveOperationResult(
         succeededCount: succeeded,
@@ -2614,22 +2766,6 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     return targetMutable
-  }
-
-  private static func prepareSurvivorForSave(
-    operation: DuplicateMergeOperation,
-    in store: CNContactStore
-  ) -> CNMutableContact {
-    return prepareSurvivorForSave(
-      operation: operation,
-      fetchContact: { identifier, keys in
-        return fetchStoredContact(
-          withIdentifier: identifier,
-          keysToFetch: keys,
-          in: store
-        )
-      }
-    )
   }
 
   static func copyBulkMergedFields(
