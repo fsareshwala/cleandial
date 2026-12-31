@@ -195,6 +195,56 @@ struct Contact: Identifiable, @unchecked Sendable {
     }
   }
 
+  private static let fullNameFormatterDescriptor =
+    CNContactFormatter.descriptorForRequiredKeys(for: .fullName)
+  private static let phoneticFullNameFormatterDescriptor =
+    CNContactFormatter.descriptorForRequiredKeys(for: .phoneticFullName)
+  private static let formatterSafeIdentityKeys: [String] = [
+    CNContactTypeKey,
+    CNContactNamePrefixKey,
+    CNContactGivenNameKey,
+    CNContactMiddleNameKey,
+    CNContactFamilyNameKey,
+    CNContactPreviousFamilyNameKey,
+    CNContactNameSuffixKey,
+    CNContactNicknameKey,
+    CNContactPhoneticGivenNameKey,
+    CNContactPhoneticMiddleNameKey,
+    CNContactPhoneticFamilyNameKey,
+    CNContactPhoneticOrganizationNameKey,
+    CNContactOrganizationNameKey,
+    CNContactDepartmentNameKey,
+    CNContactJobTitleKey,
+  ]
+
+  private static func allKeysAvailable(_ keys: [String], on contact: CNContact) -> Bool {
+    for key in keys {
+      if !contact.isKeyAvailable(key) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  private static func inspectedContactField(
+    _ contact: CNContact,
+    key: String,
+    extractor: (CNContact) -> String
+  ) -> (value: String, wasMutated: Bool) {
+    guard contact.isKeyAvailable(key) else {
+      return (value: "", wasMutated: false)
+    }
+
+    let raw = extractor(contact)
+    let cleaned = CountryCodeResolver.cleanEmailOrURLString(raw)
+    if cleaned == raw {
+      return (value: cleaned, wasMutated: false)
+    } else {
+      return (value: cleaned, wasMutated: true)
+    }
+  }
+
   private static func cleanedContactField(
     _ contact: CNContact,
     key: String,
@@ -212,49 +262,67 @@ struct Contact: Identifiable, @unchecked Sendable {
   /// whitespace on every name slot—formatting `.organization` cards as `.person` whenever
   /// `organizationName` cleans to empty so structured person names or nicknames still render.
   static func primaryFormattedIdentityName(for contact: CNContact) -> String? {
-    let prefix = cleanedContactField(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
-    let given = cleanedContactField(contact, key: CNContactGivenNameKey) { $0.givenName }
-    let middle = cleanedContactField(contact, key: CNContactMiddleNameKey) { $0.middleName }
-    let family = cleanedContactField(contact, key: CNContactFamilyNameKey) { $0.familyName }
-    let suffix = cleanedContactField(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
-    let nickname = cleanedContactField(contact, key: CNContactNicknameKey) { $0.nickname }
-    let organization = cleanedContactField(contact, key: CNContactOrganizationNameKey) {
+    let prefix = inspectedContactField(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
+    let given = inspectedContactField(contact, key: CNContactGivenNameKey) { $0.givenName }
+    let middle = inspectedContactField(contact, key: CNContactMiddleNameKey) { $0.middleName }
+    let family = inspectedContactField(contact, key: CNContactFamilyNameKey) { $0.familyName }
+    let suffix = inspectedContactField(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
+    let nickname = inspectedContactField(contact, key: CNContactNicknameKey) { $0.nickname }
+    let organization = inspectedContactField(contact, key: CNContactOrganizationNameKey) {
       $0.organizationName
     }
 
     let hasPrimaryField =
-      !prefix.isEmpty
-      || !given.isEmpty
-      || !middle.isEmpty
-      || !family.isEmpty
-      || !suffix.isEmpty
-      || !nickname.isEmpty
-      || !organization.isEmpty
+      !prefix.value.isEmpty
+      || !given.value.isEmpty
+      || !middle.value.isEmpty
+      || !family.value.isEmpty
+      || !suffix.value.isEmpty
+      || !nickname.value.isEmpty
+      || !organization.value.isEmpty
     guard hasPrimaryField else {
       return nil
     }
 
-    let cleaned = CNMutableContact()
-    if contact.isKeyAvailable(CNContactTypeKey)
-      && contact.contactType == .organization
-      && !organization.isEmpty
+    let isOrganizationType =
+      contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization
+    let needsOrganizationToPersonFallback = isOrganizationType && organization.value.isEmpty
+    let anyFieldMutated =
+      prefix.wasMutated
+      || given.wasMutated
+      || middle.wasMutated
+      || family.wasMutated
+      || suffix.wasMutated
+      || nickname.wasMutated
+      || organization.wasMutated
+
+    let formattingTarget: CNContact
+    if !anyFieldMutated
+      && !needsOrganizationToPersonFallback
+      && allKeysAvailable(formatterSafeIdentityKeys, on: contact)
+      && contact.areKeysAvailable([fullNameFormatterDescriptor])
     {
-      cleaned.contactType = .organization
+      formattingTarget = contact
     } else {
-      cleaned.contactType = .person
+      let cleaned = CNMutableContact()
+      if isOrganizationType && !organization.value.isEmpty {
+        cleaned.contactType = .organization
+      } else {
+        cleaned.contactType = .person
+      }
+
+      cleaned.namePrefix = prefix.value
+      cleaned.givenName = given.value
+      cleaned.middleName = middle.value
+      cleaned.familyName = family.value
+      cleaned.nameSuffix = suffix.value
+      cleaned.nickname = nickname.value
+      cleaned.organizationName = organization.value
+      formattingTarget = cleaned
     }
 
-    cleaned.namePrefix = prefix
-    cleaned.givenName = given
-    cleaned.middleName = middle
-    cleaned.familyName = family
-    cleaned.nameSuffix = suffix
-    cleaned.nickname = nickname
-    cleaned.organizationName = organization
-
-    let fullNameDescriptor = CNContactFormatter.descriptorForRequiredKeys(for: .fullName)
-    if cleaned.areKeysAvailable([fullNameDescriptor]),
-      let formatted = CNContactFormatter.string(from: cleaned, style: .fullName)
+    if formattingTarget.areKeysAvailable([fullNameFormatterDescriptor]),
+      let formatted = CNContactFormatter.string(from: formattingTarget, style: .fullName)
     {
       let cleanedFormatted = CountryCodeResolver.cleanEmailOrURLString(formatted)
       if !cleanedFormatted.isEmpty {
@@ -262,12 +330,12 @@ struct Contact: Identifiable, @unchecked Sendable {
       }
     }
 
-    if !organization.isEmpty {
-      return organization
+    if !organization.value.isEmpty {
+      return organization.value
     }
 
-    if !nickname.isEmpty {
-      return nickname
+    if !nickname.value.isEmpty {
+      return nickname.value
     }
 
     return nil
@@ -277,50 +345,64 @@ struct Contact: Identifiable, @unchecked Sendable {
   /// `.fullName` fields are absent, honoring `contactType == .organization` when
   /// `phoneticOrganizationName` is populated.
   static func phoneticFormattedIdentityName(for contact: CNContact) -> String? {
-    let phoneticGiven = cleanedContactField(
+    let phoneticGiven = inspectedContactField(
       contact,
       key: CNContactPhoneticGivenNameKey
     ) {
       $0.phoneticGivenName
     }
-    let phoneticMiddle = cleanedContactField(
+    let phoneticMiddle = inspectedContactField(
       contact,
       key: CNContactPhoneticMiddleNameKey
     ) {
       $0.phoneticMiddleName
     }
-    let phoneticFamily = cleanedContactField(
+    let phoneticFamily = inspectedContactField(
       contact,
       key: CNContactPhoneticFamilyNameKey
     ) {
       $0.phoneticFamilyName
     }
-    let phoneticOrg = cleanedContactField(
+    let phoneticOrg = inspectedContactField(
       contact,
       key: CNContactPhoneticOrganizationNameKey
     ) {
       $0.phoneticOrganizationName
     }
 
-    if contact.isKeyAvailable(CNContactTypeKey)
-      && contact.contactType == .organization
-      && !phoneticOrg.isEmpty
-    {
-      return phoneticOrg
+    let isOrganizationType =
+      contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization
+    if isOrganizationType && !phoneticOrg.value.isEmpty {
+      return phoneticOrg.value
     }
 
-    if !phoneticGiven.isEmpty || !phoneticMiddle.isEmpty || !phoneticFamily.isEmpty {
-      let phoneticContact = CNMutableContact()
-      phoneticContact.contactType = .person
-      phoneticContact.phoneticGivenName = phoneticGiven
-      phoneticContact.phoneticMiddleName = phoneticMiddle
-      phoneticContact.phoneticFamilyName = phoneticFamily
-      let phoneticDescriptor = CNContactFormatter.descriptorForRequiredKeys(
-        for: .phoneticFullName
-      )
-      if phoneticContact.areKeysAvailable([phoneticDescriptor]),
+    if !phoneticGiven.value.isEmpty
+      || !phoneticMiddle.value.isEmpty
+      || !phoneticFamily.value.isEmpty
+    {
+      let anyPhoneticMutated =
+        phoneticGiven.wasMutated
+        || phoneticMiddle.wasMutated
+        || phoneticFamily.wasMutated
+      let formattingTarget: CNContact
+      if !anyPhoneticMutated
+        && !isOrganizationType
+        && allKeysAvailable(formatterSafeIdentityKeys, on: contact)
+        && contact.areKeysAvailable([phoneticFullNameFormatterDescriptor])
+      {
+        formattingTarget = contact
+      } else {
+        let phoneticContact = CNMutableContact()
+        phoneticContact.contactType = .person
+        phoneticContact.phoneticGivenName = phoneticGiven.value
+        phoneticContact.phoneticMiddleName = phoneticMiddle.value
+        phoneticContact.phoneticFamilyName = phoneticFamily.value
+        formattingTarget = phoneticContact
+      }
+
+      if formattingTarget.areKeysAvailable([phoneticFullNameFormatterDescriptor]),
         let formattedPhonetic = CNContactFormatter.string(
-          from: phoneticContact,
+          from: formattingTarget,
           style: .phoneticFullName
         )
       {
@@ -330,7 +412,7 @@ struct Contact: Identifiable, @unchecked Sendable {
         }
       }
 
-      let joinedPhonetic = [phoneticGiven, phoneticMiddle, phoneticFamily]
+      let joinedPhonetic = [phoneticGiven.value, phoneticMiddle.value, phoneticFamily.value]
         .filter { part in
           if part.isEmpty {
             return false
@@ -344,8 +426,8 @@ struct Contact: Identifiable, @unchecked Sendable {
       }
     }
 
-    if !phoneticOrg.isEmpty {
-      return phoneticOrg
+    if !phoneticOrg.value.isEmpty {
+      return phoneticOrg.value
     }
 
     return nil

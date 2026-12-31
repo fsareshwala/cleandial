@@ -14330,6 +14330,254 @@ struct CleanupEnhancementsTests {
 
   // MARK: - Partial-Key CNContact / CNMutableContact Safety Tests
 
+  @Test func identityNameFastPathMatchesMutableCopyAcrossCleanDirtyOrganizationAndPartialKeyContacts() {
+    func referencePrimaryFormattedIdentityName(for contact: CNContact) -> String? {
+      func cleaned(_ key: String, _ extractor: (CNContact) -> String) -> String {
+        guard contact.isKeyAvailable(key) else {
+          return ""
+        }
+
+        return CountryCodeResolver.cleanEmailOrURLString(extractor(contact))
+      }
+
+      let prefix = cleaned(CNContactNamePrefixKey) { $0.namePrefix }
+      let given = cleaned(CNContactGivenNameKey) { $0.givenName }
+      let middle = cleaned(CNContactMiddleNameKey) { $0.middleName }
+      let family = cleaned(CNContactFamilyNameKey) { $0.familyName }
+      let suffix = cleaned(CNContactNameSuffixKey) { $0.nameSuffix }
+      let nickname = cleaned(CNContactNicknameKey) { $0.nickname }
+      let organization = cleaned(CNContactOrganizationNameKey) { $0.organizationName }
+
+      let hasPrimaryField =
+        !prefix.isEmpty
+        || !given.isEmpty
+        || !middle.isEmpty
+        || !family.isEmpty
+        || !suffix.isEmpty
+        || !nickname.isEmpty
+        || !organization.isEmpty
+      guard hasPrimaryField else {
+        return nil
+      }
+
+      let mutable = CNMutableContact()
+      if contact.isKeyAvailable(CNContactTypeKey)
+        && contact.contactType == .organization
+        && !organization.isEmpty
+      {
+        mutable.contactType = .organization
+      } else {
+        mutable.contactType = .person
+      }
+
+      mutable.namePrefix = prefix
+      mutable.givenName = given
+      mutable.middleName = middle
+      mutable.familyName = family
+      mutable.nameSuffix = suffix
+      mutable.nickname = nickname
+      mutable.organizationName = organization
+
+      let descriptor = CNContactFormatter.descriptorForRequiredKeys(for: .fullName)
+      if mutable.areKeysAvailable([descriptor]),
+        let formatted = CNContactFormatter.string(from: mutable, style: .fullName)
+      {
+        let cleanedFormatted = CountryCodeResolver.cleanEmailOrURLString(formatted)
+        if !cleanedFormatted.isEmpty {
+          return cleanedFormatted
+        }
+      }
+
+      if !organization.isEmpty {
+        return organization
+      }
+
+      if !nickname.isEmpty {
+        return nickname
+      }
+
+      return nil
+    }
+
+    func referencePhoneticFormattedIdentityName(for contact: CNContact) -> String? {
+      func cleaned(_ key: String, _ extractor: (CNContact) -> String) -> String {
+        guard contact.isKeyAvailable(key) else {
+          return ""
+        }
+
+        return CountryCodeResolver.cleanEmailOrURLString(extractor(contact))
+      }
+
+      let phoneticGiven = cleaned(CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+      let phoneticMiddle = cleaned(CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+      let phoneticFamily = cleaned(CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+      let phoneticOrg = cleaned(CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
+
+      if contact.isKeyAvailable(CNContactTypeKey)
+        && contact.contactType == .organization
+        && !phoneticOrg.isEmpty
+      {
+        return phoneticOrg
+      }
+
+      if !phoneticGiven.isEmpty || !phoneticMiddle.isEmpty || !phoneticFamily.isEmpty {
+        let mutable = CNMutableContact()
+        mutable.contactType = .person
+        mutable.phoneticGivenName = phoneticGiven
+        mutable.phoneticMiddleName = phoneticMiddle
+        mutable.phoneticFamilyName = phoneticFamily
+
+        let descriptor = CNContactFormatter.descriptorForRequiredKeys(for: .phoneticFullName)
+        if mutable.areKeysAvailable([descriptor]),
+          let formatted = CNContactFormatter.string(from: mutable, style: .phoneticFullName)
+        {
+          let cleanedFormatted = CountryCodeResolver.cleanEmailOrURLString(formatted)
+          if !cleanedFormatted.isEmpty {
+            return cleanedFormatted
+          }
+        }
+
+        let joined = [phoneticGiven, phoneticMiddle, phoneticFamily]
+          .filter { part in
+            if part.isEmpty {
+              return false
+            } else {
+              return true
+            }
+          }
+          .joined(separator: " ")
+        if !joined.isEmpty {
+          return joined
+        }
+      }
+
+      if !phoneticOrg.isEmpty {
+        return phoneticOrg
+      }
+
+      return nil
+    }
+
+    let cleanPerson = makeTestCNContact(givenName: "Aria", familyName: "Lin")
+
+    let fullPersonMutable = CNMutableContact()
+    fullPersonMutable.namePrefix = "Dr."
+    fullPersonMutable.givenName = "Elena"
+    fullPersonMutable.middleName = "M."
+    fullPersonMutable.familyName = "Rostova"
+    fullPersonMutable.nameSuffix = "PhD"
+    let fullPerson = fullPersonMutable.copy() as! CNContact
+
+    let prefixWithDeptMutable = CNMutableContact()
+    prefixWithDeptMutable.namePrefix = "Dr."
+    prefixWithDeptMutable.departmentName = "Cardiology"
+    let prefixWithDept = prefixWithDeptMutable.copy() as! CNContact
+
+    let nicknameWithJobMutable = CNMutableContact()
+    nicknameWithJobMutable.nickname = "Ace"
+    nicknameWithJobMutable.jobTitle = "Pilot"
+    let nicknameWithJob = nicknameWithJobMutable.copy() as! CNContact
+
+    let dirtyPersonMutable = CNMutableContact()
+    dirtyPersonMutable.givenName = "\u{200B} Priya "
+    dirtyPersonMutable.familyName = "Patel\u{202A}"
+    let dirtyPerson = dirtyPersonMutable.copy() as! CNContact
+
+    let cleanOrgMutable = CNMutableContact()
+    cleanOrgMutable.contactType = .organization
+    cleanOrgMutable.organizationName = "Acme Corp"
+    let cleanOrg = cleanOrgMutable.copy() as! CNContact
+
+    let orgEmptyNameMutable = CNMutableContact()
+    orgEmptyNameMutable.contactType = .organization
+    orgEmptyNameMutable.organizationName = ""
+    orgEmptyNameMutable.givenName = "Sam"
+    orgEmptyNameMutable.familyName = "Lee"
+    let orgEmptyName = orgEmptyNameMutable.copy() as! CNContact
+
+    let orgInvisibleNameMutable = CNMutableContact()
+    orgInvisibleNameMutable.contactType = .organization
+    orgInvisibleNameMutable.organizationName = " \u{200B} "
+    orgInvisibleNameMutable.givenName = "Jordan"
+    orgInvisibleNameMutable.familyName = "Kim"
+    let orgInvisibleName = orgInvisibleNameMutable.copy() as! CNContact
+
+    let cleanPhoneticMutable = CNMutableContact()
+    cleanPhoneticMutable.phoneticGivenName = "タロウ"
+    cleanPhoneticMutable.phoneticFamilyName = "ヤマダ"
+    let cleanPhonetic = cleanPhoneticMutable.copy() as! CNContact
+
+    let dirtyPhoneticMutable = CNMutableContact()
+    dirtyPhoneticMutable.phoneticGivenName = " タロウ\u{200B}"
+    dirtyPhoneticMutable.phoneticFamilyName = "ヤマダ "
+    let dirtyPhonetic = dirtyPhoneticMutable.copy() as! CNContact
+
+    let orgPhoneticMutable = CNMutableContact()
+    orgPhoneticMutable.contactType = .organization
+    orgPhoneticMutable.phoneticOrganizationName = "アクメ"
+    let orgPhonetic = orgPhoneticMutable.copy() as! CNContact
+
+    let orgEmptyPhoneticMutable = CNMutableContact()
+    orgEmptyPhoneticMutable.contactType = .organization
+    orgEmptyPhoneticMutable.phoneticOrganizationName = ""
+    orgEmptyPhoneticMutable.phoneticGivenName = "ハナ"
+    orgEmptyPhoneticMutable.phoneticFamilyName = "サトウ"
+    let orgEmptyPhonetic = orgEmptyPhoneticMutable.copy() as! CNContact
+
+    let primaryCases: [CNContact] = [
+      cleanPerson,
+      fullPerson,
+      prefixWithDept,
+      nicknameWithJob,
+      dirtyPerson,
+      cleanOrg,
+      orgEmptyName,
+      orgInvisibleName,
+      cleanPhonetic,
+      dirtyPhonetic,
+      orgPhonetic,
+      orgEmptyPhonetic,
+    ]
+    for sample in primaryCases {
+      #expect(
+        Contact.primaryFormattedIdentityName(for: sample)
+          == referencePrimaryFormattedIdentityName(for: sample)
+      )
+      #expect(
+        Contact.phoneticFormattedIdentityName(for: sample)
+          == referencePhoneticFormattedIdentityName(for: sample)
+      )
+    }
+
+    let primaryRecorder = PartialKeyViolationRecorder()
+    let partialPrimary = PartialKeySpyMutableContact(
+      customIdentifier: "partial-primary",
+      availableKeys: [CNContactGivenNameKey, CNContactFamilyNameKey],
+      backing: PartialKeyContactBacking(givenName: "Nora", familyName: "Vance"),
+      recorder: primaryRecorder
+    )
+    #expect(
+      Contact.primaryFormattedIdentityName(for: partialPrimary)
+        == referencePrimaryFormattedIdentityName(for: partialPrimary)
+    )
+    #expect(primaryRecorder.violations.isEmpty)
+
+    let phoneticRecorder = PartialKeyViolationRecorder()
+    let partialPhonetic = PartialKeySpyMutableContact(
+      customIdentifier: "partial-phonetic",
+      availableKeys: [CNContactPhoneticGivenNameKey, CNContactPhoneticFamilyNameKey],
+      backing: PartialKeyContactBacking(),
+      recorder: phoneticRecorder
+    )
+    #expect(
+      Contact.phoneticFormattedIdentityName(for: partialPhonetic)
+        == referencePhoneticFormattedIdentityName(for: partialPhonetic)
+    )
+    #expect(phoneticRecorder.violations.isEmpty)
+  }
+
   @Test func mixedAndPartialKeyContactsNeverReadOrWriteUnfetchedMutableProperties() throws {
     let recorder = PartialKeyViolationRecorder()
 
