@@ -327,23 +327,39 @@ enum VCardBackupExporter {
           }
         }
 
-        var sanitizedBatch: [CNContact] = []
-        sanitizedBatch.reserveCapacity(slice.count)
+        var photoFreeBatch: [CNContact] = []
+        photoFreeBatch.reserveCapacity(slice.count)
+
+        func flushPhotoFreeBatch() throws {
+          guard !photoFreeBatch.isEmpty else {
+            return
+          }
+
+          let batchData = try CNContactVCardSerialization.data(with: photoFreeBatch)
+          combinedData.append(batchData)
+          photoFreeBatch.removeAll(keepingCapacity: true)
+        }
 
         for source in slice {
-          let sanitized = makeSanitizedExportContact(
+          let sanitized = makeSanitizedExportContact(from: source)
+          guard sanitized.areKeysAvailable([vcardRequired]) else {
+            continue
+          }
+
+          if let photoData = resolvedExportPhotoData(
             from: source,
-            explicitImageData: chunkThumbnails[source.identifier]
-          )
-          if sanitized.areKeysAvailable([vcardRequired]) {
-            sanitizedBatch.append(sanitized)
+            hydratedThumbnails: chunkThumbnails
+          ) {
+            try flushPhotoFreeBatch()
+            let singleData = try CNContactVCardSerialization.data(with: [sanitized])
+            let withPhoto = embeddingPhoto(photoData, inSingleVCardData: singleData)
+            combinedData.append(withPhoto)
+          } else {
+            photoFreeBatch.append(sanitized)
           }
         }
 
-        if !sanitizedBatch.isEmpty {
-          let chunkData = try CNContactVCardSerialization.data(with: sanitizedBatch)
-          combinedData.append(chunkData)
-        }
+        try flushPhotoFreeBatch()
       }
 
       startIndex = endIndex
@@ -355,7 +371,8 @@ enum VCardBackupExporter {
   static func makeFreshMutableContact(
     from source: CNContact,
     explicitImageData: Data? = nil,
-    includeThumbnailFallback: Bool = false
+    includeThumbnailFallback: Bool = false,
+    includeImageData: Bool = true
   ) -> CNMutableContact {
     let fresh = CNMutableContact()
     if source.isKeyAvailable(CNContactTypeKey) {
@@ -474,15 +491,17 @@ enum VCardBackupExporter {
       }
     }
 
-    if let explicitImageData {
-      fresh.imageData = explicitImageData
-    } else if source.isKeyAvailable(CNContactImageDataKey), let fullImage = source.imageData {
-      fresh.imageData = fullImage
-    } else if includeThumbnailFallback,
-      source.isKeyAvailable(CNContactThumbnailImageDataKey),
-      let thumb = source.thumbnailImageData
-    {
-      fresh.imageData = thumb
+    if includeImageData {
+      if let explicitImageData {
+        fresh.imageData = explicitImageData
+      } else if source.isKeyAvailable(CNContactImageDataKey), let fullImage = source.imageData {
+        fresh.imageData = fullImage
+      } else if includeThumbnailFallback,
+        source.isKeyAvailable(CNContactThumbnailImageDataKey),
+        let thumb = source.thumbnailImageData
+      {
+        fresh.imageData = thumb
+      }
     }
 
     return fresh
@@ -499,14 +518,132 @@ enum VCardBackupExporter {
     return false
   }
 
-  private static func makeSanitizedExportContact(
+  private static func resolvedExportPhotoData(
     from source: CNContact,
-    explicitImageData: Data? = nil
+    hydratedThumbnails: [String: Data]
+  ) -> Data? {
+    if source.isKeyAvailable(CNContactImageDataKey),
+      let fullImage = source.imageData,
+      !fullImage.isEmpty
+    {
+      return fullImage
+    }
+
+    if source.isKeyAvailable(CNContactThumbnailImageDataKey),
+      let thumbnail = source.thumbnailImageData,
+      !thumbnail.isEmpty
+    {
+      return thumbnail
+    }
+
+    if let hydrated = hydratedThumbnails[source.identifier], !hydrated.isEmpty {
+      return hydrated
+    }
+
+    return nil
+  }
+
+  private static func photoPropertyHeader(for photoData: Data) -> String {
+    let bytes = [UInt8](photoData.prefix(8))
+    if bytes.count >= 3
+      && bytes[0] == 0xFF
+      && bytes[1] == 0xD8
+      && bytes[2] == 0xFF
+    {
+      return "PHOTO;ENCODING=b;TYPE=JPEG:"
+    }
+
+    let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    if bytes == pngSignature {
+      return "PHOTO;ENCODING=b;TYPE=PNG:"
+    }
+
+    return "PHOTO;ENCODING=b:"
+  }
+
+  /// Formats an RFC 2426 vCard 3.0 `PHOTO` property folded at 75 ASCII bytes per line.
+  private static func foldedPhotoPropertyData(for photoData: Data) -> Data {
+    let maxLineBytes = 75
+    let headerBytes = Array(photoPropertyHeader(for: photoData).utf8)
+    let encodedBytes = Array(photoData.base64EncodedData())
+    let crlfSpace: [UInt8] = [0x0D, 0x0A, 0x20]
+    let crlf: [UInt8] = [0x0D, 0x0A]
+
+    var output = Data()
+    output.reserveCapacity(headerBytes.count + encodedBytes.count + (encodedBytes.count / 24) + 8)
+    output.append(contentsOf: headerBytes)
+
+    let firstChunkLimit = max(1, maxLineBytes - headerBytes.count)
+    let firstChunkEnd = min(encodedBytes.count, firstChunkLimit)
+    output.append(contentsOf: encodedBytes[0..<firstChunkEnd])
+
+    var offset = firstChunkEnd
+    let continuationLimit = maxLineBytes - 1
+    while offset < encodedBytes.count {
+      let chunkEnd = min(encodedBytes.count, offset + continuationLimit)
+      output.append(contentsOf: crlfSpace)
+      output.append(contentsOf: encodedBytes[offset..<chunkEnd])
+      offset = chunkEnd
+    }
+
+    output.append(contentsOf: crlf)
+    return output
+  }
+
+  /// Inserts a folded vCard 3.0 `PHOTO` line immediately before the closing `END:VCARD` line
+  /// because `CNContactVCardSerialization.data(with:)` omits `PHOTO` on iOS 26.5.
+  private static func embeddingPhoto(_ photoData: Data, inSingleVCardData vcardData: Data) -> Data {
+    guard !photoData.isEmpty else {
+      return vcardData
+    }
+
+    let endMarker: [UInt8] = Array("END:VCARD".utf8)
+    let bytes = [UInt8](vcardData)
+    var contentEnd = bytes.count
+    while contentEnd > 0 {
+      let byte = bytes[contentEnd - 1]
+      if byte == 0x0D || byte == 0x0A {
+        contentEnd -= 1
+      } else {
+        break
+      }
+    }
+
+    guard contentEnd >= endMarker.count else {
+      return vcardData
+    }
+
+    let markerStart = contentEnd - endMarker.count
+    if Array(bytes[markerStart..<contentEnd]) != endMarker {
+      return vcardData
+    }
+
+    guard markerStart > 0 else {
+      return vcardData
+    }
+
+    let precedingByte = bytes[markerStart - 1]
+    guard precedingByte == 0x0A || precedingByte == 0x0D else {
+      return vcardData
+    }
+
+    let photoLine = foldedPhotoPropertyData(for: photoData)
+    var result = Data()
+    result.reserveCapacity(vcardData.count + photoLine.count)
+    result.append(contentsOf: bytes[0..<markerStart])
+    result.append(photoLine)
+    result.append(contentsOf: bytes[markerStart..<bytes.count])
+    return result
+  }
+
+  private static func makeSanitizedExportContact(
+    from source: CNContact
   ) -> CNContact {
     let mutable = makeFreshMutableContact(
       from: source,
-      explicitImageData: explicitImageData,
-      includeThumbnailFallback: true
+      explicitImageData: nil,
+      includeThumbnailFallback: false,
+      includeImageData: false
     )
     if let copied = mutable.copy() as? CNContact {
       return copied

@@ -31292,6 +31292,15 @@ struct DeferredThumbnailFetchTests {
     return try #require(image.jpegData(compressionQuality: 0.9))
   }
 
+  private static func makeValidPNGData(color: UIColor) throws -> Data {
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+    let image = renderer.image { context in
+      color.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+    }
+    return try #require(image.pngData())
+  }
+
   @Test("VCardBackupExporter hydrates missing thumbnails per chunk and skips non-photo contacts")
   func vcardExportHydratesThumbnailsPerChunk() throws {
     let photoA = try Self.makeValidJPEGData(color: .red)
@@ -31351,6 +31360,7 @@ struct DeferredThumbnailFetchTests {
       }
     )
 
+    let vcardText = try #require(String(data: vcardData, encoding: .utf8))
     let parsedContacts = try CNContactVCardSerialization.contacts(with: vcardData)
     let sanitizedA = VCardBackupExporter.makeFreshMutableContact(
       from: contactA.contact,
@@ -31368,7 +31378,13 @@ struct DeferredThumbnailFetchTests {
       includeThumbnailFallback: true
     )
 
+    #expect(vcardText.contains("PHOTO;ENCODING=b;TYPE=JPEG:"))
     #expect(parsedContacts.map(\.givenName) == ["Alice", "Bob", "Carol", "Dan"])
+    #expect(parsedContacts.count == 4)
+    #expect(parsedContacts[0].imageData == photoA)
+    #expect(parsedContacts[1].imageData == nil)
+    #expect(parsedContacts[2].imageData == photoC)
+    #expect(parsedContacts[3].imageData == photoD)
     #expect(chunkRequests == [Set(["vcf-a"]), Set(["vcf-c"])])
     #expect(sanitizedA.imageData == photoA)
     #expect(sanitizedB.imageData == nil)
@@ -31377,5 +31393,108 @@ struct DeferredThumbnailFetchTests {
     #expect(contactB.recorder.violations.isEmpty)
     #expect(contactC.recorder.violations.isEmpty)
     #expect(contactD.recorder.violations.isEmpty)
+  }
+
+  @Test("VCardBackupExporter embeds folded vCard 3.0 PHOTO for JPEG, PNG, and arbitrary bytes")
+  func vcardExportEmbedsAndRoundTripsPhotos() throws {
+    let jpegData = try Self.makeValidJPEGData(color: .orange)
+    let pngData = try Self.makeValidPNGData(color: .purple)
+    let syntheticData = Data((0..<160).map { UInt8($0) })
+
+    let jpegCard = CNMutableContact()
+    jpegCard.givenName = "Jpeg"
+    jpegCard.imageData = jpegData
+
+    let pngSpy = Self.makeSpyContact(
+      id: "vcf-png",
+      givenName: "Png",
+      familyName: "",
+      phone: "+1 415-555-0105",
+      imageDataAvailable: true,
+      thumbnailImageData: pngData,
+      includeThumbnailKey: true
+    )
+
+    let syntheticCard = CNMutableContact()
+    syntheticCard.givenName = "Synthetic"
+    syntheticCard.imageData = syntheticData
+
+    let plainCard = CNMutableContact()
+    plainCard.givenName = "Plain"
+
+    let fullImagePreferredRecorder = PartialKeyViolationRecorder()
+    var fullImagePreferredBacking = PartialKeyContactBacking()
+    fullImagePreferredBacking.contactType = .person
+    fullImagePreferredBacking.givenName = "Both"
+    fullImagePreferredBacking.imageData = jpegData
+    fullImagePreferredBacking.thumbnailImageData = pngData
+    fullImagePreferredBacking.imageDataAvailable = true
+    let fullImagePreferredCard = PartialKeySpyMutableContact(
+      customIdentifier: "vcf-both",
+      availableKeys: Set([
+        CNContactTypeKey,
+        CNContactGivenNameKey,
+        CNContactImageDataKey,
+        CNContactThumbnailImageDataKey,
+        CNContactImageDataAvailableKey,
+      ]),
+      backing: fullImagePreferredBacking,
+      recorder: fullImagePreferredRecorder
+    )
+
+    let vcardData = try VCardBackupExporter.makeVCardData(
+      from: [jpegCard, plainCard, pngSpy.contact, syntheticCard, fullImagePreferredCard],
+      chunkSize: 2
+    )
+    let vcardText = try #require(String(data: vcardData, encoding: .utf8))
+
+    #expect(vcardText.contains("PHOTO;ENCODING=b;TYPE=JPEG:"))
+    #expect(vcardText.contains("PHOTO;ENCODING=b;TYPE=PNG:"))
+    #expect(vcardText.contains("PHOTO;ENCODING=b:"))
+
+    // Verify every folded PHOTO line stays within RFC 2426's 75 ASCII byte limit.
+    let lines = vcardText.components(separatedBy: "\r\n")
+    var insidePhoto = false
+    for line in lines {
+      if line.hasPrefix("PHOTO;") {
+        insidePhoto = true
+        #expect(line.utf8.count <= 75)
+      } else if insidePhoto && line.hasPrefix(" ") {
+        #expect(line.utf8.count <= 75)
+      } else {
+        insidePhoto = false
+      }
+    }
+
+    let parsed = try CNContactVCardSerialization.contacts(with: vcardData)
+    #expect(parsed.map(\.givenName) == ["Jpeg", "Plain", "Png", "Synthetic", "Both"])
+    #expect(parsed[0].imageData == jpegData)
+    #expect(parsed[1].imageData == nil)
+    #expect(parsed[2].imageData == pngData)
+    #expect(parsed[3].imageData == syntheticData)
+    #expect(parsed[4].imageData == jpegData)
+  }
+
+  @Test("VCardBackupExporter safely splices PHOTO when fields or bytes contain END:VCARD")
+  func vcardExportDoesNotCorruptOnEmbeddedEndVCard() throws {
+    let sentinelBytes = Data("prefix\r\nEND:VCARD\r\nsuffix".utf8)
+    let card = CNMutableContact()
+    card.givenName = "END:VCARD"
+    card.organizationName = "Acme\nEND:VCARD\nCorp"
+    card.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0142")
+      )
+    ]
+    card.imageData = sentinelBytes
+
+    let vcardData = try VCardBackupExporter.makeVCardData(from: [card])
+    let parsed = try CNContactVCardSerialization.contacts(with: vcardData)
+
+    #expect(parsed.count == 1)
+    #expect(parsed[0].givenName == "END:VCARD")
+    #expect(parsed[0].organizationName == "Acme\nEND:VCARD\nCorp")
+    #expect(parsed[0].imageData == sentinelBytes)
   }
 }
