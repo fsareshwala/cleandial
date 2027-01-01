@@ -4733,6 +4733,10 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
+    guard !candidateGroups.isEmpty else {
+      return
+    }
+
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
     let secondaryReference: CNContact?
     if survivorToAdd === operation.survivorMutableContact {
@@ -4757,58 +4761,85 @@ struct ContactStoreService: ContactStoreProviding {
 
     var cachedConstituentByContainerID: [String: CNContact?] = [:]
 
-    for group in candidateGroups {
-      let groupSave = CNSaveRequest()
-      groupSave.addMember(survivorToAdd, to: group)
-      if (try? store.execute(groupSave)) != nil {
-        continue
-      }
-
-      // If survivorToAdd is a unified contact across multiple accounts, find its constituent record
-      // residing inside the target CNGroup's container so CNGroup containment rules succeed.
-      guard
-        let groupContainerID = constituentCache.containerID(
-          forGroupIdentifier: group.identifier,
-          fetch: { groupID in
-            let containerPred = CNContainer.predicateForContainerOfGroup(withIdentifier: groupID)
-            return try store.containers(matching: containerPred).first?.identifier
-          }
-        )
-      else {
-        continue
-      }
-
-      let matchingConstituent: CNContact?
-      if let cachedConstituent = cachedConstituentByContainerID[groupContainerID] {
-        matchingConstituent = cachedConstituent
-      } else {
-        let resolvedConstituent = findMatchingConstituent(
-          inContainer: groupContainerID,
-          keysToFetch: idOnlyKeys,
-          constituentCache: constituentCache,
-          directIdentifier: operation.survivorIdentifier,
-          in: store
-        ) { candidateID in
-          return matchesConstituentIdentifier(
-            candidateID,
-            survivorIdentifier: operation.survivorIdentifier,
-            primaryContact: survivorToAdd,
-            secondaryContact: secondaryReference,
-            didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
-            unifiedFallbackContact: &unifiedSurvivor,
-            fetchUnifiedFallback: fetchUnifiedSurvivor
-          )
+    executeBatchedGroupMemberUpdates(
+      candidateGroups,
+      executeBatch: { chunk in
+        guard let freshCopy = survivorToAdd.mutableCopy() as? CNMutableContact else {
+          throw SaveBatchError.mutableCopyFailed
         }
-        cachedConstituentByContainerID[groupContainerID] = resolvedConstituent
-        matchingConstituent = resolvedConstituent
-      }
 
-      if let matchingConstituent {
+        let groupSave = CNSaveRequest()
+        for group in chunk {
+          groupSave.addMember(freshCopy, to: group)
+        }
+
+        try store.execute(groupSave)
+      },
+      onItemFailure: { error, group in
+        // If survivorToAdd is a unified contact across multiple accounts, find its constituent
+        // record residing inside the target CNGroup's container so CNGroup containment succeeds.
+        guard
+          let groupContainerID = constituentCache.containerID(
+            forGroupIdentifier: group.identifier,
+            fetch: { groupID in
+              let containerPred = CNContainer.predicateForContainerOfGroup(withIdentifier: groupID)
+              return try store.containers(matching: containerPred).first?.identifier
+            }
+          )
+        else {
+          let nsError = error as NSError
+          print("Error preserving group membership (\(nsError.domain) code \(nsError.code))")
+          return
+        }
+
+        let matchingConstituent: CNContact?
+        if let cachedConstituent = cachedConstituentByContainerID[groupContainerID] {
+          matchingConstituent = cachedConstituent
+        } else {
+          let resolvedConstituent = findMatchingConstituent(
+            inContainer: groupContainerID,
+            keysToFetch: idOnlyKeys,
+            constituentCache: constituentCache,
+            directIdentifier: operation.survivorIdentifier,
+            in: store
+          ) { candidateID in
+            return matchesConstituentIdentifier(
+              candidateID,
+              survivorIdentifier: operation.survivorIdentifier,
+              primaryContact: survivorToAdd,
+              secondaryContact: secondaryReference,
+              didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
+              unifiedFallbackContact: &unifiedSurvivor,
+              fetchUnifiedFallback: fetchUnifiedSurvivor
+            )
+          }
+          cachedConstituentByContainerID[groupContainerID] = resolvedConstituent
+          matchingConstituent = resolvedConstituent
+        }
+
+        guard let matchingConstituent else {
+          let nsError = error as NSError
+          print("Error preserving group membership (\(nsError.domain) code \(nsError.code))")
+          return
+        }
+
+        let constituentToAdd: CNContact
+        if let freshConstituent = matchingConstituent.mutableCopy() as? CNMutableContact {
+          constituentToAdd = freshConstituent
+        } else {
+          constituentToAdd = matchingConstituent
+        }
+
         let constituentSave = CNSaveRequest()
-        constituentSave.addMember(matchingConstituent, to: group)
-        try? store.execute(constituentSave)
+        constituentSave.addMember(constituentToAdd, to: group)
+        do {
+          try store.execute(constituentSave)
+        } catch {
+          let nsError = error as NSError
+          print("Error preserving group membership (\(nsError.domain) code \(nsError.code))")
+        }
       }
-    }
+    )
   }
 
   static func donatedGroupIdentifiersToRemove(for merge: MergeGroupUndoSnapshot) -> [String] {
@@ -4925,27 +4956,43 @@ struct ContactStoreService: ContactStoreProviding {
       return try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first
     }
 
-    var cachedConstituentByContainerID: [String: CNContact?] = [:]
-
+    var targetGroups: [CNGroup] = []
+    var seenGroupIDs: Set<String> = []
     for groupID in groupIdentifiers {
-      guard let group = groupsByID[groupID] else {
+      guard seenGroupIDs.insert(groupID).inserted else {
         continue
       }
 
-      // Attempt direct removal first and fall back to scanning the group container only when
-      // direct removal fails (matching preserveGroupMemberships's safety pattern for unified cards).
-      removeMemberFromGroupWithFallback(
-        directRemove: {
-          let directRemove = CNSaveRequest()
-          directRemove.removeMember(liveSurvivor, from: group)
-          if (try? store.execute(directRemove)) != nil {
-            return true
-          } else {
-            return false
-          }
-        },
-        findContainerID: {
-          return activeConstituentCache.containerID(
+      if let group = groupsByID[groupID] {
+        targetGroups.append(group)
+      }
+    }
+
+    guard !targetGroups.isEmpty else {
+      return
+    }
+
+    var cachedConstituentByContainerID: [String: CNContact?] = [:]
+
+    // Attempt batched direct removal first and fall back per-item (then container scan) only when
+    // direct removal fails (matching preserveGroupMemberships's safety pattern for unified cards).
+    executeBatchedGroupMemberUpdates(
+      targetGroups,
+      executeBatch: { chunk in
+        guard let freshSurvivor = liveSurvivor.mutableCopy() as? CNMutableContact else {
+          throw SaveBatchError.mutableCopyFailed
+        }
+
+        let groupRemove = CNSaveRequest()
+        for group in chunk {
+          groupRemove.removeMember(freshSurvivor, from: group)
+        }
+
+        try store.execute(groupRemove)
+      },
+      onItemFailure: { error, group in
+        guard
+          let groupContainerID = activeConstituentCache.containerID(
             forGroupIdentifier: group.identifier,
             fetch: { targetGroupID in
               let containerPred = CNContainer.predicateForContainerOfGroup(
@@ -4954,52 +5001,71 @@ struct ContactStoreService: ContactStoreProviding {
               return try store.containers(matching: containerPred).first?.identifier
             }
           )
-        },
-        removeMatchingConstituent: { groupContainerID in
-          let matchingConstituent: CNContact?
-          if let cachedConstituent = cachedConstituentByContainerID[groupContainerID] {
-            matchingConstituent = cachedConstituent
-          } else {
-            let resolvedConstituent = findMatchingConstituent(
-              inContainer: groupContainerID,
-              keysToFetch: idOnlyKeys,
-              constituentCache: activeConstituentCache,
-              directIdentifier: survivorIdentifier,
-              in: store
-            ) { candidateID in
-              return matchesConstituentIdentifier(
-                candidateID,
-                survivorIdentifier: survivorIdentifier,
-                primaryContact: liveSurvivor,
-                didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
-                unifiedFallbackContact: &unifiedSurvivor,
-                fetchUnifiedFallback: fetchUnifiedSurvivor
-              )
-            }
-            cachedConstituentByContainerID[groupContainerID] = resolvedConstituent
-            matchingConstituent = resolvedConstituent
-          }
-
-          if let matchingConstituent {
-            let constituentRemove = CNSaveRequest()
-            constituentRemove.removeMember(matchingConstituent, from: group)
-            _ = try? store.execute(constituentRemove)
-          }
+        else {
+          let nsError = error as NSError
+          print("Error removing group membership (\(nsError.domain) code \(nsError.code))")
+          return
         }
-      )
-    }
+
+        let matchingConstituent: CNContact?
+        if let cachedConstituent = cachedConstituentByContainerID[groupContainerID] {
+          matchingConstituent = cachedConstituent
+        } else {
+          let resolvedConstituent = findMatchingConstituent(
+            inContainer: groupContainerID,
+            keysToFetch: idOnlyKeys,
+            constituentCache: activeConstituentCache,
+            directIdentifier: survivorIdentifier,
+            in: store
+          ) { candidateID in
+            return matchesConstituentIdentifier(
+              candidateID,
+              survivorIdentifier: survivorIdentifier,
+              primaryContact: liveSurvivor,
+              didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
+              unifiedFallbackContact: &unifiedSurvivor,
+              fetchUnifiedFallback: fetchUnifiedSurvivor
+            )
+          }
+          cachedConstituentByContainerID[groupContainerID] = resolvedConstituent
+          matchingConstituent = resolvedConstituent
+        }
+
+        guard let matchingConstituent else {
+          let nsError = error as NSError
+          print("Error removing group membership (\(nsError.domain) code \(nsError.code))")
+          return
+        }
+
+        let constituentToRemove: CNContact
+        if let freshConstituent = matchingConstituent.mutableCopy() as? CNMutableContact {
+          constituentToRemove = freshConstituent
+        } else {
+          constituentToRemove = matchingConstituent
+        }
+
+        let constituentRemove = CNSaveRequest()
+        constituentRemove.removeMember(constituentToRemove, from: group)
+        do {
+          try store.execute(constituentRemove)
+        } catch {
+          let nsError = error as NSError
+          print("Error removing group membership (\(nsError.domain) code \(nsError.code))")
+        }
+      }
+    )
   }
 
-  /// Batches `(contact, group)` membership additions into chunked `CNSaveRequest`s (up to
-  /// `maxChunkSize`) with per-item fallback when a batched execution throws, logging only error
-  /// domain and code (zero PII).
-  static func executeBatchedGroupMemberAdditions<Group>(
+  /// Batches `(contact, group)` membership updates (additions or removals) into chunked
+  /// `CNSaveRequest`s (up to `maxChunkSize`) with per-item fallback when a batched execution
+  /// throws, logging only error domain and code (zero PII).
+  static func executeBatchedGroupMemberUpdates<Group>(
     _ groups: [Group],
     maxChunkSize: Int = saveBatchChunkSize,
     executeBatch: ([Group]) throws -> Void,
     onItemFailure: (Error, Group) -> Void = { error, _ in
       let nsError = error as NSError
-      print("Error restoring group membership (\(nsError.domain) code \(nsError.code))")
+      print("Error updating group membership (\(nsError.domain) code \(nsError.code))")
     }
   ) {
     guard !groups.isEmpty else {
@@ -5034,6 +5100,26 @@ struct ContactStoreService: ContactStoreProviding {
 
       startIndex = endIndex
     }
+  }
+
+  /// Batches `(contact, group)` membership additions into chunked `CNSaveRequest`s (up to
+  /// `maxChunkSize`) with per-item fallback when a batched execution throws, logging only error
+  /// domain and code (zero PII).
+  static func executeBatchedGroupMemberAdditions<Group>(
+    _ groups: [Group],
+    maxChunkSize: Int = saveBatchChunkSize,
+    executeBatch: ([Group]) throws -> Void,
+    onItemFailure: (Error, Group) -> Void = { error, _ in
+      let nsError = error as NSError
+      print("Error restoring group membership (\(nsError.domain) code \(nsError.code))")
+    }
+  ) {
+    executeBatchedGroupMemberUpdates(
+      groups,
+      maxChunkSize: maxChunkSize,
+      executeBatch: executeBatch,
+      onItemFailure: onItemFailure
+    )
   }
 }
 

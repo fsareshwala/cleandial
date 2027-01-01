@@ -37063,6 +37063,53 @@ struct DeferredThumbnailFetchTests {
     #expect(fallbackFailures[0].code == 20)
   }
 
+  @Test func executeBatchedGroupMemberUpdatesChunksAtDefaultLimitAndFallsBack() {
+    let groups = (0..<53).map { index in
+      return "g-\(index)"
+    }
+    var batchSizes: [Int] = []
+    ContactStoreService.executeBatchedGroupMemberUpdates(
+      groups,
+      executeBatch: { chunk in
+        batchSizes.append(chunk.count)
+      }
+    )
+    #expect(batchSizes == [50, 3])
+
+    // Single failing item inside a multi-group chunk falls back cleanly and invokes onItemFailure
+    // only for the failing item while sibling updates still complete.
+    var executed: [[String]] = []
+    var succeeded: [String] = []
+    var failed: [(id: String, code: Int)] = []
+    ContactStoreService.executeBatchedGroupMemberUpdates(
+      ["g-a", "g-readonly", "g-b"],
+      executeBatch: { chunk in
+        executed.append(chunk)
+        if chunk.contains("g-readonly") {
+          throw NSError(domain: "TestGroupError", code: 403)
+        }
+
+        succeeded.append(contentsOf: chunk)
+      },
+      onItemFailure: { error, group in
+        let nsError = error as NSError
+        failed.append((id: group, code: nsError.code))
+      }
+    )
+    #expect(
+      executed == [
+        ["g-a", "g-readonly", "g-b"],
+        ["g-a"],
+        ["g-readonly"],
+        ["g-b"],
+      ]
+    )
+    #expect(succeeded == ["g-a", "g-b"])
+    #expect(failed.count == 1)
+    #expect(failed[0].id == "g-readonly")
+    #expect(failed[0].code == 403)
+  }
+
   @MainActor
   @Test func ignoringSingleItemPrunesOnlyItsSearchIndexEntryAcrossAllSixCategories() async {
     let format1 = makeTestCNContact(
