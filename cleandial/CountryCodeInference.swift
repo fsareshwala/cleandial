@@ -410,24 +410,35 @@ struct AddressBookCountryProfile: Sendable {
     return trimmed
   }
 
+  /// Resolves the ISO 3166-1 alpha-2 region code for `phoneNumber` if it exists in
+  /// `CountryCatalog`. Set `preferStoredRegionID: true` only for numbers parsed with
+  /// `ignoreType: false`, where `PhoneNumberKit`'s `ParseManager.validPhoneNumber` already ran
+  /// `getRegionCode(of:countryCode:leadingZero:)` and stored the result in `regionID`.
   static func resolveRegion(
     for phoneNumber: PhoneNumber,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    preferStoredRegionID: Bool = false
   ) -> String? {
-    if let regionID = phoneNumber.regionID, CountryCatalog.option(for: regionID) != nil {
+    if preferStoredRegionID, let regionID = phoneNumber.regionID {
+      if CountryCatalog.option(for: regionID) != nil {
+        return regionID.uppercased()
+      }
+    } else {
+      if let regionID = phoneNumber.regionID, CountryCatalog.option(for: regionID) != nil {
+        if let specific = phoneNumberUtility.getRegionCode(of: phoneNumber),
+          CountryCatalog.option(for: specific) != nil
+        {
+          return specific.uppercased()
+        }
+
+        return regionID.uppercased()
+      }
+
       if let specific = phoneNumberUtility.getRegionCode(of: phoneNumber),
         CountryCatalog.option(for: specific) != nil
       {
         return specific.uppercased()
       }
-
-      return regionID.uppercased()
-    }
-
-    if let specific = phoneNumberUtility.getRegionCode(of: phoneNumber),
-      CountryCatalog.option(for: specific) != nil
-    {
-      return specific.uppercased()
     }
 
     if let main = phoneNumberUtility.mainCountry(forCode: phoneNumber.countryCode),
@@ -1618,7 +1629,8 @@ enum CountryCodeResolver {
     parseRegionCode: String? = nil,
     rawBody: String? = nil,
     hasLeadingBracketedGroup: Bool? = nil,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    preferStoredRegionID: Bool = false
   ) -> String? {
     let rawBodyDigits = extractASCIIPhoneDigits(from: rawBodyOrDigits)
     guard
@@ -1646,7 +1658,8 @@ enum CountryCodeResolver {
     let targetRegions = candidateTargetRegions(
       for: parsed,
       parseRegionCode: parseRegionCode,
-      phoneNumberUtility: phoneNumberUtility
+      phoneNumberUtility: phoneNumberUtility,
+      preferStoredRegionID: preferStoredRegionID
     )
 
     let iddRegions: [String]
@@ -1833,7 +1846,8 @@ enum CountryCodeResolver {
   private static func candidateTargetRegions(
     for parsed: PhoneNumber,
     parseRegionCode: String?,
-    phoneNumberUtility: PhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility,
+    preferStoredRegionID: Bool = false
   ) -> [String] {
     var regions: [String] = []
     func appendRegion(_ raw: String?) {
@@ -1851,7 +1865,8 @@ enum CountryCodeResolver {
     appendRegion(
       AddressBookCountryProfile.resolveRegion(
         for: parsed,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: preferStoredRegionID
       )
     )
     appendRegion(phoneNumberUtility.mainCountry(forCode: parsed.countryCode))
@@ -2648,7 +2663,8 @@ enum CountryCodeResolver {
         numberBelongsToTerritory(
           plusParsed,
           regionCode: upper,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         )
       else {
         return nil
@@ -2690,7 +2706,8 @@ enum CountryCodeResolver {
         numberBelongsToTerritory(
           strictParsed,
           regionCode: upper,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         ),
         isStrictOverrideParseGroupAligned(
           strictParsed,
@@ -2716,7 +2733,8 @@ enum CountryCodeResolver {
           parseRegionCode: upper,
           rawBody: splitBody,
           hasLeadingBracketedGroup: hasLeadingBracketedGroup,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         ) {
           subscriberDigits = resolved
         } else {
@@ -2888,7 +2906,8 @@ enum CountryCodeResolver {
         numberBelongsToTerritory(
           fallbackParsed,
           regionCode: upper,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         ),
         isValidExplicitPlusParse(
           fallbackParsed,
@@ -2952,7 +2971,8 @@ enum CountryCodeResolver {
   static func numberBelongsToTerritory(
     _ parsed: PhoneNumber,
     regionCode: String,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    preferStoredRegionID: Bool = false
   ) -> Bool {
     let upper = regionCode.uppercased()
     guard let option = CountryCatalog.option(for: upper),
@@ -2963,7 +2983,8 @@ enum CountryCodeResolver {
 
     let matchedRegion = AddressBookCountryProfile.resolveRegion(
       for: parsed,
-      phoneNumberUtility: phoneNumberUtility
+      phoneNumberUtility: phoneNumberUtility,
+      preferStoredRegionID: preferStoredRegionID
     )
     if matchedRegion == upper {
       return true
@@ -3088,7 +3109,8 @@ enum CountryCodeResolver {
         numberBelongsToTerritory(
           parsed,
           regionCode: region,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         )
       else {
         continue
@@ -3103,7 +3125,8 @@ enum CountryCodeResolver {
         parseRegionCode: region,
         rawBody: sanitizedRaw,
         hasLeadingBracketedGroup: hasLeadingBracketedGroup,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       ) {
         subscriberDigits = resolved
       } else {
@@ -4311,7 +4334,8 @@ enum CountryCodeResolver {
         parseRegionCode: option.regionCode,
         rawBody: parseInput,
         hasLeadingBracketedGroup: resolvedHasLeadingBracketedGroup,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       ),
         !checkSwallowedExplicitRecognizedIDD(
           direct,
@@ -4870,7 +4894,8 @@ enum CountryCodeResolver {
     guard
       let region = AddressBookCountryProfile.resolveRegion(
         for: parsed,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       )
     else {
       return nil
@@ -4920,7 +4945,8 @@ enum CountryCodeResolver {
       nationalString.count >= 7,
       let region = AddressBookCountryProfile.resolveRegion(
         for: parsed,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       ),
       hasStrippedEmbeddedCallingCode(
         rawDigits: rawDigits,
@@ -4992,7 +5018,8 @@ enum CountryCodeResolver {
       numberBelongsToTerritory(
         parsed,
         regionCode: upperRegion,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       ),
       let subscriberDigits = resolvePostTrunkSubscriberDigits(
         from: rawBodyDigits,
@@ -5245,7 +5272,8 @@ enum CountryCodeResolver {
 
             let matchedRegion = AddressBookCountryProfile.resolveRegion(
               for: candidate,
-              phoneNumberUtility: phoneNumberUtility
+              phoneNumberUtility: phoneNumberUtility,
+              preferStoredRegionID: true
             )
             if matchedRegion == region {
               return true
@@ -5283,7 +5311,8 @@ enum CountryCodeResolver {
         parseRegionCode: region,
         rawBody: sanitizedRaw,
         hasLeadingBracketedGroup: hasLeadingBracketedGroup,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       ) {
         subscriberDigits = resolved
       } else {

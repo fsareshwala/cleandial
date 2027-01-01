@@ -2924,6 +2924,130 @@ struct CountryCodeInferenceTests {
       #expect(precomputed.didStripEmbeddedCC == unprecomputed.didStripEmbeddedCC)
     }
   }
+
+  @Test func resolveRegionPreferStoredRegionIDMatchesGetRegionCodeParity() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    let cases: [(input: String, parseRegion: String, expectedRegion: String?)] = [
+      // +1 NANPA shared calling code
+      (input: "+1 415 555 0100", parseRegion: "US", expectedRegion: "US"),
+      (input: "+1 416 555 0199", parseRegion: "US", expectedRegion: "CA"),
+      (input: "+1 876 555 0123", parseRegion: "US", expectedRegion: "JM"),
+      (input: "+1 787 555 0123", parseRegion: "US", expectedRegion: "PR"),
+      // +44 UK and Crown Dependencies
+      (input: "+44 20 7946 0958", parseRegion: "GB", expectedRegion: "GB"),
+      (input: "+44 1534 555123", parseRegion: "GB", expectedRegion: "JE"),
+      (input: "+44 1481 555123", parseRegion: "GB", expectedRegion: "GG"),
+      (input: "+44 1624 555123", parseRegion: "GB", expectedRegion: "IM"),
+      // +61 Australia and external territories
+      (input: "+61 2 9374 4000", parseRegion: "AU", expectedRegion: "AU"),
+      (input: "+61 8 9164 1234", parseRegion: "AU", expectedRegion: "CX"),
+      (input: "+61 8 9162 1234", parseRegion: "AU", expectedRegion: "CC"),
+      // +7 Russia and Kazakhstan
+      (input: "+7 495 123 45 67", parseRegion: "RU", expectedRegion: "RU"),
+      (input: "+7 727 250 12 34", parseRegion: "RU", expectedRegion: "KZ"),
+      // +358 Finland and Aland Islands
+      (input: "+358 9 1234567", parseRegion: "FI", expectedRegion: "FI"),
+      (input: "+358 18 12345", parseRegion: "FI", expectedRegion: "AX"),
+      // Non-shared calling codes
+      (input: "+33 1 42 68 53 00", parseRegion: "US", expectedRegion: "FR"),
+      (input: "+49 30 123456", parseRegion: "US", expectedRegion: "DE"),
+      (input: "+81 3 3580 3311", parseRegion: "US", expectedRegion: "JP"),
+      (input: "+91 98200 12345", parseRegion: "US", expectedRegion: "IN"),
+      (input: "+55 11 98765 4321", parseRegion: "US", expectedRegion: "BR"),
+    ]
+
+    for testCase in cases {
+      let parsed = try utility.parse(
+        testCase.input,
+        withRegion: testCase.parseRegion,
+        ignoreType: false
+      )
+      let computed = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: utility,
+        preferStoredRegionID: false
+      )
+      let stored = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: utility,
+        preferStoredRegionID: true
+      )
+      #expect(stored == computed)
+      #expect(stored == testCase.expectedRegion)
+
+      if let expectedRegion = testCase.expectedRegion {
+        let belongsComputed = CountryCodeResolver.numberBelongsToTerritory(
+          parsed,
+          regionCode: expectedRegion,
+          phoneNumberUtility: utility,
+          preferStoredRegionID: false
+        )
+        let belongsStored = CountryCodeResolver.numberBelongsToTerritory(
+          parsed,
+          regionCode: expectedRegion,
+          phoneNumberUtility: utility,
+          preferStoredRegionID: true
+        )
+        #expect(belongsStored == belongsComputed)
+        #expect(belongsStored)
+      }
+    }
+
+    // Non-geographic "001" numbers: +979 123 456 789 parses with ignoreType: false and stores
+    // regionID "001"; +800 / +888 cover the remaining "001" entries via ignoreType: true (where
+    // MetadataManager.territoriesByCountry["001"] is shadowed by +979).
+    let parsed979 = try utility.parse("+979 123 456 789", withRegion: "US", ignoreType: false)
+    #expect(parsed979.regionID == "001")
+    let resolved979Computed = AddressBookCountryProfile.resolveRegion(
+      for: parsed979,
+      phoneNumberUtility: utility,
+      preferStoredRegionID: false
+    )
+    let resolved979Stored = AddressBookCountryProfile.resolveRegion(
+      for: parsed979,
+      phoneNumberUtility: utility,
+      preferStoredRegionID: true
+    )
+    #expect(resolved979Stored == resolved979Computed)
+    #expect(resolved979Stored == nil)
+
+    let nonGeographicIgnoreTypeTrue = [
+      "+800 1234 5678",
+      "+888 12345678901",
+    ]
+    for input in nonGeographicIgnoreTypeTrue {
+      let parsed = try utility.parse(input, withRegion: "US", ignoreType: true)
+      #expect(parsed.regionID == "001")
+      let computed = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: utility,
+        preferStoredRegionID: false
+      )
+      let stored = AddressBookCountryProfile.resolveRegion(
+        for: parsed,
+        phoneNumberUtility: utility,
+        preferStoredRegionID: true
+      )
+      #expect(stored == computed)
+      #expect(stored == nil)
+    }
+
+    // nil regionID falls through identically.
+    let notParsed = PhoneNumber.notPhoneNumber()
+    #expect(notParsed.regionID == nil)
+    let nilRegionComputed = AddressBookCountryProfile.resolveRegion(
+      for: notParsed,
+      phoneNumberUtility: utility,
+      preferStoredRegionID: false
+    )
+    let nilRegionStored = AddressBookCountryProfile.resolveRegion(
+      for: notParsed,
+      phoneNumberUtility: utility,
+      preferStoredRegionID: true
+    )
+    #expect(nilRegionStored == nilRegionComputed)
+    #expect(nilRegionStored == nil)
+  }
 }
 
 // MARK: - Duplicate Contacts Detection & Merging Tests
