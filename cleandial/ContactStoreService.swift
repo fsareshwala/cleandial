@@ -3961,6 +3961,38 @@ struct ContactStoreService: ContactStoreProviding {
     return mappedGroups
   }
 
+  static func matchesConstituentIdentifier(
+    _ candidateID: String,
+    survivorIdentifier: String,
+    primaryContact: CNContact,
+    didLoadUnifiedFallback: inout Bool,
+    unifiedFallbackContact: inout CNContact?,
+    fetchUnifiedFallback: () -> CNContact?
+  ) -> Bool {
+    if candidateID == survivorIdentifier {
+      return true
+    }
+
+    if primaryContact.isUnifiedWithContact(withIdentifier: candidateID) {
+      return true
+    }
+
+    if !didLoadUnifiedFallback {
+      didLoadUnifiedFallback = true
+      unifiedFallbackContact = fetchUnifiedFallback()
+    }
+
+    guard let unifiedFallbackContact else {
+      return false
+    }
+
+    if unifiedFallbackContact.identifier == candidateID {
+      return true
+    }
+
+    return unifiedFallbackContact.isUnifiedWithContact(withIdentifier: candidateID)
+  }
+
   fileprivate static func removeDonatedGroupMemberships(
     groupIdentifiers: [String],
     fromSurvivor liveSurvivor: CNContact,
@@ -3975,6 +4007,20 @@ struct ContactStoreService: ContactStoreProviding {
 
     let activeConstituentCache = constituentCache ?? ContainerConstituentCache()
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    var didLoadUnifiedSurvivor = false
+    var unifiedSurvivor: CNContact?
+    let fetchUnifiedSurvivor = { () -> CNContact? in
+      let queryIDs: [String]
+      if liveSurvivor.identifier == survivorIdentifier {
+        queryIDs = [survivorIdentifier]
+      } else {
+        queryIDs = [survivorIdentifier, liveSurvivor.identifier]
+      }
+
+      let predicate = CNContact.predicateForContacts(withIdentifiers: queryIDs)
+      return try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first
+    }
+
     for groupID in groupIdentifiers {
       guard let group = groupsByID[groupID] else {
         continue
@@ -4006,11 +4052,14 @@ struct ContactStoreService: ContactStoreProviding {
             directIdentifier: survivorIdentifier,
             in: store
           ) { candidateID in
-            if candidateID == survivorIdentifier {
-              return true
-            }
-
-            return liveSurvivor.isUnifiedWithContact(withIdentifier: candidateID)
+            return matchesConstituentIdentifier(
+              candidateID,
+              survivorIdentifier: survivorIdentifier,
+              primaryContact: liveSurvivor,
+              didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
+              unifiedFallbackContact: &unifiedSurvivor,
+              fetchUnifiedFallback: fetchUnifiedSurvivor
+            )
           }
 
           if let matchingConstituent {

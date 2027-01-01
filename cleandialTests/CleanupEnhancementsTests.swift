@@ -37986,3 +37986,85 @@ struct DisjointNationalPhoneMatchingTests {
     #expect(localGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
   }
 }
+
+@Suite("Unified Survivor Group Fallback")
+struct UnifiedSurvivorGroupFallbackTests {
+  private final class UnifiedLinkSpyContact: CNContact {
+    private let customID: String
+    private let linkedIDs: Set<String>
+
+    init(identifier: String, linkedIDs: Set<String>) {
+      self.customID = identifier
+      self.linkedIDs = linkedIDs
+      super.init()
+    }
+
+    required init?(coder: NSCoder) {
+      fatalError("init(coder:) has not been implemented")
+    }
+
+    override var identifier: String {
+      return customID
+    }
+
+    override func isUnifiedWithContact(withIdentifier contactIdentifier: String) -> Bool {
+      return linkedIDs.contains(contactIdentifier)
+    }
+  }
+
+  @Test func nonUnifiedSurvivorFallsBackToUnifiedLookupOnce() {
+    let nonUnifiedSurvivor = UnifiedLinkSpyContact(
+      identifier: "constituent-icloud",
+      linkedIDs: []
+    )
+    let unifiedSurvivor = UnifiedLinkSpyContact(
+      identifier: "unified-id",
+      linkedIDs: ["constituent-icloud", "constituent-exchange"]
+    )
+    var didLoad = false
+    var cachedUnified: CNContact?
+    var fetchCount = 0
+
+    let directMatch = ContactStoreService.matchesConstituentIdentifier(
+      "constituent-icloud",
+      survivorIdentifier: "constituent-icloud",
+      primaryContact: nonUnifiedSurvivor,
+      didLoadUnifiedFallback: &didLoad,
+      unifiedFallbackContact: &cachedUnified,
+      fetchUnifiedFallback: {
+        fetchCount += 1
+        return unifiedSurvivor
+      }
+    )
+    #expect(directMatch == true)
+    #expect(fetchCount == 0)
+
+    let unrelatedMatch = ContactStoreService.matchesConstituentIdentifier(
+      "unrelated-card",
+      survivorIdentifier: "constituent-icloud",
+      primaryContact: nonUnifiedSurvivor,
+      didLoadUnifiedFallback: &didLoad,
+      unifiedFallbackContact: &cachedUnified,
+      fetchUnifiedFallback: {
+        fetchCount += 1
+        return unifiedSurvivor
+      }
+    )
+    #expect(unrelatedMatch == false)
+    #expect(fetchCount == 1)
+
+    let crossContainerMatch = ContactStoreService.matchesConstituentIdentifier(
+      "constituent-exchange",
+      survivorIdentifier: "constituent-icloud",
+      primaryContact: nonUnifiedSurvivor,
+      didLoadUnifiedFallback: &didLoad,
+      unifiedFallbackContact: &cachedUnified,
+      fetchUnifiedFallback: {
+        fetchCount += 1
+        return unifiedSurvivor
+      }
+    )
+    #expect(crossContainerMatch == true)
+    #expect(fetchCount == 1)
+  }
+}
