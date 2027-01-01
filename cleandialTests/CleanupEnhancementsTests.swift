@@ -29862,8 +29862,31 @@ struct CleanupEnhancementsTests {
     devanagariCard.departmentName = "आरव"
     #expect(
       AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: devanagariCard)
-        == ["IN"]
+        == ["IN", "NP"]
     )
+
+    let bengaliCard = CNMutableContact()
+    bengaliCard.departmentName = "রহিম"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: bengaliCard)
+        == ["IN", "BD"]
+    )
+
+    let tamilCard = CNMutableContact()
+    tamilCard.departmentName = "அருண்"
+    #expect(
+      AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: tamilCard)
+        == ["IN", "LK", "SG", "MY"]
+    )
+
+    for indiaOnlySample in ["ਅਮਨ", "અમિત", "ଅମିତ", "అరుణ్", "ಅರುಣ್", "അരുൺ"] {
+      let indiaOnlyCard = CNMutableContact()
+      indiaOnlyCard.departmentName = indiaOnlySample
+      #expect(
+        AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: indiaOnlyCard)
+          == ["IN"]
+      )
+    }
 
     let thaiCard = CNMutableContact()
     thaiCard.jobTitle = "สมชาย"

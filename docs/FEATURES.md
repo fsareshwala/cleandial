@@ -231,7 +231,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
   digits) and aligned `+CC` (`>= 10` non-`0` digits) into `Needs Review` (top 3).
 - Enforces ownership, dedups E.164, scores 9 signals (sibling `+CC`, postal,
   `AddressBookCountryProfile.extractScriptRegions` [`KR`, `JP`, `!hasKana && !hasHangul` Han
-  `CN`/`TW`/`HK`/`SG`/`JP`, `IN`, `TH`, `GR`, `IL`, `RO`], ccTLDs [20 excluded; `.uk` → `GB`
+  `CN`/`TW`/`HK`/`SG`/`JP`, Devanagari `IN`/`NP`, Bengali `IN`/`BD`, Tamil `IN`/`LK`/`SG`/`MY`,
+  other Indic `IN`, `TH`, `GR`, `IL`, `RO` excluding `Ş`/`ş` and `Ă`/`ă`], ccTLDs [20 excluded; `.uk` → `GB`
   showing `.uk`], `libphonenumber` grouping, prefix, embedded CC, `>= 75%` org/surname, label/type,
   pool tie-breaker): **Needs Review** (unchecked, `< 25`-pt margin, `NeedsReviewCountryCodeRowView`:
   `<flag> +<CC>` / `Other…`) vs. **Ready to Add** (checked, unique/`>= 25` margin,

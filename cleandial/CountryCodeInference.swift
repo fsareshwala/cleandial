@@ -250,7 +250,10 @@ struct AddressBookCountryProfile: Sendable {
     var hasHangul = false
     var hasKana = false
     var hasHan = false
-    var hasIndic = false
+    var hasDevanagari = false
+    var hasBengali = false
+    var hasTamil = false
+    var hasIndiaSpecificIndic = false
     var hasThai = false
     var hasGreek = false
     var hasHebrew = false
@@ -267,8 +270,15 @@ struct AddressBookCountryProfile: Sendable {
           hasKana = true
         } else if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF) {
           hasHan = true
-        } else if v >= 0x0900 && v <= 0x0D7F {
-          hasIndic = true
+        } else if v >= 0x0900 && v <= 0x097F {
+          hasDevanagari = true
+        } else if v >= 0x0980 && v <= 0x09FF {
+          hasBengali = true
+        } else if v >= 0x0B80 && v <= 0x0BFF {
+          hasTamil = true
+        } else if (v >= 0x0A00 && v <= 0x0B7F) || (v >= 0x0C00 && v <= 0x0D7F) {
+          // Gurmukhi, Gujarati, Oriya, Telugu, Kannada, and Malayalam.
+          hasIndiaSpecificIndic = true
         } else if v >= 0x0E00 && v <= 0x0E7F {
           hasThai = true
         } else if v >= 0x0370 && v <= 0x03FF {
@@ -363,7 +373,24 @@ struct AddressBookCountryProfile: Sendable {
       regions.insert("JP")
     }
 
-    if hasIndic {
+    if hasDevanagari {
+      regions.insert("IN")
+      regions.insert("NP")
+    }
+
+    if hasBengali {
+      regions.insert("IN")
+      regions.insert("BD")
+    }
+
+    if hasTamil {
+      regions.insert("IN")
+      regions.insert("LK")
+      regions.insert("SG")
+      regions.insert("MY")
+    }
+
+    if hasIndiaSpecificIndic {
       regions.insert("IN")
     }
 
