@@ -38684,3 +38684,208 @@ struct BatchConfirmationClearingTests {
     await deleteTask.value
   }
 }
+
+@Suite("Mutation Busy Re-Entrancy Guard")
+struct MutationBusyReentrancyGuardTests {
+  @MainActor
+  @Test func rejectsConcurrentMutationAndUndoWhileSaveIsSuspended() async {
+    final class SuspendingSaveStore: ContactStoreProviding, @unchecked Sendable {
+      private let lock = NSLock()
+      var records: [StreamedContactRecord] = []
+      var saveCallCount = 0
+      var undoCallCount = 0
+      private var saveStarted: CheckedContinuation<Void, Never>?
+      private var saveResume: CheckedContinuation<Void, Never>?
+      private var saveReleased = false
+
+      func authorizationStatus() -> CNAuthorizationStatus {
+        return .authorized
+      }
+
+      func requestAccess() async throws -> Bool {
+        return true
+      }
+
+      func fetchContacts() -> AsyncStream<Contact> {
+        return AsyncStream { continuation in
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        let snapshot = lock.withLock {
+          return records
+        }
+        return AsyncStream { continuation in
+          for record in snapshot {
+            continuation.yield(record)
+          }
+
+          continuation.finish()
+        }
+      }
+
+      func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func mergeDuplicateGroups(
+        _ operations: [DuplicateMergeOperation]
+      ) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
+        return nil
+      }
+
+      func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+        return []
+      }
+
+      func fetchGroupIdentifiers(
+        forContactIdentifiers identifiers: Set<String>
+      ) async -> [String: Set<String>] {
+        return [:]
+      }
+
+      func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+        return nil
+      }
+
+      func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+        return [:]
+      }
+
+      func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+        lock.withLock {
+          undoCallCount += 1
+        }
+        return .empty
+      }
+
+      func waitUntilSaveStarts() async {
+        await withCheckedContinuation { continuation in
+          let started = lock.withLock { () -> Bool in
+            if saveCallCount > 0 {
+              return true
+            } else {
+              saveStarted = continuation
+              return false
+            }
+          }
+          if started {
+            continuation.resume()
+          }
+        }
+      }
+
+      func releaseSave() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          saveReleased = true
+          let continuation = saveResume
+          saveResume = nil
+          return continuation
+        }
+        pending?.resume()
+      }
+
+      func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+        let shouldSuspend = lock.withLock { () -> Bool in
+          saveCallCount += 1
+          let waiter = saveStarted
+          saveStarted = nil
+          waiter?.resume()
+          if saveCallCount == 1 && !saveReleased {
+            return true
+          } else {
+            return false
+          }
+        }
+
+        if shouldSuspend {
+          await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock { () -> Bool in
+              if saveReleased {
+                return true
+              } else {
+                saveResume = continuation
+                return false
+              }
+            }
+            if resumeNow {
+              continuation.resume()
+            }
+          }
+        }
+
+        return SaveOperationResult(
+          succeededCount: contacts.count,
+          failedCount: 0,
+          succeededIdentifiers: Set(contacts.map(\.deviceContact.identifier))
+        )
+      }
+    }
+
+    let card = makeTestCNContact(
+      givenName: "Taylor",
+      familyName: "Ng",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550123")]
+    )
+    let store = SuspendingSaveStore()
+    store.records = [
+      .phoneEntry(
+        Contact(
+          deviceContact: card,
+          devicePhoneNumber: card.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      )
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    viewModel.pushUndoEntry(
+      title: "Prior change",
+      detail: "Restores contact",
+      operation: .makeRestoreModified([card])
+    )
+
+    let firstSaveTask = Task {
+      await viewModel.saveContacts()
+    }
+    await store.waitUntilSaveStarts()
+
+    #expect(viewModel.isApplyingMutation)
+    #expect(viewModel.isBusy)
+
+    await viewModel.saveContacts()
+    await viewModel.undoLastAction()
+
+    #expect(store.saveCallCount == 1)
+    #expect(store.undoCallCount == 0)
+
+    store.releaseSave()
+    await firstSaveTask.value
+
+    #expect(!viewModel.isApplyingMutation)
+    #expect(!viewModel.isBusy)
+  }
+}

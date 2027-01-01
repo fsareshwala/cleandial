@@ -269,10 +269,11 @@ final class ContactListViewModel {
   private(set) var isLoading = false
   private(set) var isReevaluating = false
   private(set) var isApplyingUndo = false
+  private(set) var isApplyingMutation = false
   private(set) var hasCompletedInitialLoad = false
 
   var isBusy: Bool {
-    if isLoading || isReevaluating || isApplyingUndo {
+    if isLoading || isReevaluating || isApplyingUndo || isApplyingMutation {
       return true
     } else {
       return false
@@ -1657,7 +1658,7 @@ final class ContactListViewModel {
   }
 
   func undoLastAction() async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -1665,7 +1666,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2168,7 +2169,7 @@ final class ContactListViewModel {
   }
 
   func confirmPendingSingleDuplicateMerge() async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2176,7 +2177,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2192,7 +2193,7 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchDuplicateMerge() async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2200,7 +2201,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2232,7 +2233,7 @@ final class ContactListViewModel {
   }
 
   func mergeSelectedDuplicates(confirmedGroupIDs: Set<String>? = nil) async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2240,7 +2241,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2261,7 +2262,7 @@ final class ContactListViewModel {
   }
 
   func mergeSingleDuplicateGroup(id groupID: String, expectedSignature: String? = nil) async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2269,7 +2270,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2289,7 +2290,7 @@ final class ContactListViewModel {
   }
 
   func executeDuplicateMergeGroups(_ groupsToMerge: [DuplicateGroup]) async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2314,6 +2315,11 @@ final class ContactListViewModel {
 
     guard !preparedGroups.isEmpty else {
       return
+    }
+
+    isApplyingMutation = true
+    defer {
+      isApplyingMutation = false
     }
 
     let survivorIdentifiers = Set(preparedGroups.map(\.group.mergeOperation.survivorIdentifier))
@@ -2493,7 +2499,7 @@ final class ContactListViewModel {
   // MARK: - Inline Invalid Number Repair Actions
 
   func applyInvalidRepair(for itemID: String) async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2501,7 +2507,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2524,6 +2530,11 @@ final class ContactListViewModel {
       defaultRegionCode: defaultCountryRegionCode
     ) else {
       return
+    }
+
+    isApplyingMutation = true
+    defer {
+      isApplyingMutation = false
     }
 
     let originalContact = item.contact.deviceContact
@@ -2589,7 +2600,7 @@ final class ContactListViewModel {
   }
 
   func saveCardPolish() async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2597,13 +2608,18 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
     let selectedItems = visibleCardPolishItems.filter(\.isChecked)
     guard !selectedItems.isEmpty else {
       return
+    }
+
+    isApplyingMutation = true
+    defer {
+      isApplyingMutation = false
     }
 
     let originalContacts = selectedItems.map(\.sourceContact)
@@ -2732,7 +2748,7 @@ final class ContactListViewModel {
   }
 
   func confirmPendingBatchIncompleteRemoval() async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2740,7 +2756,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2772,7 +2788,7 @@ final class ContactListViewModel {
   }
 
   func removeSelectedIncompleteCards(confirmedItemIDs: Set<String>? = nil) async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2780,7 +2796,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2801,8 +2817,13 @@ final class ContactListViewModel {
   }
 
   private func executeIncompleteCardRemoval(_ selectedItems: [IncompleteCardItem]) async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
+    }
+
+    isApplyingMutation = true
+    defer {
+      isApplyingMutation = false
     }
 
     let targets = selectedItems.map(\.contact)
@@ -2853,7 +2874,7 @@ final class ContactListViewModel {
   // MARK: - Contact Loading & Saving
 
   func saveContacts() async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2861,7 +2882,7 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2872,6 +2893,11 @@ final class ContactListViewModel {
     let contactsToFormat = filteredContactsNeedingFormatting.filter { $0.isChecked }
     guard !contactsToFormat.isEmpty else {
       return
+    }
+
+    isApplyingMutation = true
+    defer {
+      isApplyingMutation = false
     }
 
     let originals = Self.uniqueDeviceContacts(from: contactsToFormat)
@@ -2921,7 +2947,7 @@ final class ContactListViewModel {
   }
 
   func saveCountryCodes() async {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
@@ -2929,13 +2955,18 @@ final class ContactListViewModel {
       return
     }
 
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
     let checkedItems = visibleCountryCodeItems.filter { $0.isChecked }
     guard !checkedItems.isEmpty else {
       return
+    }
+
+    isApplyingMutation = true
+    defer {
+      isApplyingMutation = false
     }
 
     let originals = Self.uniqueDeviceContacts(from: checkedItems.map(\.contact))
@@ -3019,7 +3050,7 @@ final class ContactListViewModel {
   }
 
   func triggerForegroundContactsRefresh() {
-    guard !isApplyingUndo else {
+    guard !isApplyingUndo && !isApplyingMutation else {
       return
     }
 
