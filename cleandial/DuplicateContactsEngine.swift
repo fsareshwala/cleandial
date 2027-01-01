@@ -2931,15 +2931,22 @@ enum ContactMerger {
   }
 
   static func rankContactsForSurvivorship(_ contacts: [CNContact]) -> [CNContact] {
-    return contacts.sorted { lhs, rhs in
-      let scoreL = richnessScore(for: lhs)
-      let scoreR = richnessScore(for: rhs)
-      if scoreL != scoreR {
-        return scoreL > scoreR
-      }
-
-      return lhs.identifier < rhs.identifier
+    guard contacts.count > 1 else {
+      return contacts
     }
+
+    let scored = contacts.map { contact in
+      return (contact: contact, score: richnessScore(for: contact))
+    }
+    return scored
+      .sorted { lhs, rhs in
+        if lhs.score != rhs.score {
+          return lhs.score > rhs.score
+        }
+
+        return lhs.contact.identifier < rhs.contact.identifier
+      }
+      .map(\.contact)
   }
 
   private static func richnessScore(for contact: CNContact) -> Int {
