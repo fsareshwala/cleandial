@@ -3276,6 +3276,115 @@ struct CountryCodeInferenceTests {
     }
   }
 
+  @Test func callingCodeDirectParseCacheMatchesUncachedParityAndSeparatesIgnoreType() {
+    let utility = Contact.sharedPhoneNumberUtility
+    let testNumbers: [(raw: String, defaultRegion: String, expectedCachePopulated: Bool)] = [
+      // +1 NANP shared calling code (25 territories)
+      (raw: "+1 415 555 0100", defaultRegion: "US", expectedCachePopulated: true),
+      (raw: "+1 416 555 0199", defaultRegion: "US", expectedCachePopulated: true),
+      (raw: "1 415 555 0100", defaultRegion: "US", expectedCachePopulated: true),
+      // +44 UK and Crown Dependencies
+      (raw: "+44 20 7946 0958", defaultRegion: "GB", expectedCachePopulated: true),
+      (raw: "+44 1534 555123", defaultRegion: "GB", expectedCachePopulated: true),
+      // +61 Australia and external territories
+      (raw: "+61 2 9374 4000", defaultRegion: "AU", expectedCachePopulated: true),
+      (raw: "+61 8 9164 1234", defaultRegion: "AU", expectedCachePopulated: true),
+      // +7 Russia and Kazakhstan
+      (raw: "+7 495 123 45 67", defaultRegion: "RU", expectedCachePopulated: true),
+      (raw: "+7 727 250 12 34", defaultRegion: "RU", expectedCachePopulated: true),
+    ]
+
+    for testCase in testNumbers {
+      let contact = Contact(
+        deviceContact: CNMutableContact(),
+        devicePhoneNumber: CNLabeledValue(
+          label: CNLabelWork,
+          value: CNPhoneNumber(stringValue: testCase.raw)
+        ),
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+
+      var uncachedProbe: [CountryCodeResolver.ExplicitPlusIDDProbeKey:
+        CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var uncachedDirect: [CountryCodeResolver.CallingCodeDirectParseKey:
+        CountryCodeResolver.CallingCodeDirectParseResult] = [:]
+      let uncachedRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility,
+        useExplicitPlusProbeCache: false,
+        explicitPlusProbeCache: &uncachedProbe,
+        callingCodeDirectParseCache: &uncachedDirect
+      )
+
+      var cachedProbe: [CountryCodeResolver.ExplicitPlusIDDProbeKey:
+        CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var cachedDirect: [CountryCodeResolver.CallingCodeDirectParseKey:
+        CountryCodeResolver.CallingCodeDirectParseResult] = [:]
+      let cachedRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility,
+        useExplicitPlusProbeCache: true,
+        explicitPlusProbeCache: &cachedProbe,
+        callingCodeDirectParseCache: &cachedDirect
+      )
+
+      #expect(cachedRegions == uncachedRegions)
+      #expect(uncachedDirect.isEmpty)
+      if testCase.expectedCachePopulated {
+        #expect(!cachedDirect.isEmpty)
+        for key in cachedDirect.keys {
+          #expect(key.ignoreType == false)
+        }
+      }
+    }
+
+    // Verify typed (ignoreType: false) and untyped (ignoreType: true) keys never collide.
+    var mixedCache: [CountryCodeResolver.CallingCodeDirectParseKey:
+      CountryCodeResolver.CallingCodeDirectParseResult] = [:]
+    let typed = CountryCodeResolver.parseDirectPlusWithCallingCodeCache(
+      plusString: "+14155550100",
+      rawDigitsAfterPlus: "14155550100",
+      regionCode: "US",
+      ignoreType: false,
+      cache: &mixedCache,
+      phoneNumberUtility: utility
+    )
+    let untyped = CountryCodeResolver.parseDirectPlusWithCallingCodeCache(
+      plusString: "+14155550100",
+      rawDigitsAfterPlus: "14155550100",
+      regionCode: "CA",
+      ignoreType: false,
+      cache: &mixedCache,
+      phoneNumberUtility: utility
+    )
+    let crossCCUntyped = CountryCodeResolver.parseDirectPlusWithCallingCodeCache(
+      plusString: "+442079460958",
+      rawDigitsAfterPlus: "442079460958",
+      regionCode: "US",
+      ignoreType: true,
+      cache: &mixedCache,
+      phoneNumberUtility: utility
+    )
+    let crossCCTyped = CountryCodeResolver.parseDirectPlusWithCallingCodeCache(
+      plusString: "+442079460958",
+      rawDigitsAfterPlus: "442079460958",
+      regionCode: "US",
+      ignoreType: false,
+      cache: &mixedCache,
+      phoneNumberUtility: utility
+    )
+    #expect(typed != nil)
+    #expect(untyped == typed)
+    #expect(crossCCUntyped != nil)
+    #expect(crossCCTyped != nil)
+    #expect(crossCCUntyped?.type == .unknown)
+    #expect(crossCCTyped?.type != .unknown)
+    #expect(mixedCache.count == 3)
+  }
+
   @Test func compatibleOverrideRegionCodesCachesExistingIntlIDDProbesWithParity() {
     let utility = Contact.sharedPhoneNumberUtility
     let cases: [

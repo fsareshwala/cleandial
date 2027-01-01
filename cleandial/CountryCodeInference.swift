@@ -2731,6 +2731,7 @@ enum CountryCodeResolver {
     let isExplicitPlus: Bool
     let normalizedPlus: String?
     let explicitPlusCallingCode: UInt64?
+    let explicitPlusBodyDigits: String
     let splitBody: String
     let extensionSuffix: String
     let parseInput: String
@@ -2787,6 +2788,7 @@ enum CountryCodeResolver {
         isExplicitPlus: true,
         normalizedPlus: normalizedPlus,
         explicitPlusCallingCode: probeParsed.countryCode,
+        explicitPlusBodyDigits: extractASCIIPhoneDigits(fromBody: split.body),
         splitBody: "",
         extensionSuffix: "",
         parseInput: "",
@@ -2831,6 +2833,7 @@ enum CountryCodeResolver {
       isExplicitPlus: false,
       normalizedPlus: nil,
       explicitPlusCallingCode: nil,
+      explicitPlusBodyDigits: "",
       splitBody: split.body,
       extensionSuffix: extensionSuffix,
       parseInput: parseInput,
@@ -2865,12 +2868,14 @@ enum CountryCodeResolver {
     }
 
     var unusedProbeCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
+    var unusedDirectParseCache: [CallingCodeDirectParseKey: CallingCodeDirectParseResult] = [:]
     return makeOverrideCandidate(
       using: prepared,
       option: option,
       defaultRegionCode: defaultRegionCode,
       useExplicitPlusProbeCache: false,
       explicitPlusProbeCache: &unusedProbeCache,
+      callingCodeDirectParseCache: &unusedDirectParseCache,
       phoneNumberUtility: phoneNumberUtility
     )
   }
@@ -2967,6 +2972,7 @@ enum CountryCodeResolver {
     defaultRegionCode: String?,
     useExplicitPlusProbeCache: Bool,
     explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
+    callingCodeDirectParseCache: inout [CallingCodeDirectParseKey: CallingCodeDirectParseResult],
     phoneNumberUtility: PhoneNumberUtility
   ) -> CountryCodeCandidate? {
     let upper = option.regionCode
@@ -2976,10 +2982,14 @@ enum CountryCodeResolver {
         let explicitCallingCode = prepared.explicitPlusCallingCode,
         explicitCallingCode == option.callingCode,
         let normalizedPlus = prepared.normalizedPlus,
-        let plusParsed = try? phoneNumberUtility.parse(
-          normalizedPlus,
-          withRegion: upper,
-          ignoreType: false
+        let plusParsed = parseDirectPlusWithCallingCodeCache(
+          plusString: normalizedPlus,
+          rawDigitsAfterPlus: prepared.explicitPlusBodyDigits,
+          regionCode: upper,
+          ignoreType: false,
+          useCache: useExplicitPlusProbeCache,
+          cache: &callingCodeDirectParseCache,
+          phoneNumberUtility: phoneNumberUtility
         ),
         plusParsed.countryCode == option.callingCode,
         let formattedInternational = validatedExplicitPlusInternationalFormat(
@@ -3026,6 +3036,7 @@ enum CountryCodeResolver {
       defaultRegionCode: defaultRegionCode,
       useExplicitPlusProbeCache: useExplicitPlusProbeCache,
       explicitPlusProbeCache: &explicitPlusProbeCache,
+      callingCodeDirectParseCache: &callingCodeDirectParseCache,
       phoneNumberUtility: phoneNumberUtility
     ) {
       let strictParsed = strictResult.parsed
@@ -3233,11 +3244,16 @@ enum CountryCodeResolver {
         continue
       }
 
-      let explicitPlus = "+\(option.callingCode)\(variant)\(extensionSuffix)"
-      if let fallbackParsed = try? phoneNumberUtility.parse(
-        explicitPlus,
-        withRegion: upper,
-        ignoreType: false
+      let rawAfterPlus = "\(option.callingCode)\(variant)"
+      let explicitPlus = "+\(rawAfterPlus)\(extensionSuffix)"
+      if let fallbackParsed = parseDirectPlusWithCallingCodeCache(
+        plusString: explicitPlus,
+        rawDigitsAfterPlus: rawAfterPlus,
+        regionCode: upper,
+        ignoreType: false,
+        useCache: useExplicitPlusProbeCache,
+        cache: &callingCodeDirectParseCache,
+        phoneNumberUtility: phoneNumberUtility
       ),
         numberBelongsToTerritory(
           fallbackParsed,
@@ -3274,12 +3290,14 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Set<String> {
     var probeCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
+    var directParseCache: [CallingCodeDirectParseKey: CallingCodeDirectParseResult] = [:]
     return compatibleOverrideRegionCodes(
       for: contact,
       defaultRegionCode: defaultRegionCode,
       phoneNumberUtility: phoneNumberUtility,
       useExplicitPlusProbeCache: true,
-      explicitPlusProbeCache: &probeCache
+      explicitPlusProbeCache: &probeCache,
+      callingCodeDirectParseCache: &directParseCache
     )
   }
 
@@ -3289,6 +3307,25 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
     useExplicitPlusProbeCache: Bool,
     explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult]
+  ) -> Set<String> {
+    var directParseCache: [CallingCodeDirectParseKey: CallingCodeDirectParseResult] = [:]
+    return compatibleOverrideRegionCodes(
+      for: contact,
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility,
+      useExplicitPlusProbeCache: useExplicitPlusProbeCache,
+      explicitPlusProbeCache: &explicitPlusProbeCache,
+      callingCodeDirectParseCache: &directParseCache
+    )
+  }
+
+  static func compatibleOverrideRegionCodes(
+    for contact: Contact,
+    defaultRegionCode: String? = nil,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    useExplicitPlusProbeCache: Bool,
+    explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
+    callingCodeDirectParseCache: inout [CallingCodeDirectParseKey: CallingCodeDirectParseResult]
   ) -> Set<String> {
     guard
       let prepared = prepareOverrideInput(
@@ -3312,6 +3349,7 @@ enum CountryCodeResolver {
         defaultRegionCode: defaultRegionCode,
         useExplicitPlusProbeCache: useExplicitPlusProbeCache,
         explicitPlusProbeCache: &explicitPlusProbeCache,
+        callingCodeDirectParseCache: &callingCodeDirectParseCache,
         phoneNumberUtility: phoneNumberUtility
       ) != nil {
         compatible.insert(option.regionCode)
@@ -3430,6 +3468,7 @@ enum CountryCodeResolver {
 
     var parsedEntries: [EvaluatedTerritoryEntry] = []
     var hasDirectNationalMatch = false
+    var callingCodeDirectParseCache: [CallingCodeDirectParseKey: CallingCodeDirectParseResult] = [:]
 
     for region in regions {
       guard let option = CountryCatalog.option(for: region) else {
@@ -3448,6 +3487,7 @@ enum CountryCodeResolver {
           swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
           useExplicitPlusProbeCache: true,
           explicitPlusProbeCache: &explicitPlusIDDProbeCache,
+          callingCodeDirectParseCache: &callingCodeDirectParseCache,
           phoneNumberUtility: phoneNumberUtility
         )
       else {
@@ -4439,6 +4479,105 @@ enum CountryCodeResolver {
     }
   }
 
+  /// Composite cache key isolating direct `"+"` calling-code parses across `ignoreType: true`
+  /// and `ignoreType: false` while keying on the `MetadataTerritory` fields consulted by
+  /// `PhoneNumberKit/ParseManager.parse` before region-code resolution.
+  struct CallingCodeDirectParseKey: Hashable {
+    let plusString: String
+    let callingCode: UInt64
+    let ignoreType: Bool
+    let nationalPrefixForParsing: String?
+    let nationalPrefixTransformRule: String?
+    let nationalNumberPattern: String?
+  }
+
+  /// Cached outcome of a calling-code-scoped direct `"+"` parse.
+  struct CallingCodeDirectParseResult {
+    let parsed: PhoneNumber?
+    let extractedCallingCode: UInt64
+  }
+
+  static func parseDirectPlusWithCallingCodeCache(
+    plusString: String,
+    rawDigitsAfterPlus: String,
+    regionCode: String,
+    ignoreType: Bool,
+    useCache: Bool = true,
+    cache: inout [CallingCodeDirectParseKey: CallingCodeDirectParseResult],
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> PhoneNumber? {
+    let metadata: MetadataTerritory?
+    if useCache {
+      metadata = phoneNumberUtility.metadata(for: regionCode)
+    } else {
+      metadata = nil
+    }
+
+    let cacheKey: CallingCodeDirectParseKey?
+    if let metadata,
+      metadata.internationalPrefix != nil,
+      rawDigitsAfterPlus.count > 2,
+      !rawDigitsAfterPlus.hasPrefix("0")
+    {
+      cacheKey = CallingCodeDirectParseKey(
+        plusString: plusString,
+        callingCode: metadata.countryCode,
+        ignoreType: ignoreType,
+        nationalPrefixForParsing: metadata.nationalPrefixForParsing,
+        nationalPrefixTransformRule: metadata.nationalPrefixTransformRule,
+        nationalNumberPattern: metadata.generalDesc?.nationalNumberPattern
+      )
+    } else {
+      cacheKey = nil
+    }
+
+    if let cacheKey, let cached = cache[cacheKey] {
+      return cached.parsed
+    }
+
+    guard
+      let parsed = try? phoneNumberUtility.parse(
+        plusString,
+        withRegion: regionCode,
+        ignoreType: ignoreType
+      )
+    else {
+      if let cacheKey,
+        let metadata,
+        let extractedCC = extractPotentialCallingCode(
+          rawDigitsAfterPlus,
+          phoneNumberUtility: phoneNumberUtility
+        ),
+        extractedCC != metadata.countryCode
+      {
+        cache[cacheKey] = CallingCodeDirectParseResult(
+          parsed: nil,
+          extractedCallingCode: extractedCC
+        )
+      }
+
+      return nil
+    }
+
+    if let cacheKey, let metadata {
+      if parsed.countryCode != metadata.countryCode {
+        cache[cacheKey] = CallingCodeDirectParseResult(
+          parsed: parsed,
+          extractedCallingCode: parsed.countryCode
+        )
+      } else if !ignoreType,
+        phoneNumberUtility.getRegionCode(of: parsed) == parsed.regionID
+      {
+        cache[cacheKey] = CallingCodeDirectParseResult(
+          parsed: parsed,
+          extractedCallingCode: parsed.countryCode
+        )
+      }
+    }
+
+    return parsed
+  }
+
   /// Mirrors `PhoneNumberParser.extractPotentialCountryCode` for pure ASCII digit strings that do
   /// not begin with `"0"`, returning the first matching 1–3 digit ITU calling code or `nil`.
   private static func extractPotentialCallingCode(
@@ -4757,6 +4896,7 @@ enum CountryCodeResolver {
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     useExplicitPlusProbeCache: Bool,
     explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
+    callingCodeDirectParseCache: inout [CallingCodeDirectParseKey: CallingCodeDirectParseResult],
     phoneNumberUtility: PhoneNumberUtility,
     cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil,
     onDirectParseOutcome: ((Result<PhoneNumber, Error>) -> Void)? = nil
@@ -4865,10 +5005,14 @@ enum CountryCodeResolver {
 
     let plusCandidate = "+" + rawDigits + extensionSuffix
     guard
-      let embeddedParsed = try? phoneNumberUtility.parse(
-        plusCandidate,
-        withRegion: option.regionCode,
-        ignoreType: false
+      let embeddedParsed = parseDirectPlusWithCallingCodeCache(
+        plusString: plusCandidate,
+        rawDigitsAfterPlus: rawDigits,
+        regionCode: option.regionCode,
+        ignoreType: false,
+        useCache: useExplicitPlusProbeCache,
+        cache: &callingCodeDirectParseCache,
+        phoneNumberUtility: phoneNumberUtility
       ),
       embeddedParsed.countryCode == option.callingCode
     else {
@@ -5711,6 +5855,8 @@ enum CountryCodeResolver {
       hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitizedRaw)
     }
 
+    var callingCodeDirectParseCache: [CallingCodeDirectParseKey: CallingCodeDirectParseResult] = [:]
+
     let hasFormatting = rawGroups.count >= 2
     let rawDigitCount = rawDigits.count
     let useSharedMobileBounds: Bool
@@ -5866,6 +6012,7 @@ enum CountryCodeResolver {
           swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
           useExplicitPlusProbeCache: true,
           explicitPlusProbeCache: &explicitPlusIDDProbeCache,
+          callingCodeDirectParseCache: &callingCodeDirectParseCache,
           phoneNumberUtility: phoneNumberUtility,
           cheapDirectFilter: { candidate in
             if (candidate.numberExtension ?? "") != expectedExtension {
