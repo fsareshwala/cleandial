@@ -3596,6 +3596,7 @@ struct CountryCodeInferenceTests {
         break
       }
     }
+
     #expect(observedTypedHit == true)
 
     // Poison the untyped entry and verify the strict swallowed-IDD probe (ignoreType: false)
