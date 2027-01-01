@@ -2848,9 +2848,9 @@ enum CountryCodeResolver {
     if canCacheProbe,
       let cached = explicitPlusProbeCache[prefix],
       let regionCallingCode = regionMetadata?.countryCode,
-      regionCallingCode != cached.parsed.countryCode
+      regionCallingCode != cached.extractedCallingCode
     {
-      if cached.isValid {
+      if !cached.didFailParse && cached.isValid {
         return cached.parsed
       } else {
         return nil
@@ -2865,6 +2865,22 @@ enum CountryCodeResolver {
         ignoreType: true
       )
     else {
+      if canCacheProbe,
+        let regionCallingCode = regionMetadata?.countryCode,
+        let extractedCC = extractPotentialCallingCode(
+          afterIDD,
+          phoneNumberUtility: phoneNumberUtility
+        ),
+        regionCallingCode != extractedCC
+      {
+        explicitPlusProbeCache[prefix] = ExplicitPlusIDDProbeResult(
+          parsed: PhoneNumber.notPhoneNumber(),
+          isValid: false,
+          extractedCallingCode: extractedCC,
+          didFailParse: true
+        )
+      }
+
       return nil
     }
 
@@ -3475,7 +3491,8 @@ enum CountryCodeResolver {
           subscriberDigits: subscriberDigits,
           internationalPreview: internationalPreview,
           didStripIDD: didStripIDD,
-          didStripEmbeddedCC: didStripEmbeddedCC
+          didStripEmbeddedCC: didStripEmbeddedCC,
+          matchesNationalFormat: parseResult.matchesNationalFormat
         )
       )
     }
@@ -3524,8 +3541,18 @@ enum CountryCodeResolver {
 
       // Signal 5: Raw national digit-grouping & punctuation template match (+35)
       if hasFormattingSeparators {
-        let nationalFormatted = phoneNumberUtility.format(parsed, toType: .national)
-        if rawGroupingMatchesNationalFormat(rawGroups: rawGroups, nationalFormatted: nationalFormatted) {
+        let isNationalFormatMatch: Bool
+        if let cachedMatch = entry.matchesNationalFormat {
+          isNationalFormatMatch = cachedMatch
+        } else {
+          let nationalFormatted = phoneNumberUtility.format(parsed, toType: .national)
+          isNationalFormatMatch = rawGroupingMatchesNationalFormat(
+            rawGroups: rawGroups,
+            nationalFormatted: nationalFormatted
+          )
+        }
+
+        if isNationalFormatMatch {
           recordSignal(weight: 35, reason: "Matches \(option.regionCode) number format")
         }
       }
@@ -4335,6 +4362,51 @@ enum CountryCodeResolver {
   struct ExplicitPlusIDDProbeResult {
     let parsed: PhoneNumber
     let isValid: Bool
+    let extractedCallingCode: UInt64
+    let didFailParse: Bool
+
+    init(
+      parsed: PhoneNumber,
+      isValid: Bool,
+      extractedCallingCode: UInt64? = nil,
+      didFailParse: Bool = false
+    ) {
+      self.parsed = parsed
+      self.isValid = isValid
+      self.extractedCallingCode = extractedCallingCode ?? parsed.countryCode
+      self.didFailParse = didFailParse
+    }
+  }
+
+  /// Mirrors `PhoneNumberParser.extractPotentialCountryCode` for pure ASCII digit strings that do
+  /// not begin with `"0"`, returning the first matching 1–3 digit ITU calling code or `nil`.
+  private static func extractPotentialCallingCode(
+    _ digits: String,
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> UInt64? {
+    let utf8 = digits.utf8
+    guard let first = utf8.first, first >= 49 && first <= 57 else {
+      return nil
+    }
+
+    let maxLen = min(3, utf8.count)
+    var code: UInt64 = 0
+    var index = utf8.startIndex
+    for _ in 0..<maxLen {
+      let byte = utf8[index]
+      guard byte >= 48 && byte <= 57 else {
+        return nil
+      }
+
+      code = code * 10 + UInt64(byte - 48)
+      if phoneNumberUtility.metadata(forCode: code) != nil {
+        return code
+      }
+
+      index = utf8.index(after: index)
+    }
+
+    return nil
   }
 
   static func isSwallowedExplicitRecognizedIDD(
@@ -4350,6 +4422,7 @@ enum CountryCodeResolver {
   ) -> Bool {
     var unusedCache: [String: ExplicitPlusIDDProbeResult] = [:]
     var unusedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed
+    var unusedMatchesNationalFormat: Bool?
     return checkSwallowedExplicitRecognizedIDD(
       parsed,
       regionCode: regionCode,
@@ -4362,7 +4435,8 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility,
       useExplicitPlusProbeCache: false,
       explicitPlusProbeCache: &unusedCache,
-      strippedIDDOutcome: &unusedStrippedIDD
+      strippedIDDOutcome: &unusedStrippedIDD,
+      matchesNationalFormatOutcome: &unusedMatchesNationalFormat
     )
   }
 
@@ -4379,6 +4453,7 @@ enum CountryCodeResolver {
     explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
   ) -> Bool {
     var unusedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed
+    var unusedMatchesNationalFormat: Bool?
     return checkSwallowedExplicitRecognizedIDD(
       parsed,
       regionCode: regionCode,
@@ -4391,7 +4466,8 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility,
       useExplicitPlusProbeCache: true,
       explicitPlusProbeCache: &explicitPlusProbeCache,
-      strippedIDDOutcome: &unusedStrippedIDD
+      strippedIDDOutcome: &unusedStrippedIDD,
+      matchesNationalFormatOutcome: &unusedMatchesNationalFormat
     )
   }
 
@@ -4407,7 +4483,8 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility,
     useExplicitPlusProbeCache: Bool,
     explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
-    strippedIDDOutcome: inout StrippedIDDPrefixOutcome
+    strippedIDDOutcome: inout StrippedIDDPrefixOutcome,
+    matchesNationalFormatOutcome: inout Bool?
   ) -> Bool {
     let resolvedHasLeadingBracketedGroup: Bool
     if let hasLeadingBracketedGroup {
@@ -4464,6 +4541,7 @@ enum CountryCodeResolver {
       rawGroups: rawGroups,
       nationalFormatted: nationalFormatted
     )
+    matchesNationalFormatOutcome = matchesNationalFormat
 
     // In ParseManager.parse("+" + afterIDD, withRegion: regionCode), the result is independent of
     // regionCode when afterIDD.count > 2 (minLengthForNSN), region metadata defines an
@@ -4504,8 +4582,12 @@ enum CountryCodeResolver {
       if canCacheProbe,
         let cached = explicitPlusProbeCache[candidate.prefix],
         let regionCallingCode = regionMetadata?.countryCode,
-        regionCallingCode != cached.parsed.countryCode
+        regionCallingCode != cached.extractedCallingCode
       {
+        if cached.didFailParse {
+          continue
+        }
+
         intlParsed = cached.parsed
         isValid = cached.isValid
       } else {
@@ -4517,6 +4599,22 @@ enum CountryCodeResolver {
             ignoreType: false
           )
         else {
+          if canCacheProbe,
+            let regionCallingCode = regionMetadata?.countryCode,
+            let extractedCC = extractPotentialCallingCode(
+              afterIDD,
+              phoneNumberUtility: phoneNumberUtility
+            ),
+            regionCallingCode != extractedCC
+          {
+            explicitPlusProbeCache[candidate.prefix] = ExplicitPlusIDDProbeResult(
+              parsed: PhoneNumber.notPhoneNumber(),
+              isValid: false,
+              extractedCallingCode: extractedCC,
+              didFailParse: true
+            )
+          }
+
           continue
         }
 
@@ -4572,6 +4670,7 @@ enum CountryCodeResolver {
     let subscriberDigits: String?
     let didStripEmbeddedCC: Bool?
     let strippedIDDOutcome: StrippedIDDPrefixOutcome
+    let matchesNationalFormat: Bool?
   }
 
   private struct EvaluatedTerritoryEntry {
@@ -4582,6 +4681,7 @@ enum CountryCodeResolver {
     let internationalPreview: String
     let didStripIDD: Bool
     let didStripEmbeddedCC: Bool
+    let matchesNationalFormat: Bool?
   }
 
   private static func parseForTerritoryOrAlignedEmbeddedCC(
@@ -4641,6 +4741,7 @@ enum CountryCodeResolver {
       }
 
       var strippedIDDOutcome: StrippedIDDPrefixOutcome = .notComputed
+      var matchesNationalFormatOutcome: Bool?
       if let subscriberDigits = resolveUnfabricatedNonPlusSubscriberDigits(
         from: rawDigits,
         for: direct,
@@ -4662,7 +4763,8 @@ enum CountryCodeResolver {
           phoneNumberUtility: phoneNumberUtility,
           useExplicitPlusProbeCache: useExplicitPlusProbeCache,
           explicitPlusProbeCache: &explicitPlusProbeCache,
-          strippedIDDOutcome: &strippedIDDOutcome
+          strippedIDDOutcome: &strippedIDDOutcome,
+          matchesNationalFormatOutcome: &matchesNationalFormatOutcome
         )
       {
         if !passesCheapFilter {
@@ -4682,7 +4784,8 @@ enum CountryCodeResolver {
           parsed: direct,
           subscriberDigits: subscriberDigits,
           didStripEmbeddedCC: nil,
-          strippedIDDOutcome: reusableStrippedIDD
+          strippedIDDOutcome: reusableStrippedIDD,
+          matchesNationalFormat: matchesNationalFormatOutcome
         )
       }
     }
@@ -4737,7 +4840,8 @@ enum CountryCodeResolver {
       parsed: embeddedParsed,
       subscriberDigits: nil,
       didStripEmbeddedCC: true,
-      strippedIDDOutcome: .notComputed
+      strippedIDDOutcome: .notComputed,
+      matchesNationalFormat: nil
     )
   }
 
@@ -5781,8 +5885,18 @@ enum CountryCodeResolver {
       }
 
       if hasFormatting {
-        let national = phoneNumberUtility.format(parsed, toType: .national)
-        if rawGroupingMatchesNationalFormat(rawGroups: rawGroups, nationalFormatted: national) {
+        let isNationalFormatMatch: Bool
+        if let cachedMatch = parseResult.matchesNationalFormat {
+          isNationalFormatMatch = cachedMatch
+        } else {
+          let national = phoneNumberUtility.format(parsed, toType: .national)
+          isNationalFormatMatch = rawGroupingMatchesNationalFormat(
+            rawGroups: rawGroups,
+            nationalFormatted: national
+          )
+        }
+
+        if isNationalFormatMatch {
           score += 25
         }
       }

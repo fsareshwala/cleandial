@@ -2829,6 +2829,98 @@ struct CountryCodeInferenceTests {
         explicitPlusProbeCache: &unknownRegionCache
       )
       #expect(unknownRegionCache.isEmpty)
+
+      // Negative parse failures are cached only when the extracted calling code is recognized and
+      // differs from the probe region's calling code (region-independent ParseManager Step 6 path).
+      let invalidUKRaw = "011 44 12345"
+      let invalidUKDigits = "0114412345"
+      let invalidUKGroups = [3, 2, 5]
+      let invalidUKCandidates = CountryCodeResolver.buildSwallowedIDDPrefixCandidates(
+        rawDigits: invalidUKDigits,
+        rawGroups: invalidUKGroups,
+        hasLeadingBracketedGroup: false,
+        nonZeroZeroMatches: CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+          rawDigits: invalidUKDigits,
+          rawGroups: invalidUKGroups,
+          minPostIDDDigits: 7,
+          defaultRegionCode: "US",
+          phoneNumberUtility: utility
+        )
+      )
+
+      var negativeCrossCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      let negUncached = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "US",
+        rawInput: invalidUKRaw,
+        rawDigits: invalidUKDigits,
+        rawGroups: invalidUKGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: invalidUKCandidates,
+        phoneNumberUtility: utility
+      )
+      let negCached = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "US",
+        rawInput: invalidUKRaw,
+        rawDigits: invalidUKDigits,
+        rawGroups: invalidUKGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: invalidUKCandidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &negativeCrossCache
+      )
+      #expect(negCached == negUncached)
+      #expect(negativeCrossCache["011"]?.didFailParse == true)
+      #expect(negativeCrossCache["011"]?.isValid == false)
+      #expect(negativeCrossCache["011"]?.extractedCallingCode == 44)
+
+      var negativeSameCodeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "GB",
+        rawInput: invalidUKRaw,
+        rawDigits: invalidUKDigits,
+        rawGroups: invalidUKGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: invalidUKCandidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &negativeSameCodeCache
+      )
+      #expect(negativeSameCodeCache.isEmpty)
+
+      let invalidCCRaw = "011 999 1234567"
+      let invalidCCDigits = "0119991234567"
+      let invalidCCGroups = [3, 3, 7]
+      let invalidCCCandidates = CountryCodeResolver.buildSwallowedIDDPrefixCandidates(
+        rawDigits: invalidCCDigits,
+        rawGroups: invalidCCGroups,
+        hasLeadingBracketedGroup: false,
+        nonZeroZeroMatches: CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+          rawDigits: invalidCCDigits,
+          rawGroups: invalidCCGroups,
+          minPostIDDDigits: 7,
+          defaultRegionCode: "US",
+          phoneNumberUtility: utility
+        )
+      )
+      var unrecognizedCCCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "US",
+        rawInput: invalidCCRaw,
+        rawDigits: invalidCCDigits,
+        rawGroups: invalidCCGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: invalidCCCandidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &unrecognizedCCCache
+      )
+      #expect(unrecognizedCCCache.isEmpty)
     }
   }
 
