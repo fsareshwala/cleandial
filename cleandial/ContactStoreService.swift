@@ -3868,9 +3868,10 @@ struct ContactStoreService: ContactStoreProviding {
     return mapping
   }
 
-  /// Per-call cache of non-unified constituent identifiers per container, scoped strictly to a
-  /// single `mergeDuplicateGroups` or `applyUndoOperation` call so fallback group updates do not
-  /// re-enumerate the same container repeatedly.
+  /// Per-call cache of non-unified constituent identifiers per container and group-to-container
+  /// mappings, scoped strictly to a single `mergeDuplicateGroups` or `applyUndoOperation` call so
+  /// fallback group updates do not re-enumerate the same container or re-query group containers
+  /// repeatedly.
   final class ContainerConstituentCache {
     private struct CachedContainer {
       let orderedIDs: [String]
@@ -3878,6 +3879,24 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     private var constituentsByContainerID: [String: CachedContainer] = [:]
+    private var containerIDByGroupID: [String: String?] = [:]
+
+    func containerID(
+      forGroupIdentifier groupID: String,
+      fetch: (String) throws -> String?
+    ) -> String? {
+      if let cached = containerIDByGroupID[groupID] {
+        return cached
+      }
+
+      do {
+        let fetched = try fetch(groupID)
+        containerIDByGroupID[groupID] = fetched
+        return fetched
+      } catch {
+        return nil
+      }
+    }
 
     func findMatchingConstituent(
       inContainer containerID: String,
@@ -4047,6 +4066,8 @@ struct ContactStoreService: ContactStoreProviding {
       return try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first
     }
 
+    var cachedConstituentByContainerID: [String: CNContact?] = [:]
+
     for group in candidateGroups {
       let groupSave = CNSaveRequest()
       groupSave.addMember(survivorToAdd, to: group)
@@ -4056,28 +4077,41 @@ struct ContactStoreService: ContactStoreProviding {
 
       // If survivorToAdd is a unified contact across multiple accounts, find its constituent record
       // residing inside the target CNGroup's container so CNGroup containment rules succeed.
-      let containerPred = CNContainer.predicateForContainerOfGroup(withIdentifier: group.identifier)
-      guard let groupContainerID = try? store.containers(matching: containerPred).first?.identifier
+      guard
+        let groupContainerID = constituentCache.containerID(
+          forGroupIdentifier: group.identifier,
+          fetch: { groupID in
+            let containerPred = CNContainer.predicateForContainerOfGroup(withIdentifier: groupID)
+            return try store.containers(matching: containerPred).first?.identifier
+          }
+        )
       else {
         continue
       }
 
-      let matchingConstituent = findMatchingConstituent(
-        inContainer: groupContainerID,
-        keysToFetch: idOnlyKeys,
-        constituentCache: constituentCache,
-        directIdentifier: operation.survivorIdentifier,
-        in: store
-      ) { candidateID in
-        return matchesConstituentIdentifier(
-          candidateID,
-          survivorIdentifier: operation.survivorIdentifier,
-          primaryContact: survivorToAdd,
-          secondaryContact: secondaryReference,
-          didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
-          unifiedFallbackContact: &unifiedSurvivor,
-          fetchUnifiedFallback: fetchUnifiedSurvivor
-        )
+      let matchingConstituent: CNContact?
+      if let cachedConstituent = cachedConstituentByContainerID[groupContainerID] {
+        matchingConstituent = cachedConstituent
+      } else {
+        let resolvedConstituent = findMatchingConstituent(
+          inContainer: groupContainerID,
+          keysToFetch: idOnlyKeys,
+          constituentCache: constituentCache,
+          directIdentifier: operation.survivorIdentifier,
+          in: store
+        ) { candidateID in
+          return matchesConstituentIdentifier(
+            candidateID,
+            survivorIdentifier: operation.survivorIdentifier,
+            primaryContact: survivorToAdd,
+            secondaryContact: secondaryReference,
+            didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
+            unifiedFallbackContact: &unifiedSurvivor,
+            fetchUnifiedFallback: fetchUnifiedSurvivor
+          )
+        }
+        cachedConstituentByContainerID[groupContainerID] = resolvedConstituent
+        matchingConstituent = resolvedConstituent
       }
 
       if let matchingConstituent {
@@ -4202,6 +4236,8 @@ struct ContactStoreService: ContactStoreProviding {
       return try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first
     }
 
+    var cachedConstituentByContainerID: [String: CNContact?] = [:]
+
     for groupID in groupIdentifiers {
       guard let group = groupsByID[groupID] else {
         continue
@@ -4220,27 +4256,39 @@ struct ContactStoreService: ContactStoreProviding {
           }
         },
         findContainerID: {
-          let containerPred = CNContainer.predicateForContainerOfGroup(
-            withIdentifier: group.identifier
+          return activeConstituentCache.containerID(
+            forGroupIdentifier: group.identifier,
+            fetch: { targetGroupID in
+              let containerPred = CNContainer.predicateForContainerOfGroup(
+                withIdentifier: targetGroupID
+              )
+              return try store.containers(matching: containerPred).first?.identifier
+            }
           )
-          return try? store.containers(matching: containerPred).first?.identifier
         },
         removeMatchingConstituent: { groupContainerID in
-          let matchingConstituent = findMatchingConstituent(
-            inContainer: groupContainerID,
-            keysToFetch: idOnlyKeys,
-            constituentCache: activeConstituentCache,
-            directIdentifier: survivorIdentifier,
-            in: store
-          ) { candidateID in
-            return matchesConstituentIdentifier(
-              candidateID,
-              survivorIdentifier: survivorIdentifier,
-              primaryContact: liveSurvivor,
-              didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
-              unifiedFallbackContact: &unifiedSurvivor,
-              fetchUnifiedFallback: fetchUnifiedSurvivor
-            )
+          let matchingConstituent: CNContact?
+          if let cachedConstituent = cachedConstituentByContainerID[groupContainerID] {
+            matchingConstituent = cachedConstituent
+          } else {
+            let resolvedConstituent = findMatchingConstituent(
+              inContainer: groupContainerID,
+              keysToFetch: idOnlyKeys,
+              constituentCache: activeConstituentCache,
+              directIdentifier: survivorIdentifier,
+              in: store
+            ) { candidateID in
+              return matchesConstituentIdentifier(
+                candidateID,
+                survivorIdentifier: survivorIdentifier,
+                primaryContact: liveSurvivor,
+                didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
+                unifiedFallbackContact: &unifiedSurvivor,
+                fetchUnifiedFallback: fetchUnifiedSurvivor
+              )
+            }
+            cachedConstituentByContainerID[groupContainerID] = resolvedConstituent
+            matchingConstituent = resolvedConstituent
           }
 
           if let matchingConstituent {

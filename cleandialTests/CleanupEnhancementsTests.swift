@@ -36744,6 +36744,70 @@ struct DeferredThumbnailFetchTests {
     #expect(recorder.violations.isEmpty)
   }
 
+  @Test func containerConstituentCacheCachesGroupToContainerMappings() {
+    struct LookupError: Error {}
+
+    let cache = ContactStoreService.ContainerConstituentCache()
+    var queriedGroups: [String] = []
+
+    let first = cache.containerID(forGroupIdentifier: "g1") { groupID in
+      queriedGroups.append(groupID)
+      return "c1"
+    }
+    let second = cache.containerID(forGroupIdentifier: "g1") { groupID in
+      queriedGroups.append(groupID)
+      return "c-other"
+    }
+
+    #expect(first == "c1")
+    #expect(second == "c1")
+    #expect(queriedGroups == ["g1"])
+
+    // Legitimate nil container lookup is cached so missing groups are not re-queried.
+    let missingFirst = cache.containerID(forGroupIdentifier: "g-missing") { groupID in
+      queriedGroups.append(groupID)
+      return nil
+    }
+    let missingSecond = cache.containerID(forGroupIdentifier: "g-missing") { groupID in
+      queriedGroups.append(groupID)
+      return "c-should-not-query"
+    }
+
+    #expect(missingFirst == nil)
+    #expect(missingSecond == nil)
+    #expect(queriedGroups == ["g1", "g-missing"])
+
+    // Thrown lookup error is not cached so transient store errors can retry.
+    var shouldThrow = true
+    let failedAttempt = cache.containerID(forGroupIdentifier: "g-flaky") { groupID in
+      queriedGroups.append(groupID)
+      if shouldThrow {
+        throw LookupError()
+      }
+
+      return "c2"
+    }
+    shouldThrow = false
+    let retryAttempt = cache.containerID(forGroupIdentifier: "g-flaky") { groupID in
+      queriedGroups.append(groupID)
+      return "c2"
+    }
+
+    #expect(failedAttempt == nil)
+    #expect(retryAttempt == "c2")
+    #expect(queriedGroups == ["g1", "g-missing", "g-flaky", "g-flaky"])
+
+    // Invalidating contact constituents does not drop immutable group-to-container mappings.
+    cache.invalidate(containerIdentifier: nil)
+    let afterInvalidation = cache.containerID(forGroupIdentifier: "g1") { groupID in
+      queriedGroups.append(groupID)
+      return "c-other"
+    }
+
+    #expect(afterInvalidation == "c1")
+    #expect(queriedGroups == ["g1", "g-missing", "g-flaky", "g-flaky"])
+  }
+
   @Test func fetchFullResolutionImageDataDefaultsToDonorPhotoPrefetchChunkSize() {
     let recorder = PartialKeyViolationRecorder()
     let contacts: [CNContact] = (0..<(ContactStoreService.donorPhotoPrefetchChunkSize + 5)).map {
