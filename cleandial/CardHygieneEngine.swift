@@ -776,6 +776,18 @@ enum CardPolishEngine {
           explicitPlusSanitized: sanitized
         )
       }
+
+      // CountryCodeResolver.resolve always returns nil for explicit-plus numbers, so avoid a
+      // redundant Contact.init + resolver call once explicit-plus parsing has failed.
+      return CanonicalCardPhone(
+        isBlank: false,
+        dedupKey: nil,
+        parsed: nil,
+        hasExplicitPlus: true,
+        formattedInternational: nil,
+        phoneID: nil,
+        explicitPlusSanitized: nil
+      )
     }
 
     let resolvedResult: CountryCodeResolution?
