@@ -296,7 +296,11 @@ final class ContactListViewModel {
   private let ignoredStore: IgnoredSuggestionsStore
   private let ratingPromptStore: RatingPromptStore
   private var ignoredDigests: Set<String>
-  private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:]
+  private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:] {
+    didSet {
+      invalidNumberItemsCache = nil
+    }
+  }
   private var displayedTotalPhoneCount = 0
   private var displayedTotalContactCards = 0
 
@@ -342,6 +346,13 @@ final class ContactListViewModel {
   private(set) var duplicateFilterCacheRebuildCount = 0
   @ObservationIgnored
   private var duplicateSelectionCache: SelectionSummaryCache?
+  private struct InvalidItemsCache {
+    let version: Int
+    let items: [InvalidNumberItem]
+  }
+
+  @ObservationIgnored
+  private var invalidNumberItemsCache: InvalidItemsCache?
   @ObservationIgnored
   private var invalidFilterCache: FilteredSliceCache<InvalidNumberItem>?
   @ObservationIgnored
@@ -837,11 +848,9 @@ final class ContactListViewModel {
   var filteredContactsNeedingFormatting: [Contact] {
     let currentQuery = searchText
     let currentVersion = formatListVersion
-    let base = contactsNeedingFormatting
-    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
-    if prepared.isEmpty {
+    if currentQuery.isEmpty {
       formatFilterCache = nil
-      return base
+      return contactsNeedingFormatting
     }
 
     if let cache = formatFilterCache,
@@ -851,6 +860,13 @@ final class ContactListViewModel {
       return cache.items
     }
 
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    if prepared.isEmpty {
+      formatFilterCache = nil
+      return contactsNeedingFormatting
+    }
+
+    let base = contactsNeedingFormatting
     let result = base.filter { contact in
       let document: PreparedSearchDocument
       if let cached = searchIndexes.format[contact.id] {
@@ -1197,16 +1213,22 @@ final class ContactListViewModel {
   }
 
   var invalidNumberItems: [InvalidNumberItem] {
-    return invalidContacts.map { contact in
+    let currentVersion = invalidListVersion
+    if let cache = invalidNumberItemsCache, cache.version == currentVersion {
+      return cache.items
+    }
+
+    let items = invalidContacts.map { contact in
       return invalidNumberItem(for: contact)
     }
+    invalidNumberItemsCache = InvalidItemsCache(version: currentVersion, items: items)
+    return items
   }
 
   var filteredInvalidNumberItems: [InvalidNumberItem] {
     let currentQuery = searchText
     let currentVersion = invalidListVersion
-    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
-    if prepared.isEmpty {
+    if currentQuery.isEmpty {
       invalidFilterCache = nil
       return invalidNumberItems
     }
@@ -1216,6 +1238,12 @@ final class ContactListViewModel {
       cache.version == currentVersion
     {
       return cache.items
+    }
+
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    if prepared.isEmpty {
+      invalidFilterCache = nil
+      return invalidNumberItems
     }
 
     let base = invalidNumberItems
@@ -4084,7 +4112,8 @@ final class ContactListViewModel {
       let snapshotPolishChecksRevision = userCardPolishChecksRevision
       let snapshotIncompleteChecksRevision = userIncompleteChecksRevision
       let snapshotIgnoredDigests = ignoredDigests
-      let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
+      let shouldPrebuildSearchIndexes =
+        !searchText.isEmpty && !PreparedSearchQuery(rawQuery: searchText).isEmpty
       let priorContainers = cachedContainers
       let priorProfile = cachedProfile
       let priorRawIncomplete = cachedRawIncomplete
@@ -4950,7 +4979,8 @@ final class ContactListViewModel {
     let snapshotPolishChecksRevision = userCardPolishChecksRevision
     let snapshotIncompleteChecksRevision = userIncompleteChecksRevision
     let snapshotIgnoredDigests = ignoredDigests
-    let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
+    let shouldPrebuildSearchIndexes =
+      !searchText.isEmpty && !PreparedSearchQuery(rawQuery: searchText).isEmpty
     let storeRef = contactStore
 
     reevaluationTask = Task { @MainActor in

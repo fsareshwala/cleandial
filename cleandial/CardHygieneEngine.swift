@@ -391,8 +391,7 @@ enum CardPolishEngine {
     }
 
     let originalTitle = displayTitle(for: contact)
-    let updatedSnapshot = (mutable.copy() as? CNContact) ?? contact
-    let proposedTitle = displayTitle(for: updatedSnapshot)
+    let proposedTitle = displayTitle(for: mutable)
     let confidence: CardPolishConfidence
     let initiallyChecked: Bool
     if requiresReview {
@@ -2083,13 +2082,12 @@ enum CardPolishEngine {
       return word
     }
 
-    let strippedUpper = CountryCodeResolver.trimInvisibleAndWhitespace(
-      CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(word)
-    )
-      .trimmingCharacters(in: .punctuationCharacters)
-      .uppercased()
-    let strippedLower = strippedUpper.lowercased()
     if allUpper {
+      let strippedUpper = CountryCodeResolver.trimInvisibleAndWhitespace(
+        CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(word)
+      )
+        .trimmingCharacters(in: .punctuationCharacters)
+        .uppercased()
       if isPreservedUppercaseStrippedToken(strippedUpper) {
         return word
       }
@@ -2098,8 +2096,9 @@ enum CardPolishEngine {
         return word
       }
 
-      if allowLowercaseParticles && lowercaseNobiliaryParticles.contains(strippedLower)
+      if allowLowercaseParticles
         && (totalWords > 1 || allowStandaloneParticle)
+        && lowercaseNobiliaryParticles.contains(strippedUpper.lowercased())
       {
         return word.lowercased()
       }
@@ -2108,16 +2107,20 @@ enum CardPolishEngine {
     }
 
     if allLower {
+      let strippedUpper = CountryCodeResolver.trimInvisibleAndWhitespace(
+        CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(word)
+      )
+        .trimmingCharacters(in: .punctuationCharacters)
+        .uppercased()
       if preservedUppercaseDottedTokens.contains(strippedUpper) {
         return word.uppercased()
       }
 
-      if allowLowercaseParticles && lowercaseNobiliaryParticles.contains(strippedLower)
-        && (totalWords > 1 || allowStandaloneParticle || isLeadingWord)
+      if allowLowercaseParticles
+        && (totalWords > 1 || allowStandaloneParticle)
+        && lowercaseNobiliaryParticles.contains(strippedUpper.lowercased())
       {
-        if totalWords > 1 || allowStandaloneParticle {
-          return word
-        }
+        return word
       }
 
       return titleCasePunctuatedWord(word)
