@@ -3807,6 +3807,7 @@ enum CountryCodeResolver {
         phoneNumberUtility: phoneNumberUtility
       )
     }
+
     for prefixCandidate in prefixCandidates {
       let afterIDD = String(rawDigits.dropFirst(prefixCandidate.prefix.count))
       guard
