@@ -1525,7 +1525,6 @@ struct ContactStoreService: ContactStoreProviding {
         return [DeletedContactUndoSnapshot]()
       }
 
-      let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
       let cachedAllContainerIDs = try? store.containers(matching: nil).map(\.identifier)
       let resolution = Self.resolveDeletedSnapshotContainersAndConstituents(
         for: contacts,
@@ -1574,7 +1573,7 @@ struct ContactStoreService: ContactStoreProviding {
 
           return Self.fetchConstituentsByUnifiedID(
             forUnifiedContacts: unifiedTargets,
-            keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
+            keysToFetch: Self.bulkEnumerationKeys(),
             chunkSize: Self.donorPhotoPrefetchChunkSize,
             cachedConstituentIDs: cachedConstituentIDs,
             in: store
@@ -1605,6 +1604,33 @@ struct ContactStoreService: ContactStoreProviding {
                 keysToFetch: photoKeys,
                 in: store
               )
+            }
+          )
+        },
+        fetchConstituentFullResolutionPhotoData: { constituentPhotoIDs in
+          return Self.fetchFullResolutionImageData(
+            forIdentifiers: constituentPhotoIDs,
+            chunkSize: Self.donorPhotoPrefetchChunkSize,
+            isCancelled: {
+              return cancellationFlag.isCancelled || Task.isCancelled
+            },
+            fetchChunk: { chunkIDs, photoKeys in
+              let request = CNContactFetchRequest(keysToFetch: photoKeys)
+              request.unifyResults = false
+              request.predicate = CNContact.predicateForContacts(withIdentifiers: chunkIDs)
+              var fetchedByID: [String: CNContact] = [:]
+              try? store.enumerateContacts(with: request) { constituent, stop in
+                if cancellationFlag.isCancelled || Task.isCancelled {
+                  stop.pointee = true
+                  return
+                }
+
+                autoreleasepool {
+                  fetchedByID[constituent.identifier] = constituent
+                }
+              }
+
+              return fetchedByID
             }
           )
         }
@@ -1678,16 +1704,35 @@ struct ContactStoreService: ContactStoreProviding {
     containerIDByContactID: [String: String],
     constituentsByUnifiedID: [String: [CNContact]] = [:],
     constituentContainerIDByContactID: [String: String] = [:],
-    fetchFullResolutionPhotoData: ([String]) -> [String: Data]
+    fetchFullResolutionPhotoData: ([String]) -> [String: Data],
+    fetchConstituentFullResolutionPhotoData: (([String]) -> [String: Data])? = nil
   ) -> [DeletedContactUndoSnapshot] {
     var contactIDsNeedingPhoto: [String] = []
     var seenPhotoIDs: Set<String> = []
+    var constituentIDsNeedingPhoto: [String] = []
+    var seenConstituentPhotoIDs: Set<String> = []
 
     for contact in contacts {
       let containerID = containerIDByContactID[contact.identifier]
       if containerID == nil {
         let constituents = constituentsByUnifiedID[contact.identifier] ?? []
         if !constituents.isEmpty {
+          if fetchConstituentFullResolutionPhotoData != nil {
+            for constituent in constituents {
+              if constituent.isKeyAvailable(CNContactImageDataKey) {
+                continue
+              }
+
+              if !constituent.isKeyAvailable(CNContactImageDataAvailableKey)
+                || constituent.imageDataAvailable
+              {
+                if seenConstituentPhotoIDs.insert(constituent.identifier).inserted {
+                  constituentIDsNeedingPhoto.append(constituent.identifier)
+                }
+              }
+            }
+          }
+
           continue
         }
       }
@@ -1710,6 +1755,17 @@ struct ContactStoreService: ContactStoreProviding {
       photoDataByContactID = fetchFullResolutionPhotoData(contactIDsNeedingPhoto)
     }
 
+    let constituentPhotoDataByID: [String: Data]
+    if constituentIDsNeedingPhoto.isEmpty {
+      constituentPhotoDataByID = [:]
+    } else if let fetchConstituentFullResolutionPhotoData {
+      constituentPhotoDataByID = fetchConstituentFullResolutionPhotoData(
+        constituentIDsNeedingPhoto
+      )
+    } else {
+      constituentPhotoDataByID = [:]
+    }
+
     var snapshots: [DeletedContactUndoSnapshot] = []
     snapshots.reserveCapacity(contacts.count)
 
@@ -1725,6 +1781,16 @@ struct ContactStoreService: ContactStoreProviding {
               let cImage: Data?
               if constituent.isKeyAvailable(CNContactImageDataKey) {
                 cImage = constituent.imageData
+              } else if !constituent.isKeyAvailable(CNContactImageDataAvailableKey)
+                || constituent.imageDataAvailable
+              {
+                if let imageData = constituentPhotoDataByID[constituent.identifier],
+                  !imageData.isEmpty
+                {
+                  cImage = imageData
+                } else {
+                  cImage = nil
+                }
               } else {
                 cImage = nil
               }

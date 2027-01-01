@@ -33663,6 +33663,72 @@ struct DeferredThumbnailFetchTests {
     #expect(partial.recorder.violations.isEmpty)
   }
 
+  @Test("buildDeletedSnapshots defers photo fetch for unified constituents with availability checks")
+  func buildDeletedSnapshotsDefersUnifiedConstituentPhotoFetch() {
+    let constituentPhotoBytes = Data([0xFF, 0xD8, 0xFF, 0x77])
+    let unfetchedAvailPhotoBytes = Data([0xFF, 0xD8, 0xFF, 0x88])
+    let unified = makeTestCNContact(givenName: "Unified", familyName: "Deferred")
+    let withPhoto = Self.makeSpyContact(
+      id: "const-photo",
+      givenName: "With",
+      familyName: "Photo",
+      phone: "+1 415-555-0301",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let withoutPhoto = Self.makeSpyContact(
+      id: "const-nophoto",
+      givenName: "Without",
+      familyName: "Photo",
+      phone: "+1 415-555-0302",
+      imageDataAvailable: false,
+      includeThumbnailKey: false
+    )
+    let unfetchedAvail = Self.makePartialAvailabilitySpy(
+      id: "const-unfetched-avail",
+      givenName: "Unfetched",
+      familyName: "Avail",
+      phone: "+1 415-555-0303",
+      includeAvailabilityKey: false
+    )
+
+    var requestedNonUnifiedIDs: [String] = []
+    var requestedConstituentIDs: [String] = []
+    let snapshots = ContactStoreService.buildDeletedSnapshots(
+      for: [unified],
+      containerIDByContactID: [:],
+      constituentsByUnifiedID: [
+        unified.identifier: [withPhoto.contact, withoutPhoto.contact, unfetchedAvail.contact],
+      ],
+      constituentContainerIDByContactID: [
+        withPhoto.contact.identifier: "icloud",
+        withoutPhoto.contact.identifier: "carddav",
+        unfetchedAvail.contact.identifier: "exchange",
+      ],
+      fetchFullResolutionPhotoData: { ids in
+        requestedNonUnifiedIDs = ids
+        return [:]
+      },
+      fetchConstituentFullResolutionPhotoData: { ids in
+        requestedConstituentIDs = ids
+        return [
+          withPhoto.contact.identifier: constituentPhotoBytes,
+          unfetchedAvail.contact.identifier: unfetchedAvailPhotoBytes,
+        ]
+      }
+    )
+
+    #expect(requestedNonUnifiedIDs.isEmpty)
+    #expect(requestedConstituentIDs == ["const-photo", "const-unfetched-avail"])
+    #expect(snapshots.count == 3)
+    #expect(snapshots[0].imageData == constituentPhotoBytes)
+    #expect(snapshots[1].imageData == nil)
+    #expect(snapshots[2].imageData == unfetchedAvailPhotoBytes)
+    #expect(withPhoto.recorder.violations.isEmpty)
+    #expect(withoutPhoto.recorder.violations.isEmpty)
+    #expect(unfetchedAvail.recorder.violations.isEmpty)
+  }
+
   @Test("resolveConstituentsByUnifiedID deduplicates duplicate constituent IDs")
   func resolveConstituentsByUnifiedIDDeduplicatesDuplicateIDs() {
     let unified = makeTestCNContact(givenName: "Unified", familyName: "Person")
