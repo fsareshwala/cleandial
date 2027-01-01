@@ -581,6 +581,7 @@ final class ContactScanCache {
 
   let defaultRegionCode: String
   let pinnedRegionCodes: [String]
+  let pinnedRegionCodeSet: Set<String>
   let profile: AddressBookCountryProfile
   private var displayNameByContactID: [String: String] = [:]
   private var contactHintsByContactID: [String: CachedContactHints] = [:]
@@ -596,6 +597,7 @@ final class ContactScanCache {
   ) {
     self.defaultRegionCode = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     self.pinnedRegionCodes = pinnedRegionCodes
+    self.pinnedRegionCodeSet = Set(pinnedRegionCodes.map { $0.uppercased() })
     self.profile = profile
     seedPhoneContacts(seededPhoneContacts, phoneNumberUtility: phoneNumberUtility)
   }
@@ -2604,6 +2606,13 @@ enum CountryCodeResolver {
     )
     var explicitPlusIDDProbeCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
 
+    let pinnedRegionCodeSet: Set<String>
+    if let scanCache {
+      pinnedRegionCodeSet = scanCache.pinnedRegionCodeSet
+    } else {
+      pinnedRegionCodeSet = Set(pinnedRegionCodes.map { $0.uppercased() })
+    }
+
     // Step 1: Strict validation (`ignoreType: false`) across the Personal Candidate Pool.
     var poolCandidates = evaluateRegions(
       candidateRegions,
@@ -2616,7 +2625,7 @@ enum CountryCodeResolver {
       expectedExtension: expectedExtension,
       contact: contact,
       defaultRegionCode: normalizedDefault,
-      pinnedRegionCodes: Set(pinnedRegionCodes.map { $0.uppercased() }),
+      pinnedRegionCodes: pinnedRegionCodeSet,
       siblingRegions: siblingRegions,
       postalRegions: postalRegions,
       emailTLDByRegion: emailTLDByRegion,
@@ -2625,7 +2634,7 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility
     )
 
-    let matchingRegionSet = Set(poolCandidates.map { $0.regionCode.uppercased() })
+    let matchingRegionSet = Set(poolCandidates.map(\.regionCode))
     let isLocalMissingAreaCode: Bool
     if isDefaultLocalOnlyLength {
       if foreignHints.isEmpty || foreignHints.isDisjoint(with: matchingRegionSet) {

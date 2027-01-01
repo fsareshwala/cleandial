@@ -83,14 +83,26 @@ enum CountryCatalog {
   )
 
   static func option(for regionCode: String) -> CountryOption? {
+    if let option = optionsByRegion[regionCode] {
+      return option
+    }
+
     return optionsByRegion[regionCode.uppercased()]
   }
 
   static func callingCode(for regionCode: String) -> UInt64? {
+    if let option = optionsByRegion[regionCode] {
+      return option.callingCode
+    }
+
     return optionsByRegion[regionCode.uppercased()]?.callingCode
   }
 
   static func localizedName(for regionCode: String) -> String {
+    if let option = optionsByRegion[regionCode] {
+      return option.localizedName
+    }
+
     let normalized = regionCode.uppercased()
     if let option = optionsByRegion[normalized] {
       return option.localizedName
