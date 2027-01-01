@@ -34647,6 +34647,125 @@ struct DeferredThumbnailFetchTests {
     )
   }
 
+  @Test("revertMerges batches photo-donated survivors in bounded donorPhotoPrefetchChunkSize chunks")
+  func revertMergesBatchesPhotoDonatedSurvivorsInBoundedChunks() {
+    final class BoundedPhotoUndoBackend: UndoStoreBackend {
+      var storedContactsByID: [String: CNContact] = [:]
+      var singleFetchCalls: [String] = []
+      var photoBatchCalls: [[String]] = []
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        singleFetchCalls.append(identifier)
+        return storedContactsByID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        let stringKeys = keysToFetch.compactMap { $0 as? String }
+        if stringKeys.contains(CNContactImageDataKey) {
+          photoBatchCalls.append(identifiers)
+        }
+
+        var results: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = storedContactsByID[identifier] {
+            results[identifier] = contact
+          }
+        }
+
+        return results
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        let newID = "recreated-\(UUID().uuidString)"
+        storedContactsByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        storedContactsByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        var minted: [String] = []
+        for addition in additions {
+          minted.append(
+            try addContact(
+              addition.mutable,
+              toContainerWithIdentifier: addition.containerIdentifier
+            )
+          )
+        }
+
+        try updateContact(survivorMutable)
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let backend = BoundedPhotoUndoBackend()
+    let total = ContactStoreService.donorPhotoPrefetchChunkSize + 5
+    var merges: [MergeGroupUndoSnapshot] = []
+    for index in 0..<total {
+      let survivor = makeTestCNContact(
+        givenName: "Survivor\(index)",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0100")]
+      )
+      backend.storedContactsByID[survivor.identifier] = survivor
+      merges.append(
+        MergeGroupUndoSnapshot(
+          originalSurvivor: survivor,
+          survivorTargetIdentifier: survivor.identifier,
+          originalSurvivorImageData: Data([UInt8(index & 0xFF)]),
+          survivorOriginallyHadPhoto: true,
+          photoWasDonated: true,
+          absorbedSnapshots: []
+        )
+      )
+    }
+
+    let result = ContactStoreService.revertMerges(merges, in: backend)
+    #expect(result.succeededCount == total)
+    #expect(result.failedCount == 0)
+    #expect(backend.singleFetchCalls.isEmpty)
+    #expect(backend.photoBatchCalls.count == 2)
+    #expect(backend.photoBatchCalls[0].count == ContactStoreService.donorPhotoPrefetchChunkSize)
+    #expect(backend.photoBatchCalls[1].count == 5)
+  }
+
   @Test("resolveConstituentsByUnifiedID resolves exact IDs in O(1) before probing unified links")
   func resolveConstituentsByUnifiedIDIndexesExactMatches() {
     let unifiedA = makeTestCNContact(givenName: "A")
@@ -36707,6 +36826,103 @@ struct DeferredThumbnailFetchTests {
     #expect(savedPhotosBySurvivor["surv-self"] == .some(nil))
     #expect(savedPhotosBySurvivor["surv-shared-a"] == .some(imageShared))
     #expect(savedPhotosBySurvivor["surv-shared-b"] == .some(imageShared))
+  }
+
+  @Test func executeDuplicateMergeOperationsBatchesSurvivorsLackingImageKey() {
+    let recorder = PartialKeyViolationRecorder()
+    let image1 = Data([0x11, 0x12, 0x13])
+    let image2 = Data([0x21, 0x22, 0x23])
+    let image3 = Data([0x31, 0x32, 0x33])
+
+    func makeSurvivorWithoutImageKey(_ id: String) -> PartialKeySpyMutableContact {
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: [CNContactGivenNameKey],
+        backing: PartialKeyContactBacking(givenName: id, imageData: nil),
+        recorder: recorder
+      )
+    }
+
+    func makeInlineDonor(_ id: String, image: Data) -> PartialKeySpyMutableContact {
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: [CNContactGivenNameKey, CNContactImageDataKey, CNContactImageDataAvailableKey],
+        backing: PartialKeyContactBacking(givenName: id, imageData: image, imageDataAvailable: true),
+        recorder: recorder
+      )
+    }
+
+    let op1 = DuplicateMergeOperation(
+      survivorMutableContact: makeSurvivorWithoutImageKey("surv-1"),
+      survivorIdentifier: "surv-1",
+      absorbedContactsToDelete: [makeInlineDonor("donor-1", image: image1)],
+      absorbedIdentifiers: ["donor-1"],
+      photoDonorIdentifier: "donor-1"
+    )
+    let op2 = DuplicateMergeOperation(
+      survivorMutableContact: makeSurvivorWithoutImageKey("surv-2"),
+      survivorIdentifier: "surv-2",
+      absorbedContactsToDelete: [makeInlineDonor("donor-2", image: image2)],
+      absorbedIdentifiers: ["donor-2"],
+      photoDonorIdentifier: "donor-2"
+    )
+    let op3 = DuplicateMergeOperation(
+      survivorMutableContact: makeSurvivorWithoutImageKey("surv-3"),
+      survivorIdentifier: "surv-3",
+      absorbedContactsToDelete: [makeInlineDonor("donor-3", image: image3)],
+      absorbedIdentifiers: ["donor-3"],
+      photoDonorIdentifier: "donor-3"
+    )
+
+    var batchCalls: [(ids: [String], hasGivenNameKey: Bool, hasImageKey: Bool)] = []
+    var singleCalls: [String] = []
+    var savedPhotos: [String: Data?] = [:]
+
+    ContactStoreService.executeDuplicateMergeOperations(
+      [op1, op2, op3],
+      chunkSize: 2,
+      fetchContactsBatch: { identifiers, keys in
+        let stringKeys = keys.compactMap { $0 as? String }
+        batchCalls.append(
+          (
+            ids: identifiers,
+            hasGivenNameKey: stringKeys.contains(CNContactGivenNameKey),
+            hasImageKey: stringKeys.contains(CNContactImageDataKey)
+          )
+        )
+        var results: [String: CNContact] = [:]
+        for id in identifiers {
+          results[id] = PartialKeySpyMutableContact(
+            customIdentifier: id,
+            availableKeys: [CNContactGivenNameKey, CNContactImageDataKey],
+            backing: PartialKeyContactBacking(givenName: id, imageData: nil),
+            recorder: recorder
+          )
+        }
+
+        return results
+      },
+      fetchContact: { identifier, _ in
+        singleCalls.append(identifier)
+        return nil
+      },
+      executeOperation: { operation, survivorToSave in
+        savedPhotos[operation.survivorIdentifier] = survivorToSave.imageData
+      }
+    )
+
+    #expect(singleCalls.isEmpty)
+    #expect(batchCalls.count == 2)
+    #expect(batchCalls[0].ids == ["surv-1", "surv-2"])
+    #expect(batchCalls[0].hasGivenNameKey)
+    #expect(batchCalls[0].hasImageKey)
+    #expect(batchCalls[1].ids == ["surv-3"])
+    #expect(batchCalls[1].hasGivenNameKey)
+    #expect(batchCalls[1].hasImageKey)
+    #expect(savedPhotos["surv-1"] == .some(image1))
+    #expect(savedPhotos["surv-2"] == .some(image2))
+    #expect(savedPhotos["surv-3"] == .some(image3))
+    #expect(recorder.violations.isEmpty)
   }
 
   @Test func executeBatchedDuplicateMergePairsBatchesDisjointAndFallsBackPerOperation() {
