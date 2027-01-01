@@ -956,10 +956,134 @@ enum DuplicateDetector {
 
   // MARK: - Fingerprinting & Pair Classification
 
+  struct CandidateE164Set: Hashable, ExpressibleByArrayLiteral {
+    private enum Storage: Hashable {
+      case empty
+      case single(String)
+      case multiple(Set<String>)
+    }
+
+    private let storage: Storage
+
+    static let empty = CandidateE164Set(storage: .empty)
+
+    private init(storage: Storage) {
+      self.storage = storage
+    }
+
+    static func single(_ value: String) -> CandidateE164Set {
+      return CandidateE164Set(storage: .single(value))
+    }
+
+    init(arrayLiteral elements: String...) {
+      self.init(elements)
+    }
+
+    init(_ set: Set<String>) {
+      if set.isEmpty {
+        self.storage = .empty
+      } else if set.count == 1, let only = set.first {
+        self.storage = .single(only)
+      } else {
+        self.storage = .multiple(set)
+      }
+    }
+
+    init<S: Sequence>(_ elements: S) where S.Element == String {
+      var first: String?
+      var set: Set<String>?
+      for element in elements {
+        if let existingFirst = first {
+          if element == existingFirst {
+            continue
+          }
+
+          if set != nil {
+            set?.insert(element)
+          } else {
+            set = [existingFirst, element]
+          }
+        } else {
+          first = element
+        }
+      }
+
+      if let set {
+        self.storage = .multiple(set)
+      } else if let first {
+        self.storage = .single(first)
+      } else {
+        self.storage = .empty
+      }
+    }
+
+    var isEmpty: Bool {
+      switch storage {
+      case .empty:
+        return true
+      case .single, .multiple:
+        return false
+      }
+    }
+
+    var count: Int {
+      switch storage {
+      case .empty:
+        return 0
+      case .single:
+        return 1
+      case .multiple(let set):
+        return set.count
+      }
+    }
+
+    func contains(_ member: String) -> Bool {
+      switch storage {
+      case .empty:
+        return false
+      case .single(let value):
+        if value == member {
+          return true
+        } else {
+          return false
+        }
+      case .multiple(let set):
+        return set.contains(member)
+      }
+    }
+
+    func isDisjoint(with other: CandidateE164Set) -> Bool {
+      switch (storage, other.storage) {
+      case (.empty, _), (_, .empty):
+        return true
+      case (.single(let lhs), .single(let rhs)):
+        if lhs == rhs {
+          return false
+        } else {
+          return true
+        }
+      case (.single(let lhs), .multiple(let rhsSet)):
+        if rhsSet.contains(lhs) {
+          return false
+        } else {
+          return true
+        }
+      case (.multiple(let lhsSet), .single(let rhs)):
+        if lhsSet.contains(rhs) {
+          return false
+        } else {
+          return true
+        }
+      case (.multiple(let lhsSet), .multiple(let rhsSet)):
+        return lhsSet.isDisjoint(with: rhsSet)
+      }
+    }
+  }
+
   struct NormalizedPhoneRecord: Hashable {
     let dedupKey: String
     let e164Base: String?
-    let candidateE164s: Set<String>
+    let candidateE164s: CandidateE164Set
     let nationalDigits: String?
     let extensionDigits: String
     let hasExplicitPlus: Bool
@@ -968,7 +1092,7 @@ enum DuplicateDetector {
     init(
       dedupKey: String,
       e164Base: String?,
-      candidateE164s: Set<String>,
+      candidateE164s: CandidateE164Set,
       nationalDigits: String?,
       extensionDigits: String,
       hasExplicitPlus: Bool,
@@ -1159,7 +1283,7 @@ enum DuplicateDetector {
       let phoneNumbers = contact.phoneNumbers
       if phoneNumbers.count == 1 {
         let entry = phoneNumbers[0]
-        let keys = canonicalPhoneKeys(
+        let record = canonicalPhoneKeys(
           rawPhone: entry.value.stringValue,
           on: contact,
           labeledPhone: entry,
@@ -1167,46 +1291,53 @@ enum DuplicateDetector {
           pinnedRegionCodes: pinnedRegionCodes,
           countryProfile: countryProfile,
           phoneNumberUtility: phoneNumberUtility,
-          scanCache: scanCache
+          scanCache: scanCache,
+          onBucketKey: onPhoneBucketKey
         )
-        phoneRecordsByIndex.append(keys.record)
-        if let record = keys.record {
+        phoneRecordsByIndex.append(record)
+        if let record {
           phones.append(record)
           canonicalPhones.insert(record.dedupKey)
-        }
-
-        if let onPhoneBucketKey {
-          for bucketKey in keys.bucketKeys {
-            onPhoneBucketKey(bucketKey)
-          }
         }
       } else if phoneNumbers.count > 1 {
         phones.reserveCapacity(phoneNumbers.count)
         phoneRecordsByIndex.reserveCapacity(phoneNumbers.count)
         var seenPhoneBucketKeys: Set<String> = []
         for entry in phoneNumbers {
-          let keys = canonicalPhoneKeys(
-            rawPhone: entry.value.stringValue,
-            on: contact,
-            labeledPhone: entry,
-            defaultRegionCode: defaultRegionCode,
-            pinnedRegionCodes: pinnedRegionCodes,
-            countryProfile: countryProfile,
-            phoneNumberUtility: phoneNumberUtility,
-            scanCache: scanCache
-          )
-          phoneRecordsByIndex.append(keys.record)
-          if let record = keys.record {
-            phones.append(record)
-            canonicalPhones.insert(record.dedupKey)
+          let record: NormalizedPhoneRecord?
+          if let onPhoneBucketKey {
+            record = canonicalPhoneKeys(
+              rawPhone: entry.value.stringValue,
+              on: contact,
+              labeledPhone: entry,
+              defaultRegionCode: defaultRegionCode,
+              pinnedRegionCodes: pinnedRegionCodes,
+              countryProfile: countryProfile,
+              phoneNumberUtility: phoneNumberUtility,
+              scanCache: scanCache,
+              onBucketKey: { bucketKey in
+                if seenPhoneBucketKeys.insert(bucketKey).inserted {
+                  onPhoneBucketKey(bucketKey)
+                }
+              }
+            )
+          } else {
+            record = canonicalPhoneKeys(
+              rawPhone: entry.value.stringValue,
+              on: contact,
+              labeledPhone: entry,
+              defaultRegionCode: defaultRegionCode,
+              pinnedRegionCodes: pinnedRegionCodes,
+              countryProfile: countryProfile,
+              phoneNumberUtility: phoneNumberUtility,
+              scanCache: scanCache
+            )
           }
 
-          if let onPhoneBucketKey {
-            for bucketKey in keys.bucketKeys {
-              if seenPhoneBucketKeys.insert(bucketKey).inserted {
-                onPhoneBucketKey(bucketKey)
-              }
-            }
+          phoneRecordsByIndex.append(record)
+          if let record {
+            phones.append(record)
+            canonicalPhones.insert(record.dedupKey)
           }
         }
       }
@@ -1258,11 +1389,12 @@ enum DuplicateDetector {
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility,
-    scanCache: ContactScanCache? = nil
-  ) -> (record: NormalizedPhoneRecord?, bucketKeys: Set<String>) {
+    scanCache: ContactScanCache? = nil,
+    onBucketKey: ((String) -> Void)? = nil
+  ) -> NormalizedPhoneRecord? {
     let sanitized = CountryCodeResolver.sanitizeRawPhoneString(rawPhone)
     guard !sanitized.isEmpty else {
-      return (nil, [])
+      return nil
     }
 
     let splitExt = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
@@ -1270,7 +1402,6 @@ enum DuplicateDetector {
     let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let phoneID = "\(deviceContact.identifier):\(labeledPhone.identifier)"
     let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized: sanitized)
-    var buckets: Set<String> = []
 
     if hasExplicitPlus {
       let cachedParsed: PhoneNumber?
@@ -1315,11 +1446,17 @@ enum DuplicateDetector {
 
       if let parsed = cachedParsed, let e164 = cachedE164 {
         let ext = parsed.numberExtension ?? explicitExt
-        buckets.insert("e164:\(e164)")
+        if let onBucketKey {
+          onBucketKey("e164:\(e164)")
+        }
+
         let national = parsed.adjustedNationalNumber()
         let nationalOpt: String?
         if national.count >= 8 {
-          buckets.insert("nat:\(national)")
+          if let onBucketKey {
+            onBucketKey("nat:\(national)")
+          }
+
           nationalOpt = national
         } else {
           nationalOpt = nil
@@ -1328,12 +1465,12 @@ enum DuplicateDetector {
         let record = NormalizedPhoneRecord(
           dedupKey: "\(e164)#ext:\(ext)",
           e164Base: e164,
-          candidateE164s: [e164],
+          candidateE164s: .single(e164),
           nationalDigits: nationalOpt,
           extensionDigits: ext,
           hasExplicitPlus: true
         )
-        return (record, buckets)
+        return record
       }
     }
 
@@ -1379,30 +1516,90 @@ enum DuplicateDetector {
       let parsed = resolution.selectedCandidate.parsedPhoneNumber
       let e164 = resolution.selectedCandidate.e164
       let ext = parsed.numberExtension ?? explicitExt
-      let candidateE164Set = Set(resolution.candidates.map(\.e164))
-      for candidateE164 in candidateE164Set {
-        buckets.insert("e164:\(candidateE164)")
+      let isHighConfidence = resolution.confidence == .high
+
+      var firstCandidateE164: String?
+      var secondCandidateE164: String?
+      var multiCandidateE164Set: Set<String>?
+      let needsCandidateSet = !isHighConfidence
+      let needsBucketEmit = onBucketKey != nil
+      if needsCandidateSet || needsBucketEmit {
+        for candidate in resolution.candidates {
+          let candidateE164 = candidate.e164
+          if let first = firstCandidateE164 {
+            if candidateE164 == first {
+              continue
+            }
+
+            if let second = secondCandidateE164 {
+              if candidateE164 == second {
+                continue
+              }
+
+              if multiCandidateE164Set != nil {
+                if multiCandidateE164Set?.insert(candidateE164).inserted == true {
+                  if let onBucketKey {
+                    onBucketKey("e164:\(candidateE164)")
+                  }
+                }
+              } else {
+                var set = Set<String>(minimumCapacity: resolution.candidates.count)
+                set.insert(first)
+                set.insert(second)
+                set.insert(candidateE164)
+                multiCandidateE164Set = set
+                if let onBucketKey {
+                  onBucketKey("e164:\(candidateE164)")
+                }
+              }
+            } else {
+              secondCandidateE164 = candidateE164
+              if let onBucketKey {
+                onBucketKey("e164:\(candidateE164)")
+              }
+            }
+          } else {
+            firstCandidateE164 = candidateE164
+            if let onBucketKey {
+              onBucketKey("e164:\(candidateE164)")
+            }
+          }
+        }
       }
 
       let national = parsed.adjustedNationalNumber()
       let nationalOpt: String?
       if national.count >= 8 {
-        buckets.insert("nat:\(national)")
+        if let onBucketKey {
+          onBucketKey("nat:\(national)")
+        }
+
         nationalOpt = national
       } else {
         nationalOpt = nil
       }
 
-      if resolution.confidence == .high {
+      if isHighConfidence {
         let record = NormalizedPhoneRecord(
           dedupKey: "\(e164)#ext:\(ext)",
           e164Base: e164,
-          candidateE164s: [e164],
+          candidateE164s: .single(e164),
           nationalDigits: nationalOpt,
           extensionDigits: ext,
           hasExplicitPlus: false
         )
-        return (record, buckets)
+        return record
+      }
+
+      let candidateE164s: CandidateE164Set
+      if let multiCandidateE164Set {
+        candidateE164s = CandidateE164Set(multiCandidateE164Set)
+      } else if let first = firstCandidateE164, let second = secondCandidateE164 {
+        candidateE164s = CandidateE164Set([first, second])
+      } else if let first = firstCandidateE164 {
+        candidateE164s = .single(first)
+      } else {
+        candidateE164s = .empty
       }
 
       let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(fromBody: splitExt.body)
@@ -1427,13 +1624,13 @@ enum DuplicateDetector {
       let record = NormalizedPhoneRecord(
         dedupKey: "nat:\(national)#ext:\(ext)",
         e164Base: nil,
-        candidateE164s: candidateE164Set,
+        candidateE164s: candidateE164s,
         nationalDigits: nationalOpt,
         extensionDigits: ext,
         hasExplicitPlus: false,
         isLocalMissingAreaCode: isLocalOnly
       )
-      return (record, buckets)
+      return record
     }
 
     let asciiDigits = extractDigitsOnly(from: splitExt.body)
@@ -1460,10 +1657,16 @@ enum DuplicateDetector {
       }
 
       let fallbackKey = "\(rawBucket)#ext:\(explicitExt)"
-      buckets.insert(rawBucket)
+      if let onBucketKey {
+        onBucketKey(rawBucket)
+      }
+
       let nationalOpt: String?
       if asciiDigits.count >= 8 && !hasPlus {
-        buckets.insert("nat:\(asciiDigits)")
+        if let onBucketKey {
+          onBucketKey("nat:\(asciiDigits)")
+        }
+
         nationalOpt = asciiDigits
       } else {
         nationalOpt = nil
@@ -1472,15 +1675,15 @@ enum DuplicateDetector {
       let record = NormalizedPhoneRecord(
         dedupKey: fallbackKey,
         e164Base: nil,
-        candidateE164s: [],
+        candidateE164s: .empty,
         nationalDigits: nationalOpt,
         extensionDigits: explicitExt,
         hasExplicitPlus: hasPlus
       )
-      return (record, buckets)
+      return record
     }
 
-    return (nil, [])
+    return nil
   }
 
   static func comparePhoneLists(
@@ -7567,7 +7770,7 @@ enum ContactMerger {
             countryProfile: countryProfile,
             phoneNumberUtility: phoneNumberUtility,
             scanCache: scanCache
-          ).record
+          )
         }
 
         let resolvedRecord =
