@@ -32469,14 +32469,14 @@ struct DeferredThumbnailFetchTests {
     let plainCard = CNMutableContact()
     plainCard.givenName = "Plain"
 
-    let fullImagePreferredRecorder = PartialKeyViolationRecorder()
-    var fullImagePreferredBacking = PartialKeyContactBacking()
-    fullImagePreferredBacking.contactType = .person
-    fullImagePreferredBacking.givenName = "Both"
-    fullImagePreferredBacking.imageData = jpegData
-    fullImagePreferredBacking.thumbnailImageData = pngData
-    fullImagePreferredBacking.imageDataAvailable = true
-    let fullImagePreferredCard = PartialKeySpyMutableContact(
+    let thumbnailPreferredRecorder = PartialKeyViolationRecorder()
+    var thumbnailPreferredBacking = PartialKeyContactBacking()
+    thumbnailPreferredBacking.contactType = .person
+    thumbnailPreferredBacking.givenName = "Both"
+    thumbnailPreferredBacking.imageData = jpegData
+    thumbnailPreferredBacking.thumbnailImageData = pngData
+    thumbnailPreferredBacking.imageDataAvailable = true
+    let thumbnailPreferredCard = PartialKeySpyMutableContact(
       customIdentifier: "vcf-both",
       availableKeys: Set([
         CNContactTypeKey,
@@ -32485,12 +32485,12 @@ struct DeferredThumbnailFetchTests {
         CNContactThumbnailImageDataKey,
         CNContactImageDataAvailableKey,
       ]),
-      backing: fullImagePreferredBacking,
-      recorder: fullImagePreferredRecorder
+      backing: thumbnailPreferredBacking,
+      recorder: thumbnailPreferredRecorder
     )
 
     let vcardData = try VCardBackupExporter.makeVCardData(
-      from: [jpegCard, plainCard, pngSpy.contact, syntheticCard, fullImagePreferredCard],
+      from: [jpegCard, plainCard, pngSpy.contact, syntheticCard, thumbnailPreferredCard],
       chunkSize: 2
     )
     let vcardText = try #require(String(data: vcardData, encoding: .utf8))
@@ -32519,7 +32519,71 @@ struct DeferredThumbnailFetchTests {
     #expect(parsed[1].imageData == nil)
     #expect(parsed[2].imageData == pngData)
     #expect(parsed[3].imageData == syntheticData)
-    #expect(parsed[4].imageData == jpegData)
+    #expect(parsed[4].imageData == pngData)
+  }
+
+  @Test("VCardBackupExporter prefers thumbnailImageData and hydrated thumbnail over full imageData")
+  func vcardExportPrefersThumbnailOverFullImageData() throws {
+    let smallThumb = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+    let hydratedThumb = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x03, 0x04])
+    let largeFullImage = Data([0xFF, 0xD8, 0xFF]) + Data(repeating: 0xAB, count: 256)
+
+    let bothKeysRecorder = PartialKeyViolationRecorder()
+    var bothKeysBacking = PartialKeyContactBacking()
+    bothKeysBacking.contactType = .person
+    bothKeysBacking.givenName = "BothKeys"
+    bothKeysBacking.thumbnailImageData = smallThumb
+    bothKeysBacking.imageData = largeFullImage
+    bothKeysBacking.imageDataAvailable = true
+    let bothKeysCard = PartialKeySpyMutableContact(
+      customIdentifier: "vcf-thumb-first",
+      availableKeys: Set([
+        CNContactTypeKey,
+        CNContactGivenNameKey,
+        CNContactThumbnailImageDataKey,
+        CNContactImageDataKey,
+        CNContactImageDataAvailableKey,
+      ]),
+      backing: bothKeysBacking,
+      recorder: bothKeysRecorder
+    )
+
+    let hydratedRecorder = PartialKeyViolationRecorder()
+    var hydratedBacking = PartialKeyContactBacking()
+    hydratedBacking.contactType = .person
+    hydratedBacking.givenName = "Hydrated"
+    hydratedBacking.imageDataAvailable = true
+    let hydratedCard = PartialKeySpyMutableContact(
+      customIdentifier: "vcf-hydrated-first",
+      availableKeys: Set([
+        CNContactTypeKey,
+        CNContactGivenNameKey,
+        CNContactImageDataAvailableKey,
+      ]),
+      backing: hydratedBacking,
+      recorder: hydratedRecorder
+    )
+
+    let fallbackCard = CNMutableContact()
+    fallbackCard.givenName = "FallbackFull"
+    fallbackCard.imageData = largeFullImage
+
+    let vcardData = try VCardBackupExporter.makeVCardData(
+      from: [bothKeysCard, hydratedCard, fallbackCard],
+      chunkSize: 10,
+      thumbnailProvider: { ids in
+        if ids.contains("vcf-hydrated-first") {
+          return ["vcf-hydrated-first": hydratedThumb]
+        } else {
+          return [:]
+        }
+      }
+    )
+    let parsed = try CNContactVCardSerialization.contacts(with: vcardData)
+    #expect(parsed.map(\.givenName) == ["BothKeys", "Hydrated", "FallbackFull"])
+    #expect(parsed[0].imageData == smallThumb)
+    #expect(parsed[1].imageData == hydratedThumb)
+    #expect(parsed[2].imageData == largeFullImage)
   }
 
   @Test("VCardBackupExporter safely splices PHOTO when fields or bytes contain END:VCARD")

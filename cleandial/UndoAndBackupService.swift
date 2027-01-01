@@ -538,13 +538,6 @@ enum VCardBackupExporter {
     from source: CNContact,
     hydratedThumbnails: [String: Data]
   ) -> Data? {
-    if source.isKeyAvailable(CNContactImageDataKey),
-      let fullImage = source.imageData,
-      !fullImage.isEmpty
-    {
-      return fullImage
-    }
-
     if source.isKeyAvailable(CNContactThumbnailImageDataKey),
       let thumbnail = source.thumbnailImageData,
       !thumbnail.isEmpty
@@ -554,6 +547,13 @@ enum VCardBackupExporter {
 
     if let hydrated = hydratedThumbnails[source.identifier], !hydrated.isEmpty {
       return hydrated
+    }
+
+    if source.isKeyAvailable(CNContactImageDataKey),
+      let fullImage = source.imageData,
+      !fullImage.isEmpty
+    {
+      return fullImage
     }
 
     return nil
