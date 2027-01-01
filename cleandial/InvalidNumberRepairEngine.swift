@@ -1106,7 +1106,8 @@ enum InvalidNumberAnalyzer {
         CountryCodeResolver.isValidExplicitPlusParse(
           strictParsed,
           forSanitized: sanitizedCandidate,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         )
       else {
         return nil

@@ -3048,6 +3048,72 @@ struct CountryCodeInferenceTests {
     #expect(nilRegionStored == nilRegionComputed)
     #expect(nilRegionStored == nil)
   }
+
+  @Test func isValidExplicitPlusParsePreferStoredRegionIDMatchesParity() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    let cases: [(input: String, parseRegion: String, expectedValid: Bool)] = [
+      // +1 NANPA shared calling code
+      (input: "+1 415 555 0100", parseRegion: "US", expectedValid: true),
+      (input: "+1 416 555 0199", parseRegion: "US", expectedValid: true),
+      (input: "+1 876 555 0123", parseRegion: "US", expectedValid: true),
+      (input: "+1 787 555 0123", parseRegion: "US", expectedValid: true),
+      // +44 UK and Crown Dependencies (including trunk-0 cases)
+      (input: "+44 20 7946 0958", parseRegion: "GB", expectedValid: true),
+      (input: "+44 020 7946 0958", parseRegion: "GB", expectedValid: true),
+      (input: "+44 1534 555123", parseRegion: "GB", expectedValid: true),
+      (input: "+44 1481 555123", parseRegion: "GB", expectedValid: true),
+      (input: "+44 1624 555123", parseRegion: "GB", expectedValid: true),
+      // +61 Australia and external territories
+      (input: "+61 2 9374 4000", parseRegion: "AU", expectedValid: true),
+      (input: "+61 8 9164 1234", parseRegion: "AU", expectedValid: true),
+      (input: "+61 8 9162 1234", parseRegion: "AU", expectedValid: true),
+      // +7 Russia and Kazakhstan
+      (input: "+7 495 123 45 67", parseRegion: "RU", expectedValid: true),
+      (input: "+7 727 250 12 34", parseRegion: "RU", expectedValid: true),
+      // +358 Finland and Aland Islands
+      (input: "+358 9 1234567", parseRegion: "FI", expectedValid: true),
+      (input: "+358 18 12345", parseRegion: "FI", expectedValid: true),
+      // Non-shared calling codes and extensions
+      (input: "+33 1 42 68 53 00", parseRegion: "US", expectedValid: true),
+      (input: "+39 02 1234 5678", parseRegion: "US", expectedValid: true),
+      (input: "+49 30 123456 ext. 42", parseRegion: "US", expectedValid: true),
+      // Malformed explicit-plus inputs
+      (input: "+01 415 555 0100", parseRegion: "US", expectedValid: false),
+      (input: "+44 00 20 7946 0958", parseRegion: "GB", expectedValid: false),
+    ]
+
+    for testCase in cases {
+      let normalized = CountryCodeResolver.normalizeExtensionForParsing(
+        testCase.input,
+        phoneNumberUtility: utility
+      )
+      guard
+        let parsed = try? utility.parse(
+          normalized,
+          withRegion: testCase.parseRegion,
+          ignoreType: false
+        )
+      else {
+        #expect(testCase.expectedValid == false)
+        continue
+      }
+
+      let computed = CountryCodeResolver.isValidExplicitPlusParse(
+        parsed,
+        forSanitized: testCase.input,
+        phoneNumberUtility: utility,
+        preferStoredRegionID: false
+      )
+      let stored = CountryCodeResolver.isValidExplicitPlusParse(
+        parsed,
+        forSanitized: testCase.input,
+        phoneNumberUtility: utility,
+        preferStoredRegionID: true
+      )
+      #expect(stored == computed)
+      #expect(stored == testCase.expectedValid)
+    }
+  }
 }
 
 // MARK: - Duplicate Contacts Detection & Merging Tests

@@ -759,7 +759,8 @@ final class ContactScanCache {
       CountryCodeResolver.isValidExplicitPlusParse(
         typedParsed,
         forSanitized: sanitized,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       )
     {
       entry.parsedIgnoreTypeFalse = typedParsed
@@ -1994,11 +1995,13 @@ enum CountryCodeResolver {
   /// Verifies that an explicit-`+` phone number genuinely begins with a non-zero ITU E.164 calling
   /// code matching `parsed.countryCode` (rejecting malformed `+0...` inputs that `PhoneNumberKit`
   /// would otherwise reinterpret using the fallback region), preserves any parsed extension, and
-  /// formats internationally without `"NA"` placeholders or leading-zero truncation.
+  /// formats internationally without `"NA"` placeholders or leading-zero truncation. Pass
+  /// `preferStoredRegionID: true` only when `parsed` was created with `ignoreType: false`.
   static func isValidExplicitPlusParse(
     _ parsed: PhoneNumber,
     forSanitized sanitized: String,
-    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    preferStoredRegionID: Bool = false
   ) -> Bool {
     guard parsed != PhoneNumber.notPhoneNumber() && parsed.countryCode > 0 else {
       return false
@@ -2054,7 +2057,8 @@ enum CountryCodeResolver {
     let targetRegions = candidateTargetRegions(
       for: parsed,
       parseRegionCode: nil,
-      phoneNumberUtility: phoneNumberUtility
+      phoneNumberUtility: phoneNumberUtility,
+      preferStoredRegionID: preferStoredRegionID
     )
     guard
       let subscriberDigits = resolvePostTrunkSubscriberDigits(
@@ -2658,7 +2662,8 @@ enum CountryCodeResolver {
         isValidExplicitPlusParse(
           plusParsed,
           forSanitized: prepared.sanitized,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         ),
         numberBelongsToTerritory(
           plusParsed,
@@ -2912,7 +2917,8 @@ enum CountryCodeResolver {
         isValidExplicitPlusParse(
           fallbackParsed,
           forSanitized: explicitPlus,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         )
       {
         return CountryCodeCandidate(
@@ -4224,7 +4230,8 @@ enum CountryCodeResolver {
         let validCandidate = isValidExplicitPlusParse(
           parsedCandidate,
           forSanitized: plusString,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          preferStoredRegionID: true
         )
         if canCacheProbe,
           let regionCallingCode = regionMetadata?.countryCode,
@@ -4405,7 +4412,8 @@ enum CountryCodeResolver {
       isValidExplicitPlusParse(
         embeddedParsed,
         forSanitized: plusCandidate,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       ),
       hasStrippedEmbeddedCallingCode(
         rawDigits: rawDigits,
@@ -4885,7 +4893,8 @@ enum CountryCodeResolver {
       isValidExplicitPlusParse(
         parsed,
         forSanitized: plusString,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       )
     else {
       return nil
@@ -4929,7 +4938,8 @@ enum CountryCodeResolver {
       isValidExplicitPlusParse(
         parsed,
         forSanitized: plusString,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: true
       )
     else {
       return nil
