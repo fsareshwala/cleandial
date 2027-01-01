@@ -2227,8 +2227,8 @@ final class ContactListViewModel {
       return
     }
 
-    await executeDuplicateMergeGroups(selectedGroups)
     pendingBatchMergeTargets = []
+    await executeDuplicateMergeGroups(selectedGroups)
   }
 
   func mergeSelectedDuplicates(confirmedGroupIDs: Set<String>? = nil) async {
@@ -2767,8 +2767,8 @@ final class ContactListViewModel {
       return
     }
 
-    await executeIncompleteCardRemoval(selectedItems)
     pendingBatchIncompleteTargets = []
+    await executeIncompleteCardRemoval(selectedItems)
   }
 
   func removeSelectedIncompleteCards(confirmedItemIDs: Set<String>? = nil) async {

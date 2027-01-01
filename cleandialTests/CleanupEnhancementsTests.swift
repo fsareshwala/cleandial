@@ -38399,3 +38399,288 @@ struct FullwidthHyphenSanitizationTests {
     #expect(CountryCodeResolver.sanitizeRawPhoneString("415－555－1234") == "415-555-1234")
   }
 }
+
+@Suite("Batch Confirmation Clearing")
+struct BatchConfirmationClearingTests {
+  @MainActor
+  @Test func clearsPendingBatchTargetsBeforeAwaitingExecution() async {
+    final class SuspendingBatchStore: ContactStoreProviding, @unchecked Sendable {
+      private let lock = NSLock()
+      var records: [StreamedContactRecord] = []
+      var mergeCallCount = 0
+      var deleteCallCount = 0
+      private var mergeStarted: CheckedContinuation<Void, Never>?
+      private var mergeResume: CheckedContinuation<Void, Never>?
+      private var mergeReleased = false
+      private var deleteStarted: CheckedContinuation<Void, Never>?
+      private var deleteResume: CheckedContinuation<Void, Never>?
+      private var deleteReleased = false
+
+      func authorizationStatus() -> CNAuthorizationStatus {
+        return .authorized
+      }
+
+      func requestAccess() async throws -> Bool {
+        return true
+      }
+
+      func fetchContacts() -> AsyncStream<Contact> {
+        return AsyncStream { continuation in
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        let snapshot = lock.withLock {
+          return records
+        }
+        return AsyncStream { continuation in
+          for record in snapshot {
+            continuation.yield(record)
+          }
+
+          continuation.finish()
+        }
+      }
+
+      func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
+        return nil
+      }
+
+      func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+        return contacts.map { contact in
+          return DeletedContactUndoSnapshot(
+            contact: contact,
+            imageData: nil,
+            containerIdentifier: nil,
+            groupIdentifiers: []
+          )
+        }
+      }
+
+      func fetchGroupIdentifiers(
+        forContactIdentifiers identifiers: Set<String>
+      ) async -> [String: Set<String>] {
+        return [:]
+      }
+
+      func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+        return nil
+      }
+
+      func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+        return [:]
+      }
+
+      func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func waitUntilMergeStarts() async {
+        await withCheckedContinuation { continuation in
+          let started = lock.withLock { () -> Bool in
+            if mergeCallCount > 0 {
+              return true
+            } else {
+              mergeStarted = continuation
+              return false
+            }
+          }
+          if started {
+            continuation.resume()
+          }
+        }
+      }
+
+      func releaseMerge() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          mergeReleased = true
+          let continuation = mergeResume
+          mergeResume = nil
+          return continuation
+        }
+        pending?.resume()
+      }
+
+      func waitUntilDeleteStarts() async {
+        await withCheckedContinuation { continuation in
+          let started = lock.withLock { () -> Bool in
+            if deleteCallCount > 0 {
+              return true
+            } else {
+              deleteStarted = continuation
+              return false
+            }
+          }
+          if started {
+            continuation.resume()
+          }
+        }
+      }
+
+      func releaseDelete() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          deleteReleased = true
+          let continuation = deleteResume
+          deleteResume = nil
+          return continuation
+        }
+        pending?.resume()
+      }
+
+      func mergeDuplicateGroups(
+        _ operations: [DuplicateMergeOperation]
+      ) async -> SaveOperationResult {
+        let shouldSuspend = lock.withLock { () -> Bool in
+          mergeCallCount += 1
+          let waiter = mergeStarted
+          mergeStarted = nil
+          waiter?.resume()
+          if mergeCallCount == 1 && !mergeReleased {
+            return true
+          } else {
+            return false
+          }
+        }
+
+        if shouldSuspend {
+          await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock { () -> Bool in
+              if mergeReleased {
+                return true
+              } else {
+                mergeResume = continuation
+                return false
+              }
+            }
+            if resumeNow {
+              continuation.resume()
+            }
+          }
+        }
+
+        return SaveOperationResult(
+          succeededCount: operations.count,
+          failedCount: 0,
+          succeededIdentifiers: Set(operations.map(\.survivorIdentifier))
+        )
+      }
+
+      func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+        let shouldSuspend = lock.withLock { () -> Bool in
+          deleteCallCount += 1
+          let waiter = deleteStarted
+          deleteStarted = nil
+          waiter?.resume()
+          if deleteCallCount == 1 && !deleteReleased {
+            return true
+          } else {
+            return false
+          }
+        }
+
+        if shouldSuspend {
+          await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock { () -> Bool in
+              if deleteReleased {
+                return true
+              } else {
+                deleteResume = continuation
+                return false
+              }
+            }
+            if resumeNow {
+              continuation.resume()
+            }
+          }
+        }
+
+        return SaveOperationResult(
+          succeededCount: contacts.count,
+          failedCount: 0,
+          succeededIdentifiers: Set(contacts.map(\.identifier))
+        )
+      }
+    }
+
+    let dupA = makeTestCNContact(
+      givenName: "Jamie",
+      familyName: "Rivera",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550100")]
+    )
+    let dupB = makeTestCNContact(
+      givenName: "Jamie",
+      familyName: "Rivera",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550100")]
+    )
+    let ghost = makeTestCNContact()
+
+    let store = SuspendingBatchStore()
+    store.records = [
+      .phoneEntry(
+        Contact(
+          deviceContact: dupA,
+          devicePhoneNumber: dupA.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: dupB,
+          devicePhoneNumber: dupB.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+      .phonelessContact(ghost),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let mergeSnapshot = viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(!mergeSnapshot.isEmpty)
+    #expect(!viewModel.pendingBatchMergeTargets.isEmpty)
+
+    let mergeTask = Task {
+      await viewModel.confirmPendingBatchDuplicateMerge()
+    }
+    await store.waitUntilMergeStarts()
+    #expect(viewModel.pendingBatchMergeTargets.isEmpty)
+    store.releaseMerge()
+    await mergeTask.value
+
+    let deleteSnapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
+    #expect(!deleteSnapshot.isEmpty)
+    #expect(!viewModel.pendingBatchIncompleteTargets.isEmpty)
+
+    let deleteTask = Task {
+      await viewModel.confirmPendingBatchIncompleteRemoval()
+    }
+    await store.waitUntilDeleteStarts()
+    #expect(viewModel.pendingBatchIncompleteTargets.isEmpty)
+    store.releaseDelete()
+    await deleteTask.value
+  }
+}
