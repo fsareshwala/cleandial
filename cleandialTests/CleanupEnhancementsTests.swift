@@ -38826,6 +38826,61 @@ struct DisjointNationalPhoneMatchingTests {
     )
     #expect(localGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
   }
+
+  @Test func collidingPhoneSelectionKeysAreDisambiguatedAndIndividuallyToggleable() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    let cardA = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Tan",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "9123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@tan.example")]
+    )
+    let cardB = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Tan",
+      phones: [(label: CNLabelHome, value: "9123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@tan.example")]
+    )
+
+    let group = try #require(
+      DuplicateDetector.detectGroups(
+        from: [cardA, cardB],
+        defaultRegionCode: "SG",
+        pinnedRegionCodes: ["HK"],
+        phoneNumberUtility: utility
+      ).first
+    )
+    let phones = group.mergedPreview.phones
+    #expect(phones.count == 2)
+    #expect(phones[0].selectionKey != phones[1].selectionKey)
+    #expect(phones[1].selectionKey.hasPrefix("\(phones[0].selectionKey)#dup:"))
+
+    var excludeFirst = group.customization
+    excludeFirst.excludedPhoneKeys = [phones[0].selectionKey]
+    let afterFirstExcluded = ContactMerger.rebuildDuplicateGroup(
+      group,
+      with: excludeFirst,
+      defaultRegionCode: "SG",
+      pinnedRegionCodes: ["HK"],
+      phoneNumberUtility: utility
+    )
+    #expect(afterFirstExcluded.mergedPreview.phones[0].isIncluded == false)
+    #expect(afterFirstExcluded.mergedPreview.phones[1].isIncluded == true)
+    #expect(afterFirstExcluded.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
+
+    var excludeSecond = group.customization
+    excludeSecond.excludedPhoneKeys = [phones[1].selectionKey]
+    let afterSecondExcluded = ContactMerger.rebuildDuplicateGroup(
+      group,
+      with: excludeSecond,
+      defaultRegionCode: "SG",
+      pinnedRegionCodes: ["HK"],
+      phoneNumberUtility: utility
+    )
+    #expect(afterSecondExcluded.mergedPreview.phones[0].isIncluded == true)
+    #expect(afterSecondExcluded.mergedPreview.phones[1].isIncluded == false)
+    #expect(afterSecondExcluded.mergeOperation.survivorMutableContact.phoneNumbers.count == 1)
+  }
 }
 
 @Suite("Unified Survivor Group Fallback")

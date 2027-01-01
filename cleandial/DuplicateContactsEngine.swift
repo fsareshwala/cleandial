@@ -7824,7 +7824,26 @@ enum ContactMerger {
 
     // 8. Apply user field-exclusion toggles (safeguarding against removing every phone and email)
     // and build UI-ready MergedContactPreview off the main thread!
-    let phoneSelectionKeys = mergedPhoneRecords.map(\.dedupKey)
+    // Disambiguate colliding `dedupKey`s so ambiguous/local-only retained rows stay individually
+    // toggleable in the merge preview.
+    var usedPhoneKeys: Set<String> = []
+    usedPhoneKeys.reserveCapacity(mergedPhoneRecords.count)
+    let phoneSelectionKeys: [String] = mergedPhoneRecords.map { record in
+      let baseKey = record.dedupKey
+      if usedPhoneKeys.insert(baseKey).inserted {
+        return baseKey
+      }
+
+      var occurrence = 2
+      while true {
+        let candidate = "\(baseKey)#dup:\(occurrence)"
+        if usedPhoneKeys.insert(candidate).inserted {
+          return candidate
+        }
+
+        occurrence += 1
+      }
+    }
     let emailSelectionKeys = mergedEmails.map {
       CountryCodeResolver.cleanEmailOrURLString(String($0.value)).lowercased()
     }
