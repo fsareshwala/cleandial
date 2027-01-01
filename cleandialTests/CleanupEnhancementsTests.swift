@@ -38160,3 +38160,134 @@ struct NonZeroZeroIDDCompetingCandidatesTests {
     #expect(competing.map(\.e164) == ["+441144960123"])
   }
 }
+
+@Suite("Card Polish Change Signature Framing")
+struct CardPolishChangeSignatureFramingTests {
+  @Test func framesFullChangeListAndDelimitersWithoutCollisions() throws {
+    let utility = PhoneNumberUtility()
+
+    // 1. Duplicate emails with different values must produce distinct signatures and ignore digests.
+    let dupEmailCardA = makeTestCNContact(
+      givenName: "Dana",
+      familyName: "Lee",
+      emails: [
+        (label: CNLabelWork, value: "dana@one.example"),
+        (label: CNLabelHome, value: "DANA@one.example"),
+      ]
+    )
+    let dupEmailCardB = makeTestCNContact(
+      givenName: "Dana",
+      familyName: "Lee",
+      emails: [
+        (label: CNLabelWork, value: "dana@two.example"),
+        (label: CNLabelHome, value: "DANA@two.example"),
+      ]
+    )
+    let dupItemA = try #require(
+      CardPolishEngine.detectItems(
+        from: [dupEmailCardA],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      ).first
+    )
+    let dupItemB = try #require(
+      CardPolishEngine.detectItems(
+        from: [dupEmailCardB],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(dupItemA.changeSignature != dupItemB.changeSignature)
+    #expect(
+      IgnoredSuggestionsStore.makeDigest(
+        category: .cardPolish,
+        targetID: "same-id",
+        signature: dupItemA.changeSignature
+      )
+        != IgnoredSuggestionsStore.makeDigest(
+          category: .cardPolish,
+          targetID: "same-id",
+          signature: dupItemB.changeSignature
+        )
+    )
+
+    // 2. Editing a 2nd phone label/value change must produce a distinct signature and digest.
+    let twoPhonesA = makeTestCNContact(
+      givenName: "Sam",
+      familyName: "Park",
+      phones: [
+        (label: CNLabelOther, value: "+44 20 7946 0958"),
+        (label: "  a:b->c|d  ", value: "+44 20 7946 0959"),
+      ]
+    )
+    let twoPhonesB = makeTestCNContact(
+      givenName: "Sam",
+      familyName: "Park",
+      phones: [
+        (label: CNLabelOther, value: "+44 20 7946 0958"),
+        (label: "  a:b->c|e  ", value: "+44 20 7946 0959"),
+      ]
+    )
+    let phoneItemA = try #require(
+      CardPolishEngine.detectItems(
+        from: [twoPhonesA],
+        defaultRegionCode: "GB",
+        phoneNumberUtility: utility
+      ).first
+    )
+    let phoneItemB = try #require(
+      CardPolishEngine.detectItems(
+        from: [twoPhonesB],
+        defaultRegionCode: "GB",
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(phoneItemA.changeSignature != phoneItemB.changeSignature)
+    #expect(phoneItemA.changeSignature.contains("12:  a:b->c|d  "))
+    #expect(
+      IgnoredSuggestionsStore.makeDigest(
+        category: .cardPolish,
+        targetID: "same-id",
+        signature: phoneItemA.changeSignature
+      )
+        != IgnoredSuggestionsStore.makeDigest(
+          category: .cardPolish,
+          targetID: "same-id",
+          signature: phoneItemB.changeSignature
+        )
+    )
+
+    // 3. Boundary-swap with embedded delimiters must never collide across items.
+    let swapA = makeTestCNContact(
+      givenName: "Jo",
+      familyName: "Kim",
+      phones: [
+        (label: " a:b->c ", value: "+44 20 7946 0958"),
+        (label: " d ", value: "+44 20 7946 0959"),
+      ]
+    )
+    let swapB = makeTestCNContact(
+      givenName: "Jo",
+      familyName: "Kim",
+      phones: [
+        (label: " a:b ", value: "+44 20 7946 0958"),
+        (label: " c->d ", value: "+44 20 7946 0959"),
+      ]
+    )
+    let swapItemA = try #require(
+      CardPolishEngine.detectItems(
+        from: [swapA],
+        defaultRegionCode: "GB",
+        phoneNumberUtility: utility
+      ).first
+    )
+    let swapItemB = try #require(
+      CardPolishEngine.detectItems(
+        from: [swapB],
+        defaultRegionCode: "GB",
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(swapItemA.changeSignature != swapItemB.changeSignature)
+  }
+}

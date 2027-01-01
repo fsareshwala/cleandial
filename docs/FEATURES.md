@@ -347,7 +347,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
 ### 11. Card Polish (Same-Card Duplicates, Smart Label Upgrades & Name/Email Hygiene)
 
 - `Card Polish` runs `CardPolishEngine` (`CardPolishRowView`, `Ready to Polish` vs. `Needs Review`
-  `"Verify multi-word name split"`, `<= 3` pills), saving via `"Polish N Contacts"` →
+  `"Verify multi-word name split"`, `<= 3` pills, length-prefixed `changeSignature` framing
+  `confidence`, all `changes`, and full before/after lists for changed phones/emails/names/orgs),
+  saving via `"Polish N Contacts"` →
   `ContactStoreService.saveModifiedContacts(_:)`:
   - **Duplicates & blank slots:** Collapses unambiguous E.164+ext phones (explicit-`+` or `.high`;
     keeps bare strings if both bare, upgrades to `.international` + richer label with `+`; skips

@@ -179,6 +179,116 @@ enum CardPolishEngine {
     return items
   }
 
+  private static func makeChangeSignature(
+    confidence: CardPolishConfidence,
+    changes: [CardPolishChange],
+    originalContact: CNContact,
+    updatedPhones: [CNLabeledValue<CNPhoneNumber>]?,
+    updatedEmails: [CNLabeledValue<NSString>]?,
+    nameOutcome: NamePolishOutcome
+  ) -> String {
+    func atom(_ value: String) -> String {
+      return IncompleteCardsEngine.encodeSignatureAtom(value)
+    }
+
+    let confidenceToken: String
+    if confidence == .high {
+      confidenceToken = "high"
+    } else {
+      confidenceToken = "needsReview"
+    }
+
+    var tokens: [String] = ["polish-v2", atom(confidenceToken)]
+    tokens.append("changes=\(changes.count)")
+    for change in changes {
+      tokens.append(
+        "c=\(atom(change.id)),\(atom(change.badge)),\(atom(change.beforeSummary)),\(atom(change.afterSummary))"
+      )
+    }
+
+    if let updatedPhones {
+      let beforePhones: [CNLabeledValue<CNPhoneNumber>]
+      if originalContact.isKeyAvailable(CNContactPhoneNumbersKey) {
+        beforePhones = originalContact.phoneNumbers
+      } else {
+        beforePhones = []
+      }
+
+      tokens.append("phonesBefore=\(beforePhones.count)")
+      for entry in beforePhones {
+        tokens.append("pb=\(atom(entry.label ?? "")),\(atom(entry.value.stringValue))")
+      }
+
+      tokens.append("phonesAfter=\(updatedPhones.count)")
+      for entry in updatedPhones {
+        tokens.append("pa=\(atom(entry.label ?? "")),\(atom(entry.value.stringValue))")
+      }
+    }
+
+    if let updatedEmails {
+      let beforeEmails: [CNLabeledValue<NSString>]
+      if originalContact.isKeyAvailable(CNContactEmailAddressesKey) {
+        beforeEmails = originalContact.emailAddresses
+      } else {
+        beforeEmails = []
+      }
+
+      tokens.append("emailsBefore=\(beforeEmails.count)")
+      for entry in beforeEmails {
+        tokens.append("eb=\(atom(entry.label ?? "")),\(atom(String(entry.value)))")
+      }
+
+      tokens.append("emailsAfter=\(updatedEmails.count)")
+      for entry in updatedEmails {
+        tokens.append("ea=\(atom(entry.label ?? "")),\(atom(String(entry.value)))")
+      }
+    }
+
+    if nameOutcome.didChangePersonName {
+      let origGiven: String
+      if originalContact.isKeyAvailable(CNContactGivenNameKey) {
+        origGiven = originalContact.givenName
+      } else {
+        origGiven = ""
+      }
+
+      let origMiddle: String
+      if originalContact.isKeyAvailable(CNContactMiddleNameKey) {
+        origMiddle = originalContact.middleName
+      } else {
+        origMiddle = ""
+      }
+
+      let origFamily: String
+      if originalContact.isKeyAvailable(CNContactFamilyNameKey) {
+        origFamily = originalContact.familyName
+      } else {
+        origFamily = ""
+      }
+
+      tokens.append(
+        "nameBefore=\(atom(origGiven)),\(atom(origMiddle)),\(atom(origFamily))"
+      )
+      tokens.append(
+        "nameAfter=\(atom(nameOutcome.casedGiven)),\(atom(nameOutcome.casedMiddle)),\(atom(nameOutcome.casedFamily))"
+      )
+    }
+
+    if nameOutcome.didChangeOrg {
+      let origOrg: String
+      if originalContact.isKeyAvailable(CNContactOrganizationNameKey) {
+        origOrg = originalContact.organizationName
+      } else {
+        origOrg = ""
+      }
+
+      tokens.append("orgBefore=\(atom(origOrg))")
+      tokens.append("orgAfter=\(atom(nameOutcome.newOrg))")
+    }
+
+    return tokens.joined(separator: "|")
+  }
+
   private struct NamePolishOutcome {
     let changes: [CardPolishChange]
     let didChange: Bool
@@ -293,8 +403,14 @@ enum CardPolishEngine {
       initiallyChecked = true
     }
 
-    let signature = changes.map { "\($0.badge):\($0.beforeSummary)->\($0.afterSummary)" }
-      .joined(separator: "|")
+    let signature = makeChangeSignature(
+      confidence: confidence,
+      changes: changes,
+      originalContact: contact,
+      updatedPhones: updatedPhonesToApply,
+      updatedEmails: updatedEmailsToApply,
+      nameOutcome: nameOutcome
+    )
 
     return CardPolishItem(
       id: contact.identifier,
@@ -2143,7 +2259,7 @@ enum IncompleteCardsEngine {
     return nil
   }
 
-  private static func encodeSignatureAtom(_ value: String) -> String {
+  fileprivate static func encodeSignatureAtom(_ value: String) -> String {
     return "\(value.utf8.count):\(value)"
   }
 
