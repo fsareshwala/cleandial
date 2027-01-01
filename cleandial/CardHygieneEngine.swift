@@ -594,18 +594,20 @@ enum CardPolishEngine {
             safeRegion: safeRegion,
             phoneNumberUtility: phoneNumberUtility
           )
-        } else if let typedParsed = try? phoneNumberUtility.parse(
-          CountryCodeResolver.normalizeExtensionForParsing(
-            sanitized,
-            phoneNumberUtility: phoneNumberUtility
+        } else if info.parsed != nil,
+          let typedParsed = try? phoneNumberUtility.parse(
+            CountryCodeResolver.normalizeExtensionForParsing(
+              sanitized,
+              phoneNumberUtility: phoneNumberUtility
+            ),
+            withRegion: safeRegion,
+            ignoreType: false
           ),
-          withRegion: safeRegion,
-          ignoreType: false
-        ),
           CountryCodeResolver.isValidExplicitPlusParse(
             typedParsed,
             forSanitized: sanitized,
-            phoneNumberUtility: phoneNumberUtility
+            phoneNumberUtility: phoneNumberUtility,
+            preferStoredRegionID: true
           )
         {
           effectiveParsed = typedParsed
