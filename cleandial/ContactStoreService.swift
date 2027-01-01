@@ -1380,7 +1380,10 @@ struct ContactStoreService: ContactStoreProviding {
       if let groupMembershipSnapshot {
         groupsByContactID = groupMembershipSnapshot.groupsByContactID
       } else {
-        groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
+        groupsByContactID = Self.loadGroupsByContactIdentifier(
+          from: store,
+          isCancelled: isCancelled
+        )
       }
 
       var succeeded = 0
@@ -1452,12 +1455,36 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return ContactGroupMembershipSnapshot?.none
+      }
+
+      let isCancelled: () -> Bool = {
+        return cancellationFlag.isCancelled || Task.isCancelled
+      }
       let store = CNContactStore()
-      return ContactGroupMembershipSnapshot(
-        groupsByContactID: Self.loadGroupsByContactIdentifier(from: store)
+      let groupsByContactID = Self.loadGroupsByContactIdentifier(
+        from: store,
+        isCancelled: isCancelled
       )
-    }.value
+      if isCancelled() {
+        return ContactGroupMembershipSnapshot?.none
+      }
+
+      return ContactGroupMembershipSnapshot(groupsByContactID: groupsByContactID)
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
@@ -1483,7 +1510,12 @@ struct ContactStoreService: ContactStoreProviding {
       if let groupMembershipSnapshot {
         groupsByContactID = groupMembershipSnapshot.groupsByContactID
       } else {
-        groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
+        groupsByContactID = Self.loadGroupsByContactIdentifier(
+          from: store,
+          isCancelled: {
+            return cancellationFlag.isCancelled || Task.isCancelled
+          }
+        )
       }
 
       if cancellationFlag.isCancelled || Task.isCancelled {
@@ -1939,7 +1971,12 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       let store = CNContactStore()
-      let groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
+      let groupsByContactID = Self.loadGroupsByContactIdentifier(
+        from: store,
+        isCancelled: {
+          return cancellationFlag.isCancelled || Task.isCancelled
+        }
+      )
       var result: [String: Set<String>] = [:]
       for identifier in identifiers {
         if cancellationFlag.isCancelled || Task.isCancelled {
@@ -4515,15 +4552,69 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   private static func loadGroupsByContactIdentifier(
-    from store: CNContactStore
+    from store: CNContactStore,
+    isCancelled: @escaping () -> Bool = {
+      return false
+    }
   ) -> [String: [CNGroup]] {
-    guard let allGroups = try? store.groups(matching: nil), !allGroups.isEmpty else {
+    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    return loadGroupsByContactIdentifier(
+      isCancelled: isCancelled,
+      fetchAllGroups: {
+        return try? store.groups(matching: nil)
+      },
+      fetchUnifiedMemberIDs: { group in
+        let predicate = CNContact.predicateForContactsInGroup(withIdentifier: group.identifier)
+        guard
+          let unifiedMembers = try? store.unifiedContacts(
+            matching: predicate,
+            keysToFetch: idOnlyKeys
+          )
+        else {
+          return nil
+        }
+
+        return unifiedMembers.map(\.identifier)
+      },
+      enumerateConstituentMemberIDs: { group, visit in
+        let predicate = CNContact.predicateForContactsInGroup(withIdentifier: group.identifier)
+        let constituentRequest = CNContactFetchRequest(keysToFetch: idOnlyKeys)
+        constituentRequest.unifyResults = false
+        constituentRequest.predicate = predicate
+        try? store.enumerateContacts(with: constituentRequest) { member, stop in
+          if isCancelled() {
+            stop.pointee = true
+            return
+          }
+
+          autoreleasepool {
+            if !visit(member.identifier) {
+              stop.pointee = true
+            }
+          }
+        }
+      }
+    )
+  }
+
+  static func loadGroupsByContactIdentifier(
+    isCancelled: @escaping () -> Bool = {
+      return false
+    },
+    fetchAllGroups: () -> [CNGroup]?,
+    fetchUnifiedMemberIDs: (CNGroup) -> [String]?,
+    enumerateConstituentMemberIDs: (CNGroup, (String) -> Bool) -> Void
+  ) -> [String: [CNGroup]] {
+    if isCancelled() {
+      return [:]
+    }
+
+    guard let allGroups = fetchAllGroups(), !allGroups.isEmpty else {
       return [:]
     }
 
     var mapping: [String: [CNGroup]] = [:]
     var seenGroupIDsByContactID: [String: Set<String>] = [:]
-    let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
 
     func recordGroup(_ group: CNGroup, for contactID: String) {
       if seenGroupIDsByContactID[contactID, default: []].insert(group.identifier).inserted {
@@ -4532,25 +4623,37 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     for group in allGroups {
-      let predicate = CNContact.predicateForContactsInGroup(withIdentifier: group.identifier)
+      if isCancelled() {
+        return [:]
+      }
+
       autoreleasepool {
-        if let unifiedMembers = try? store.unifiedContacts(
-          matching: predicate,
-          keysToFetch: idOnlyKeys
-        ) {
-          for member in unifiedMembers {
-            recordGroup(group, for: member.identifier)
+        if let unifiedMemberIDs = fetchUnifiedMemberIDs(group) {
+          for memberID in unifiedMemberIDs {
+            if isCancelled() {
+              return
+            }
+
+            recordGroup(group, for: memberID)
           }
         }
       }
 
-      let constituentRequest = CNContactFetchRequest(keysToFetch: idOnlyKeys)
-      constituentRequest.unifyResults = false
-      constituentRequest.predicate = predicate
-      try? store.enumerateContacts(with: constituentRequest) { member, _ in
-        autoreleasepool {
-          recordGroup(group, for: member.identifier)
+      if isCancelled() {
+        return [:]
+      }
+
+      enumerateConstituentMemberIDs(group) { memberID in
+        if isCancelled() {
+          return false
         }
+
+        recordGroup(group, for: memberID)
+        return true
+      }
+
+      if isCancelled() {
+        return [:]
       }
     }
 

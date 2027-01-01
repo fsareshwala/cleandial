@@ -40930,6 +40930,16 @@ struct DetachedStoreOperationCancellationTests {
     }
     let groupMap = await groupTask.value
     #expect(groupMap.isEmpty)
+
+    let groupSnapshotTask = Task {
+      withUnsafeCurrentTask { task in
+        task?.cancel()
+      }
+
+      return await service.loadGroupMembershipSnapshot()
+    }
+    let groupSnapshot = await groupSnapshotTask.value
+    #expect(groupSnapshot == nil)
   }
 
   @Test func executeDuplicateMergeOperationsRespectsCancellation() {
@@ -40974,6 +40984,114 @@ struct DetachedStoreOperationCancellationTests {
     )
     #expect(executedCount == 0)
     #expect(pairResult == .empty)
+  }
+
+  @Test func loadGroupsByContactIdentifierRespectsCancellation() {
+    let groupA = CNMutableGroup()
+    groupA.name = "A"
+    let groupB = CNMutableGroup()
+    groupB.name = "B"
+    let groupC = CNMutableGroup()
+    groupC.name = "C"
+
+    // Pre-cancelled: must return empty without touching the store.
+    var fetchAllGroupsCalled = false
+    let preCancelled = ContactStoreService.loadGroupsByContactIdentifier(
+      isCancelled: {
+        return true
+      },
+      fetchAllGroups: {
+        fetchAllGroupsCalled = true
+        return [groupA, groupB]
+      },
+      fetchUnifiedMemberIDs: { _ in
+        Issue.record("Should not fetch unified members when pre-cancelled")
+        return nil
+      },
+      enumerateConstituentMemberIDs: { _, _ in
+        Issue.record("Should not enumerate constituents when pre-cancelled")
+      }
+    )
+    #expect(preCancelled.isEmpty)
+    #expect(fetchAllGroupsCalled == false)
+
+    // Cancelled mid-enumeration inside constituent callback: stops enumerating and skips remaining groups.
+    var cancelledMidEnumeration = false
+    var visitedGroupIDsMid: [String] = []
+    var visitedMemberIDsMid: [String] = []
+    let midEnumerationResult = ContactStoreService.loadGroupsByContactIdentifier(
+      isCancelled: {
+        return cancelledMidEnumeration
+      },
+      fetchAllGroups: {
+        return [groupA, groupB, groupC]
+      },
+      fetchUnifiedMemberIDs: { group in
+        visitedGroupIDsMid.append(group.identifier)
+        return ["u-\(group.name)"]
+      },
+      enumerateConstituentMemberIDs: { group, visit in
+        let members = ["c1-\(group.name)", "c2-\(group.name)", "c3-\(group.name)"]
+        for memberID in members {
+          visitedMemberIDsMid.append(memberID)
+          if memberID == "c1-A" {
+            cancelledMidEnumeration = true
+          }
+
+          let shouldContinue = visit(memberID)
+          if !shouldContinue {
+            break
+          }
+        }
+      }
+    )
+    #expect(midEnumerationResult.isEmpty)
+    #expect(visitedGroupIDsMid == [groupA.identifier])
+    #expect(visitedMemberIDsMid == ["c1-A"])
+
+    // Cancelled after group A completes: does not advance to group B or group C.
+    var cancelledBetweenGroups = false
+    var visitedGroupIDsBetween: [String] = []
+    let betweenGroupsResult = ContactStoreService.loadGroupsByContactIdentifier(
+      isCancelled: {
+        return cancelledBetweenGroups
+      },
+      fetchAllGroups: {
+        return [groupA, groupB, groupC]
+      },
+      fetchUnifiedMemberIDs: { group in
+        visitedGroupIDsBetween.append(group.identifier)
+        return ["u-\(group.name)"]
+      },
+      enumerateConstituentMemberIDs: { group, visit in
+        _ = visit("c-\(group.name)")
+        if group.identifier == groupA.identifier {
+          cancelledBetweenGroups = true
+        }
+      }
+    )
+    #expect(betweenGroupsResult.isEmpty)
+    #expect(visitedGroupIDsBetween == [groupA.identifier])
+
+    // Uncancelled: aggregates unified and constituent memberships across all groups.
+    let completeResult = ContactStoreService.loadGroupsByContactIdentifier(
+      isCancelled: {
+        return false
+      },
+      fetchAllGroups: {
+        return [groupA, groupB]
+      },
+      fetchUnifiedMemberIDs: { group in
+        return ["u-\(group.name)", "shared"]
+      },
+      enumerateConstituentMemberIDs: { group, visit in
+        _ = visit("shared")
+        _ = visit("c-\(group.name)")
+      }
+    )
+    #expect(completeResult["u-A"]?.map(\.identifier) == [groupA.identifier])
+    #expect(completeResult["c-B"]?.map(\.identifier) == [groupB.identifier])
+    #expect(completeResult["shared"]?.map(\.identifier) == [groupA.identifier, groupB.identifier])
   }
 }
 
