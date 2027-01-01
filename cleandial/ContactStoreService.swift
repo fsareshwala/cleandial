@@ -2870,14 +2870,27 @@ struct ContactStoreService: ContactStoreProviding {
             )
           }
 
+          var sourceTargetsNeedingUnifiedLookup:
+            [(sourceTargetID: String, firstNewID: String)] = []
+          var newIDsToResolve: [String] = []
           for (sourceTargetID, firstNewID) in firstNewIDBySourceTarget
           where atomicRecreatedMap[sourceTargetID] == nil {
-            let unifiedID = backend.resolveUnifiedIdentifier(
-              forNewIdentifier: firstNewID
+            sourceTargetsNeedingUnifiedLookup.append(
+              (sourceTargetID: sourceTargetID, firstNewID: firstNewID)
             )
-            if !unifiedID.isEmpty && unifiedID != sourceTargetID {
-              atomicRecreatedMap[sourceTargetID] = unifiedID
-              mutatedIDs.insert(unifiedID)
+            newIDsToResolve.append(firstNewID)
+          }
+
+          if !newIDsToResolve.isEmpty {
+            let resolvedByNewID = backend.resolveUnifiedIdentifiers(
+              forNewIdentifiers: newIDsToResolve
+            )
+            for entry in sourceTargetsNeedingUnifiedLookup {
+              let unifiedID = resolvedByNewID[entry.firstNewID] ?? entry.firstNewID
+              if !unifiedID.isEmpty && unifiedID != entry.sourceTargetID {
+                atomicRecreatedMap[entry.sourceTargetID] = unifiedID
+                mutatedIDs.insert(unifiedID)
+              }
             }
           }
 

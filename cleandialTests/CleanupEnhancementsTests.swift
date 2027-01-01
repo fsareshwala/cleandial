@@ -33657,6 +33657,163 @@ struct DeferredThumbnailFetchTests {
     #expect(loaded[group.identifier]?.name == "Family")
   }
 
+  @Test("revertMerges batches unified identifier resolution for multiple absorbed targets")
+  func revertMergesBatchesUnifiedIdentifierLookups() {
+    final class BatchUnifiedBackend: UndoStoreBackend {
+      var storedByID: [String: CNContact] = [:]
+      var singularResolveCalls: [String] = []
+      var batchResolveCalls: [[String]] = []
+      var unifiedMap: [String: String] = [:]
+      private var nextID = 0
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedByID[identifier]
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        var result: [String: CNContact] = [:]
+        for identifier in identifiers {
+          if let contact = storedByID[identifier] {
+            result[identifier] = contact
+          }
+        }
+
+        return result
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        nextID += 1
+        let newID = "minted-\(nextID)"
+        storedByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        return newID
+      }
+
+      func addContacts(
+        _ additions: [(mutable: CNMutableContact, containerIdentifier: String?)]
+      ) throws -> [String] {
+        var minted: [String] = []
+        for addition in additions {
+          minted.append(
+            try addContact(
+              addition.mutable,
+              toContainerWithIdentifier: addition.containerIdentifier
+            )
+          )
+        }
+
+        return minted
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {}
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        return try addContacts(additions)
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        singularResolveCalls.append(firstNewID)
+        return unifiedMap[firstNewID] ?? firstNewID
+      }
+
+      func resolveUnifiedIdentifiers(forNewIdentifiers identifiers: [String]) -> [String: String] {
+        batchResolveCalls.append(identifiers)
+        var resolved: [String: String] = [:]
+        for identifier in identifiers {
+          resolved[identifier] = unifiedMap[identifier] ?? identifier
+        }
+
+        return resolved
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let survivor = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let absorbedA = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Alpha",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0102")]
+    )
+    let absorbedB = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Beta",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0103")]
+    )
+
+    let backend = BatchUnifiedBackend()
+    backend.storedByID[survivor.identifier] = survivor
+    backend.unifiedMap["minted-1"] = "unified-A"
+    backend.unifiedMap["minted-2"] = "unified-B"
+
+    let merge = MergeGroupUndoSnapshot(
+      originalSurvivor: survivor,
+      survivorTargetIdentifier: survivor.identifier,
+      originalSurvivorImageData: nil,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [
+        DeletedContactUndoSnapshot(
+          contact: absorbedA,
+          activeContactIdentifier: absorbedA.identifier,
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: [],
+          sourceTargetIdentifier: "source-target-A"
+        ),
+        DeletedContactUndoSnapshot(
+          contact: absorbedB,
+          activeContactIdentifier: absorbedB.identifier,
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: [],
+          sourceTargetIdentifier: "source-target-B"
+        ),
+      ]
+    )
+
+    let result = ContactStoreService.revertMerges([merge], in: backend)
+    #expect(result.succeededCount == 1)
+    #expect(result.failedCount == 0)
+    #expect(backend.singularResolveCalls.isEmpty)
+    #expect(backend.batchResolveCalls.count == 1)
+    #expect(Set(backend.batchResolveCalls[0]) == Set(["minted-1", "minted-2"]))
+    #expect(result.recreatedIdentifierMap["source-target-A"] == "unified-A")
+    #expect(result.recreatedIdentifierMap["source-target-B"] == "unified-B")
+  }
+
   @Test("AddressBookCountryProfile precomputes detectedRegionsSorted with deterministic tie-breaking")
   func addressBookCountryProfileDetectedRegionsSortedTieBreaking() {
     let profile = AddressBookCountryProfile(
