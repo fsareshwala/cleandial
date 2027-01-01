@@ -40314,3 +40314,35 @@ struct DetachedStoreOperationCancellationTests {
     #expect(pairResult == .empty)
   }
 }
+
+@Suite("Single-Field Person Name Qualifier Guard")
+struct SingleFieldNameQualifierGuardTests {
+  @Test func parenthesizedAndBracketedQualifiersAreNotAutoSplit() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    let qualifiedCards = [
+      makeTestCNContact(givenName: "Jane (Mom)", familyName: ""),
+      makeTestCNContact(givenName: "John (Work)", familyName: ""),
+      makeTestCNContact(givenName: "Bob [Home]", familyName: ""),
+      makeTestCNContact(givenName: "Sam ]Office[", familyName: ""),
+    ]
+
+    let qualifiedItems = CardPolishEngine.detectItems(
+      from: qualifiedCards,
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    #expect(qualifiedItems.isEmpty)
+
+    let normalCard = makeTestCNContact(givenName: "Jane Doe", familyName: "")
+    let normalItem = try #require(
+      CardPolishEngine.detectItems(
+        from: [normalCard],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(normalItem.updatedMutableContact.givenName == "Jane")
+    #expect(normalItem.updatedMutableContact.familyName == "Doe")
+    #expect(normalItem.isChecked == true)
+  }
+}

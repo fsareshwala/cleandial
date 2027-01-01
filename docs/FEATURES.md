@@ -380,7 +380,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
     keeping particle casing; 3-word `Needs Review` unchecked otherwise grouping
     `lowercaseNobiliaryParticles` (`las`/`los` added) + `compoundSurnamePrefixes`
     [`Mac`, `Mc`, `Saint`, `San`, `Santa`, `St.`/`St`] into `familyName`;
-    skips `,`/`/`/`@`, digits, CJK/Kana/Bopomofo/Hangul, org terms/`L.L.C.`/`P.L.L.C.`/`L.L.P.`/
+    skips `,`/`/`/`@`/`(`/`)`/`[`/`]`, digits, CJK/Kana/Bopomofo/Hangul, org terms/`L.L.C.`/`P.L.L.C.`/`L.L.P.`/
     `P.C.`, matching `organizationName`, honorifics, `M.D.`/`Ph.D.`/`D.D.S.`, hyphenated
     surnames).
 - **Rationale:** Cleans card clutter without churning CamelCase emails, NANP labels, initials.

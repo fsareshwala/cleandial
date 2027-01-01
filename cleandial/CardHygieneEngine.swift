@@ -1462,7 +1462,14 @@ enum CardPolishEngine {
   private static func splitSingleFieldPersonName(
     _ singleField: String
   ) -> (given: String, middle: String, family: String, requiresReview: Bool)? {
-    guard !singleField.contains(",") && !singleField.contains("/") && !singleField.contains("@")
+    guard
+      !singleField.contains(",")
+        && !singleField.contains("/")
+        && !singleField.contains("@")
+        && !singleField.contains("(")
+        && !singleField.contains(")")
+        && !singleField.contains("[")
+        && !singleField.contains("]")
     else {
       return nil
     }
