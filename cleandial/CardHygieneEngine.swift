@@ -460,12 +460,130 @@ enum CardPolishEngine {
     scanCache: ContactScanCache?
   ) -> (updatedPhones: [CNLabeledValue<CNPhoneNumber>], changes: [CardPolishChange], didChange: Bool) {
     let originals = contact.phoneNumbers
+    guard !originals.isEmpty else {
+      return ([], [], false)
+    }
+
     let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let isOrgCard: Bool
     if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
       isOrgCard = true
     } else {
       isOrgCard = false
+    }
+
+    if originals.count == 1 {
+      let entry = originals[0]
+      let raw = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.stringValue)
+      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(raw)
+      if sanitized.isEmpty {
+        return (originals, [], false)
+      }
+
+      let needsType = labelUsesPhoneNumberType(entry.label)
+      let effectiveParsed: PhoneNumber?
+      if needsType {
+        let info = analyzeCardPhone(
+          entry: entry,
+          on: contact,
+          safeRegion: safeRegion,
+          defaultRegionCode: defaultRegionCode,
+          pinnedRegionCodes: pinnedRegionCodes,
+          countryProfile: countryProfile,
+          phoneNumberUtility: phoneNumberUtility,
+          scanCache: scanCache
+        )
+        if let sanitizedPlus = info.explicitPlusSanitized, let phoneID = info.phoneID {
+          if let scanCache {
+            effectiveParsed = scanCache.typedExplicitPlusParse(
+              phoneID: phoneID,
+              sanitized: sanitizedPlus,
+              normalizedParseInput: CountryCodeResolver.normalizeExtensionForParsing(
+                sanitizedPlus,
+                phoneNumberUtility: phoneNumberUtility
+              ),
+              safeRegion: safeRegion,
+              phoneNumberUtility: phoneNumberUtility
+            )
+          } else if info.parsed != nil,
+            let typedParsed = try? phoneNumberUtility.parse(
+              CountryCodeResolver.normalizeExtensionForParsing(
+                sanitizedPlus,
+                phoneNumberUtility: phoneNumberUtility
+              ),
+              withRegion: safeRegion,
+              ignoreType: false
+            ),
+            CountryCodeResolver.isValidExplicitPlusParse(
+              typedParsed,
+              forSanitized: sanitizedPlus,
+              phoneNumberUtility: phoneNumberUtility,
+              preferStoredRegionID: true
+            )
+          {
+            effectiveParsed = typedParsed
+          } else {
+            effectiveParsed = info.parsed
+          }
+        } else {
+          effectiveParsed = info.parsed
+        }
+      } else {
+        effectiveParsed = nil
+      }
+
+      var keptPhones = originals
+      var changes: [CardPolishChange] = []
+      var didChange = false
+
+      if let upgradedLabel = suggestedUpgradedPhoneLabel(
+        currentRawLabel: entry.label,
+        parsed: effectiveParsed,
+        isOrganizationCard: isOrgCard
+      ),
+        upgradedLabel != entry.label
+      {
+        let beforeText = displayPhoneLabel(entry.label)
+        let afterText = displayPhoneLabel(upgradedLabel)
+        keptPhones[0] = entry.settingLabel(upgradedLabel)
+        changes.append(
+          CardPolishChange(
+            id: "phone-labels",
+            badge: "Label → \(afterText)",
+            beforeSummary: beforeText,
+            afterSummary: afterText
+          )
+        )
+        didChange = true
+      } else if let rawLabel = entry.label, !rawLabel.isEmpty {
+        let cleanedLabel = CountryCodeResolver.cleanEmailOrURLString(rawLabel)
+        if cleanedLabel.isEmpty {
+          keptPhones[0] = entry.settingLabel(nil)
+          changes.append(
+            CardPolishChange(
+              id: "blank-phone-labels",
+              badge: "Remove 1 blank label",
+              beforeSummary: "whitespace",
+              afterSummary: "unlabeled"
+            )
+          )
+          didChange = true
+        } else if cleanedLabel != rawLabel {
+          let afterText = displayPhoneLabel(cleanedLabel)
+          keptPhones[0] = entry.settingLabel(cleanedLabel)
+          changes.append(
+            CardPolishChange(
+              id: "phone-labels",
+              badge: "Label → \(afterText)",
+              beforeSummary: rawLabel,
+              afterSummary: afterText
+            )
+          )
+          didChange = true
+        }
+      }
+
+      return (keptPhones, changes, didChange)
     }
 
     let analyzed: [CanonicalCardPhone] = originals.map { entry in
@@ -1062,8 +1180,20 @@ enum CardPolishEngine {
   private static func polishEmails(
     _ emails: [CNLabeledValue<NSString>]
   ) -> (updatedEmails: [CNLabeledValue<NSString>], changes: [CardPolishChange], didChange: Bool) {
+    guard !emails.isEmpty else {
+      return ([], [], false)
+    }
+
     var result: [CNLabeledValue<NSString>] = []
     var indexByKey: [String: Int] = [:]
+    let trackDuplicates: Bool
+    if emails.count > 1 {
+      trackDuplicates = true
+      indexByKey.reserveCapacity(emails.count)
+    } else {
+      trackDuplicates = false
+    }
+
     var blankRemovedCount = 0
     var nonBlankCount = 0
     var duplicateCount = 0
@@ -1096,33 +1226,46 @@ enum CardPolishEngine {
         }
       }
 
-      let key = normalizedEmail.lowercased()
-      if let existingIdx = indexByKey[key] {
-        duplicateCount += 1
-        let existing = result[existingIdx]
-        let existingVal = String(existing.value)
-        let preferredVal: String
-        if isAllUppercaseEmail(existingVal) || existingVal == normalizedEmail.uppercased() {
-          preferredVal = normalizedEmail.lowercased()
-        } else if normalizedEmail == normalizedEmail.lowercased() && existingVal != normalizedEmail {
-          preferredVal = normalizedEmail
-        } else {
-          preferredVal = existingVal
-        }
+      if trackDuplicates {
+        let key = normalizedEmail.lowercased()
+        if let existingIdx = indexByKey[key] {
+          duplicateCount += 1
+          let existing = result[existingIdx]
+          let existingVal = String(existing.value)
+          let preferredVal: String
+          if isAllUppercaseEmail(existingVal) || existingVal == normalizedEmail.uppercased() {
+            preferredVal = normalizedEmail.lowercased()
+          } else if normalizedEmail == normalizedEmail.lowercased()
+            && existingVal != normalizedEmail
+          {
+            preferredVal = normalizedEmail
+          } else {
+            preferredVal = existingVal
+          }
 
-        let existingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
-          existing.label ?? ""
-        ).isEmpty
-        let incomingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
-          entry.label ?? ""
-        ).isEmpty
-        if existingLabelEmpty && !incomingLabelEmpty {
-          result[existingIdx] = existing.settingLabel(entry.label, value: preferredVal as NSString)
-        } else if preferredVal != existingVal {
-          result[existingIdx] = existing.settingValue(preferredVal as NSString)
+          let existingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
+            existing.label ?? ""
+          ).isEmpty
+          let incomingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
+            entry.label ?? ""
+          ).isEmpty
+          if existingLabelEmpty && !incomingLabelEmpty {
+            result[existingIdx] = existing.settingLabel(
+              entry.label,
+              value: preferredVal as NSString
+            )
+          } else if preferredVal != existingVal {
+            result[existingIdx] = existing.settingValue(preferredVal as NSString)
+          }
+        } else {
+          indexByKey[key] = result.count
+          if normalizedEmail != raw {
+            result.append(entry.settingValue(normalizedEmail as NSString))
+          } else {
+            result.append(entry)
+          }
         }
       } else {
-        indexByKey[key] = result.count
         if normalizedEmail != raw {
           result.append(entry.settingValue(normalizedEmail as NSString))
         } else {
@@ -1620,6 +1763,10 @@ enum CardPolishEngine {
       CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(token)
     )
     let trimmedUpper = cleaned.trimmingCharacters(in: .punctuationCharacters).uppercased()
+    return isPreservedUppercaseStrippedToken(trimmedUpper)
+  }
+
+  private static func isPreservedUppercaseStrippedToken(_ trimmedUpper: String) -> Bool {
     if preservedUppercaseShortTokens.contains(trimmedUpper) {
       return true
     }
@@ -1918,7 +2065,7 @@ enum CardPolishEngine {
       .uppercased()
     let strippedLower = strippedUpper.lowercased()
     if allUpper {
-      if isPreservedUppercaseToken(word) {
+      if isPreservedUppercaseStrippedToken(strippedUpper) {
         return word
       }
 
@@ -2126,53 +2273,63 @@ enum IncompleteCardsEngine {
     thumbnailDigestProvider: ((Set<String>) -> [String: String])? = nil
   ) -> [IncompleteCardItem] {
     var items: [IncompleteCardItem] = []
+    let hasThumbnailProvider: Bool
+    if thumbnailDigestProvider != nil || thumbnailDataProvider != nil {
+      hasThumbnailProvider = true
+    } else {
+      hasThumbnailProvider = false
+    }
+
+    var deferredNamelessIndices: [Int] = []
+    var neededIDs: Set<String> = []
 
     for contact in contacts {
-      if let item = classifyContact(contact) {
+      if let item = classifyContact(contact, deferNamelessSignature: hasThumbnailProvider) {
+        if hasThumbnailProvider && item.kind == .namelessContact && item.stateSignature.isEmpty {
+          deferredNamelessIndices.append(items.count)
+          neededIDs.insert(item.id)
+        }
+
         items.append(item)
       }
     }
 
-    if thumbnailDigestProvider != nil || thumbnailDataProvider != nil {
-      var neededIDs: Set<String> = []
-      for item in items where item.kind == .namelessContact {
-        if ContactStoreService.needsThumbnailFetch(for: item.contact) {
-          neededIDs.insert(item.id)
-        }
+    if !neededIDs.isEmpty {
+      let hydratedThumbnailDigests: [String: String]
+      if let thumbnailDigestProvider {
+        hydratedThumbnailDigests = thumbnailDigestProvider(neededIDs)
+      } else if let thumbnailDataProvider {
+        let hydratedThumbnails = thumbnailDataProvider(neededIDs)
+        hydratedThumbnailDigests = DuplicateGroup.makeThumbnailDigests(from: hydratedThumbnails)
+      } else {
+        hydratedThumbnailDigests = [:]
       }
 
-      if !neededIDs.isEmpty {
-        let hydratedThumbnailDigests: [String: String]
-        if let thumbnailDigestProvider {
-          hydratedThumbnailDigests = thumbnailDigestProvider(neededIDs)
-        } else if let thumbnailDataProvider {
-          let hydratedThumbnails = thumbnailDataProvider(neededIDs)
-          hydratedThumbnailDigests = DuplicateGroup.makeThumbnailDigests(from: hydratedThumbnails)
+      for index in deferredNamelessIndices {
+        let item = items[index]
+        let thumbDigest: String?
+        if let candidate = hydratedThumbnailDigests[item.id], !candidate.isEmpty {
+          thumbDigest = candidate
         } else {
-          hydratedThumbnailDigests = [:]
+          thumbDigest = nil
         }
 
-        for index in items.indices where items[index].kind == .namelessContact {
-          let item = items[index]
-          if let thumbDigest = hydratedThumbnailDigests[item.id], !thumbDigest.isEmpty {
-            let signature = makeNamelessStateSignature(
-              for: item.contact,
-              primaryPoint: item.displayTitle,
-              hydratedThumbnailDigest: thumbDigest
-            )
-            items[index] = IncompleteCardItem(
-              id: item.id,
-              contact: item.contact,
-              kind: item.kind,
-              displayTitle: item.displayTitle,
-              detailSummary: item.detailSummary,
-              initials: item.initials,
-              avatarColorIndex: item.avatarColorIndex,
-              stateSignature: signature,
-              isChecked: item.isChecked
-            )
-          }
-        }
+        let signature = makeNamelessStateSignature(
+          for: item.contact,
+          primaryPoint: item.displayTitle,
+          hydratedThumbnailDigest: thumbDigest
+        )
+        items[index] = IncompleteCardItem(
+          id: item.id,
+          contact: item.contact,
+          kind: item.kind,
+          displayTitle: item.displayTitle,
+          detailSummary: item.detailSummary,
+          initials: item.initials,
+          avatarColorIndex: item.avatarColorIndex,
+          stateSignature: signature,
+          isChecked: item.isChecked
+        )
       }
     }
 
@@ -2203,7 +2360,10 @@ enum IncompleteCardsEngine {
     }
   }
 
-  private static func classifyContact(_ contact: CNContact) -> IncompleteCardItem? {
+  private static func classifyContact(
+    _ contact: CNContact,
+    deferNamelessSignature: Bool = false
+  ) -> IncompleteCardItem? {
     let hasAnyIdentity = hasAnyPersonName(contact) || hasAnyOrganizationInfo(contact)
     let hasPhoneOrEmail = hasAnyNonEmptyPhone(contact) || hasAnyNonEmptyEmail(contact)
     let hasAnyReachability: Bool
@@ -2243,7 +2403,13 @@ enum IncompleteCardsEngine {
         summary = "Tap Edit to add a name, or select to remove"
       }
 
-      let signature = makeNamelessStateSignature(for: contact, primaryPoint: primaryPoint)
+      let signature: String
+      if deferNamelessSignature && ContactStoreService.needsThumbnailFetch(for: contact) {
+        signature = ""
+      } else {
+        signature = makeNamelessStateSignature(for: contact, primaryPoint: primaryPoint)
+      }
+
       return IncompleteCardItem(
         id: contact.identifier,
         contact: contact,

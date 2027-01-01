@@ -5508,19 +5508,24 @@ final class ContactListViewModel {
   nonisolated private static func makeCountrySearchDocument(
     for item: CountryCodeItem
   ) -> PreparedSearchDocument {
-    let region = item.selectedCandidate.regionCode
-    let countryName = CountryCatalog.localizedName(for: region)
+    let selectedRegion = item.selectedCandidate.regionCode
+    let selectedCallingCode = item.selectedCandidate.callingCode
+    let countryName = CountryCatalog.localizedName(for: selectedRegion)
     var fields: [String] = [
       item.contact.name,
       item.contact.phoneNumber,
       item.formattedReplacement(),
       item.contact.phoneNumberLabel,
-      region,
+      selectedRegion,
       countryName,
-      "+\(item.selectedCandidate.callingCode)",
+      "+\(selectedCallingCode)",
       item.selectedCandidate.reason,
     ]
     for candidate in item.candidates {
+      if candidate.regionCode == selectedRegion && candidate.callingCode == selectedCallingCode {
+        continue
+      }
+
       fields.append(candidate.regionCode)
       fields.append(CountryCatalog.localizedName(for: candidate.regionCode))
       fields.append("+\(candidate.callingCode)")

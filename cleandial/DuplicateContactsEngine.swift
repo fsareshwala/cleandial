@@ -703,28 +703,29 @@ enum DuplicateDetector {
     }
 
     // 2. Build O(n) fingerprints and inverted-index hash buckets.
-    let fingerprints = uniqueContacts.map { contact in
-      makeFingerprint(
-        for: contact,
-        defaultRegionCode: normalizedDefault,
-        pinnedRegionCodes: pinnedRegionCodes,
-        countryProfile: countryProfile,
-        phoneNumberUtility: phoneNumberUtility,
-        scanCache: activeCache
-      )
-    }
-
+    var fingerprints: [ContactFingerprint] = []
+    fingerprints.reserveCapacity(uniqueContacts.count)
     var phoneBuckets: [String: [Int]] = [:]
+    phoneBuckets.reserveCapacity(uniqueContacts.count)
     var emailBuckets: [String: [Int]] = [:]
     var fullNameBuckets: [String: [Int]] = [:]
     var orgOnlyBuckets: [String: [Int]] = [:]
     var phoneticFullNameBuckets: [String: [Int]] = [:]
     var phoneticOrgOnlyBuckets: [String: [Int]] = [:]
 
-    for (index, fp) in fingerprints.enumerated() {
-      for phoneKey in fp.phoneBucketKeys {
-        phoneBuckets[phoneKey, default: []].append(index)
-      }
+    for (index, contact) in uniqueContacts.enumerated() {
+      let fp = makeFingerprint(
+        for: contact,
+        defaultRegionCode: normalizedDefault,
+        pinnedRegionCodes: pinnedRegionCodes,
+        countryProfile: countryProfile,
+        phoneNumberUtility: phoneNumberUtility,
+        scanCache: activeCache,
+        onPhoneBucketKey: { phoneKey in
+          phoneBuckets[phoneKey, default: []].append(index)
+        }
+      )
+      fingerprints.append(fp)
 
       for emailKey in fp.canonicalEmails {
         emailBuckets[emailKey, default: []].append(index)
@@ -1006,7 +1007,6 @@ enum DuplicateDetector {
     let nonGregorianBirthday: BirthdayFingerprint?
     let phones: [NormalizedPhoneRecord]
     let canonicalPhones: Set<String>
-    let phoneBucketKeys: Set<String>
     let canonicalEmails: Set<String>
   }
 
@@ -1056,7 +1056,8 @@ enum DuplicateDetector {
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility,
-    scanCache: ContactScanCache? = nil
+    scanCache: ContactScanCache? = nil,
+    onPhoneBucketKey: ((String) -> Void)? = nil
   ) -> ContactFingerprint {
     let prefix = foldAlreadyCleanedToken(
       safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
@@ -1143,10 +1144,11 @@ enum DuplicateDetector {
 
     var phones: [NormalizedPhoneRecord] = []
     var canonicalPhones: Set<String> = []
-    var phoneBucketKeys: Set<String> = []
 
     if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
-      for entry in contact.phoneNumbers {
+      let phoneNumbers = contact.phoneNumbers
+      if phoneNumbers.count == 1 {
+        let entry = phoneNumbers[0]
         let keys = canonicalPhoneKeys(
           rawPhone: entry.value.stringValue,
           on: contact,
@@ -1162,7 +1164,38 @@ enum DuplicateDetector {
           canonicalPhones.insert(record.dedupKey)
         }
 
-        phoneBucketKeys.formUnion(keys.bucketKeys)
+        if let onPhoneBucketKey {
+          for bucketKey in keys.bucketKeys {
+            onPhoneBucketKey(bucketKey)
+          }
+        }
+      } else if phoneNumbers.count > 1 {
+        phones.reserveCapacity(phoneNumbers.count)
+        var seenPhoneBucketKeys: Set<String> = []
+        for entry in phoneNumbers {
+          let keys = canonicalPhoneKeys(
+            rawPhone: entry.value.stringValue,
+            on: contact,
+            labeledPhone: entry,
+            defaultRegionCode: defaultRegionCode,
+            pinnedRegionCodes: pinnedRegionCodes,
+            countryProfile: countryProfile,
+            phoneNumberUtility: phoneNumberUtility,
+            scanCache: scanCache
+          )
+          if let record = keys.record {
+            phones.append(record)
+            canonicalPhones.insert(record.dedupKey)
+          }
+
+          if let onPhoneBucketKey {
+            for bucketKey in keys.bucketKeys {
+              if seenPhoneBucketKeys.insert(bucketKey).inserted {
+                onPhoneBucketKey(bucketKey)
+              }
+            }
+          }
+        }
       }
     }
 
@@ -1199,7 +1232,6 @@ enum DuplicateDetector {
       nonGregorianBirthday: nonGregorianBirthday,
       phones: phones,
       canonicalPhones: canonicalPhones,
-      phoneBucketKeys: phoneBucketKeys,
       canonicalEmails: canonicalEmails
     )
   }
@@ -1908,7 +1940,6 @@ enum DuplicateDetector {
       nonGregorianBirthday: fp.nonGregorianBirthday,
       phones: fp.phones,
       canonicalPhones: fp.canonicalPhones,
-      phoneBucketKeys: fp.phoneBucketKeys,
       canonicalEmails: fp.canonicalEmails
     )
   }
@@ -2706,33 +2737,36 @@ enum DuplicateDetector {
       }
     }
 
-    // Check whether high-confidence edges alone span the entire component.
-    var localIndexMap: [Int: Int] = [:]
-    for (localIdx, globalIdx) in memberIndices.enumerated() {
-      localIndexMap[globalIdx] = localIdx
-    }
-
-    var highUF = UnionFind(count: memberIndices.count)
-    for edge in edges where edge.confidence == .high {
-      if let u = localIndexMap[edge.lowIndex], let v = localIndexMap[edge.highIndex] {
-        highUF.unite(u, v)
+    if !hasConflictingNames {
+      // Check whether high-confidence edges alone span the entire component.
+      var localIndexMap: [Int: Int] = [:]
+      localIndexMap.reserveCapacity(memberIndices.count)
+      for (localIdx, globalIdx) in memberIndices.enumerated() {
+        localIndexMap[globalIdx] = localIdx
       }
-    }
 
-    let firstRoot = highUF.find(0)
-    var highEdgesSpanAll = true
-    for idx in 1..<memberIndices.count {
-      if highUF.find(idx) != firstRoot {
-        highEdgesSpanAll = false
-        break
+      var highUF = UnionFind(count: memberIndices.count)
+      for edge in edges where edge.confidence == .high {
+        if let u = localIndexMap[edge.lowIndex], let v = localIndexMap[edge.highIndex] {
+          highUF.unite(u, v)
+        }
       }
-    }
 
-    if !hasConflictingNames && highEdgesSpanAll {
-      let bestHigh = edges
-        .filter { $0.confidence == .high }
-        .max { $0.priority < $1.priority }
-      return (.high, bestHigh?.reason ?? "Same phone number")
+      let firstRoot = highUF.find(0)
+      var highEdgesSpanAll = true
+      for idx in 1..<memberIndices.count {
+        if highUF.find(idx) != firstRoot {
+          highEdgesSpanAll = false
+          break
+        }
+      }
+
+      if highEdgesSpanAll {
+        let bestHigh = edges
+          .filter { $0.confidence == .high }
+          .max { $0.priority < $1.priority }
+        return (.high, bestHigh?.reason ?? "Same phone number")
+      }
     }
 
     let bestReview = edges
@@ -3831,31 +3865,107 @@ enum ContactMerger {
       }
     }
 
+    typealias FoldedDonorPersonFields = (
+      rawGiven: String,
+      rawMiddle: String,
+      rawFamily: String,
+      prefix: String,
+      given: String,
+      middle: String,
+      family: String,
+      suffix: String,
+      prevFamily: String,
+      nickname: String
+    )
+    typealias FoldedDonorPhoneticFields = (given: String, middle: String, family: String)
+
+    var donorPersonFieldsCache: [String: FoldedDonorPersonFields] = [:]
+    var donorPhoneticFieldsCache: [String: FoldedDonorPhoneticFields] = [:]
+    var donorPhoneticOrgCache: [String: String] = [:]
+
+    func foldedDonorPersonFields(for donor: CNContact) -> FoldedDonorPersonFields {
+      if let cached = donorPersonFieldsCache[donor.identifier] {
+        return cached
+      }
+
+      let rawGiven = safeString(donor, key: CNContactGivenNameKey) { $0.givenName }
+      let rawMiddle = safeString(donor, key: CNContactMiddleNameKey) { $0.middleName }
+      let rawFamily = safeString(donor, key: CNContactFamilyNameKey) { $0.familyName }
+      let computed: FoldedDonorPersonFields = (
+        rawGiven: rawGiven,
+        rawMiddle: rawMiddle,
+        rawFamily: rawFamily,
+        prefix: foldPersonComparisonToken(
+          safeString(donor, key: CNContactNamePrefixKey) { $0.namePrefix }
+        ),
+        given: foldPersonComparisonToken(rawGiven),
+        middle: foldPersonComparisonToken(rawMiddle),
+        family: foldPersonComparisonToken(rawFamily),
+        suffix: foldPersonComparisonToken(
+          safeString(donor, key: CNContactNameSuffixKey) { $0.nameSuffix }
+        ),
+        prevFamily: foldPersonComparisonToken(
+          safeString(donor, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
+        ),
+        nickname: foldPersonComparisonToken(
+          safeString(donor, key: CNContactNicknameKey) { $0.nickname }
+        )
+      )
+      donorPersonFieldsCache[donor.identifier] = computed
+      return computed
+    }
+
+    func foldedDonorPhoneticFields(for donor: CNContact) -> FoldedDonorPhoneticFields {
+      if let cached = donorPhoneticFieldsCache[donor.identifier] {
+        return cached
+      }
+
+      let computed: FoldedDonorPhoneticFields = (
+        given: foldPhoneticToken(
+          safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
+        ),
+        middle: foldPhoneticToken(
+          safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
+        ),
+        family: foldPhoneticToken(
+          safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
+        )
+      )
+      donorPhoneticFieldsCache[donor.identifier] = computed
+      return computed
+    }
+
+    func foldedDonorPhoneticOrg(for donor: CNContact) -> String {
+      if let cached = donorPhoneticOrgCache[donor.identifier] {
+        return cached
+      }
+
+      let computed = foldPhoneticToken(
+        safeString(donor, key: CNContactPhoneticOrganizationNameKey) {
+          $0.phoneticOrganizationName
+        }
+      )
+      donorPhoneticOrgCache[donor.identifier] = computed
+      return computed
+    }
+
     func recordAcceptedPersonDonor(_ donor: CNContact) {
       if primaryPersonAnchorCard == nil {
         resetPersonCompatibilityAnchor(to: donor)
         return
       }
 
-      let dPGiven = foldPhoneticToken(
-        safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
-      )
-      let dPMiddle = foldPhoneticToken(
-        safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
-      )
-      let dPFamily = foldPhoneticToken(
-        safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
-      )
-      if acceptedPhoneticGiven.isEmpty && !dPGiven.isEmpty {
-        acceptedPhoneticGiven = dPGiven
+      let dPhonetic = foldedDonorPhoneticFields(for: donor)
+      if acceptedPhoneticGiven.isEmpty && !dPhonetic.given.isEmpty {
+        acceptedPhoneticGiven = dPhonetic.given
       }
 
-      if !didSubsumeMiddleName && acceptedPhoneticMiddle.isEmpty && !dPMiddle.isEmpty {
-        acceptedPhoneticMiddle = dPMiddle
+      if !didSubsumeMiddleName && acceptedPhoneticMiddle.isEmpty && !dPhonetic.middle.isEmpty {
+        acceptedPhoneticMiddle = dPhonetic.middle
       }
 
-      if acceptedPhoneticFamily.isEmpty && !dPFamily.isEmpty {
-        acceptedPhoneticFamily = dPFamily
+      if acceptedPhoneticFamily.isEmpty && !dPhonetic.family.isEmpty {
+        acceptedPhoneticFamily = dPhonetic.family
       }
     }
 
@@ -3918,24 +4028,17 @@ enum ContactMerger {
         mergedPersonString(key: CNContactNicknameKey) { $0.nickname }
       )
 
-      let rawDGiven = safeString(donor, key: CNContactGivenNameKey) { $0.givenName }
-      let rawDMiddle = safeString(donor, key: CNContactMiddleNameKey) { $0.middleName }
-      let rawDFamily = safeString(donor, key: CNContactFamilyNameKey) { $0.familyName }
-      let dPrefix = foldPersonComparisonToken(
-        safeString(donor, key: CNContactNamePrefixKey) { $0.namePrefix }
-      )
-      let dGiven = foldPersonComparisonToken(rawDGiven)
-      let dMiddle = foldPersonComparisonToken(rawDMiddle)
-      let dFamily = foldPersonComparisonToken(rawDFamily)
-      let dSuffix = foldPersonComparisonToken(
-        safeString(donor, key: CNContactNameSuffixKey) { $0.nameSuffix }
-      )
-      let dPrevFamily = foldPersonComparisonToken(
-        safeString(donor, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
-      )
-      let dNickname = foldPersonComparisonToken(
-        safeString(donor, key: CNContactNicknameKey) { $0.nickname }
-      )
+      let dFields = foldedDonorPersonFields(for: donor)
+      let rawDGiven = dFields.rawGiven
+      let rawDMiddle = dFields.rawMiddle
+      let rawDFamily = dFields.rawFamily
+      let dPrefix = dFields.prefix
+      let dGiven = dFields.given
+      let dMiddle = dFields.middle
+      let dFamily = dFields.family
+      let dSuffix = dFields.suffix
+      let dPrevFamily = dFields.prevFamily
+      let dNickname = dFields.nickname
 
       let targetHasAnyPersonField =
         !tPrefix.isEmpty || !tGiven.isEmpty || !tMiddle.isEmpty || !tFamily.isEmpty
@@ -3950,24 +4053,16 @@ enum ContactMerger {
             return false
           }
 
-          let dPGiven = foldPhoneticToken(
-            safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
-          )
-          let dPMiddle = foldPhoneticToken(
-            safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
-          )
-          let dPFamily = foldPhoneticToken(
-            safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
-          )
-          if !acceptedPhoneticGiven.isEmpty && dPGiven != acceptedPhoneticGiven {
+          let dPhonetic = foldedDonorPhoneticFields(for: donor)
+          if !acceptedPhoneticGiven.isEmpty && dPhonetic.given != acceptedPhoneticGiven {
             return false
           }
 
-          if !acceptedPhoneticMiddle.isEmpty && dPMiddle != acceptedPhoneticMiddle {
+          if !acceptedPhoneticMiddle.isEmpty && dPhonetic.middle != acceptedPhoneticMiddle {
             return false
           }
 
-          if !acceptedPhoneticFamily.isEmpty && dPFamily != acceptedPhoneticFamily {
+          if !acceptedPhoneticFamily.isEmpty && dPhonetic.family != acceptedPhoneticFamily {
             return false
           }
 
@@ -3983,38 +4078,22 @@ enum ContactMerger {
           || !acceptedPhoneticMiddle.isEmpty
           || !acceptedPhoneticFamily.isEmpty
         if hasAcceptedPhoneticPerson {
-          let dPGiven = foldPhoneticToken(
-            safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
-          )
-          let dPMiddle = foldPhoneticToken(
-            safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
-          )
-          let dPFamily = foldPhoneticToken(
-            safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
-          )
-          if !acceptedPhoneticGiven.isEmpty && dPGiven != acceptedPhoneticGiven {
+          let dPhonetic = foldedDonorPhoneticFields(for: donor)
+          if !acceptedPhoneticGiven.isEmpty && dPhonetic.given != acceptedPhoneticGiven {
             return false
           }
 
-          if !acceptedPhoneticMiddle.isEmpty && dPMiddle != acceptedPhoneticMiddle {
+          if !acceptedPhoneticMiddle.isEmpty && dPhonetic.middle != acceptedPhoneticMiddle {
             return false
           }
 
-          if !acceptedPhoneticFamily.isEmpty && dPFamily != acceptedPhoneticFamily {
+          if !acceptedPhoneticFamily.isEmpty && dPhonetic.family != acceptedPhoneticFamily {
             return false
           }
 
           if let phoneticAnchor = phoneticPersonAnchorCard {
-            let anchorPOrg = foldPhoneticToken(
-              safeString(phoneticAnchor, key: CNContactPhoneticOrganizationNameKey) {
-                $0.phoneticOrganizationName
-              }
-            )
-            let dPOrg = foldPhoneticToken(
-              safeString(donor, key: CNContactPhoneticOrganizationNameKey) {
-                $0.phoneticOrganizationName
-              }
-            )
+            let anchorPOrg = foldedDonorPhoneticOrg(for: phoneticAnchor)
+            let dPOrg = foldedDonorPhoneticOrg(for: donor)
             if !anchorPOrg.isEmpty && dPOrg != anchorPOrg {
               return false
             }
@@ -4074,15 +4153,10 @@ enum ContactMerger {
         return false
       }
 
-      let dPGiven = foldPhoneticToken(
-        safeString(donor, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
-      )
-      let dPMiddle = foldPhoneticToken(
-        safeString(donor, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
-      )
-      let dPFamily = foldPhoneticToken(
-        safeString(donor, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
-      )
+      let dPhonetic = foldedDonorPhoneticFields(for: donor)
+      let dPGiven = dPhonetic.given
+      let dPMiddle = dPhonetic.middle
+      let dPFamily = dPhonetic.family
       if !acceptedPhoneticFamily.isEmpty
         && !dPFamily.isEmpty
         && acceptedPhoneticFamily != dPFamily
@@ -9044,6 +9118,10 @@ func foldAlreadyCleanedPhoneticToken(_ cleaned: String) -> String {
 private func foldNormalizedVisiblePhoneticToken(_ trimmed: String) -> String {
   guard !trimmed.isEmpty else {
     return ""
+  }
+
+  if let fast = fastFoldCleanASCIIToken(trimmed) {
+    return fast
   }
 
   let compat = stripEmojiPresentationVariationSelectors(
