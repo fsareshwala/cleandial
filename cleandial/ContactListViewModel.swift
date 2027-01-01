@@ -1779,6 +1779,17 @@ final class ContactListViewModel {
 
     if result.failedCount > 0 {
       recordSaveErrorIfNeeded(result: result, itemLabel: "undo change")
+      if result.missingTargetCount > 0, let existingMessage = operationErrorMessage {
+        let missingPhrase: String
+        if result.missingTargetCount == 1 {
+          missingPhrase = "1 contact was"
+        } else {
+          missingPhrase = "\(result.missingTargetCount) contacts were"
+        }
+
+        operationErrorMessage =
+          "\(existingMessage) Additionally, \(missingPhrase) deleted outside Clean Dial and could not be restored."
+      }
     } else if result.missingTargetCount > 0 {
       let contactPhrase: String
       if result.missingTargetCount == 1 {

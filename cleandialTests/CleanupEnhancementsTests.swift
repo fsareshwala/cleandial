@@ -42963,4 +42963,48 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
     #expect(merged.contactRelations.count == 2)
     #expect(merged.dates.count == 2)
   }
+
+  @Test
+  @MainActor
+  func undoLastActionReportsBothFailedAndMissingTargetCounts() async throws {
+    let sampleCard = makeTestCNContact(
+      givenName: "Undo",
+      familyName: "Tester",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0155")]
+    )
+    let store = EnhancementMockStore()
+    store.simulatedUndoResult = SaveOperationResult(
+      succeededCount: 0,
+      failedCount: 2,
+      missingTargetCount: 1
+    )
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    viewModel.pushUndoEntry(
+      title: "Formatted 3 contacts",
+      detail: "Test undo entry",
+      operation: .restoreModifiedContacts([ModifiedContactUndoSnapshot(snapshot: sampleCard)])
+    )
+
+    await viewModel.undoLastAction()
+    let message = try #require(viewModel.operationErrorMessage)
+    #expect(message.contains("2 undo changes could not be saved"))
+    #expect(message.contains("1 contact was deleted outside Clean Dial"))
+
+    // Plural missing count as well.
+    store.simulatedUndoResult = SaveOperationResult(
+      succeededCount: 0,
+      failedCount: 1,
+      missingTargetCount: 3
+    )
+    await viewModel.undoLastAction()
+    let pluralMessage = try #require(viewModel.operationErrorMessage)
+    #expect(pluralMessage.contains("1 undo change could not be saved"))
+    #expect(pluralMessage.contains("3 contacts were deleted outside Clean Dial"))
+  }
 }
