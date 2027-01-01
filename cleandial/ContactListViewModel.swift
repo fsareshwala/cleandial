@@ -3774,6 +3774,7 @@ final class ContactListViewModel {
     )
 
     var recordBatch: [StreamedContactRecord] = []
+    var stagedValidMayHaveUnchecked = false
     for await record in recordStream {
       if Task.isCancelled {
         if streamProgressively {
@@ -3794,6 +3795,10 @@ final class ContactListViewModel {
 
       recordBatch.append(record)
       if recordBatch.count >= batchSize {
+        if !userFormatChecksByID.isEmpty {
+          stagedValidMayHaveUnchecked = true
+        }
+
         ingestStreamedRecordBatch(
           recordBatch,
           stagedValid: &stagedValidContacts,
@@ -3826,6 +3831,10 @@ final class ContactListViewModel {
     }
 
     if !recordBatch.isEmpty {
+      if !userFormatChecksByID.isEmpty {
+        stagedValidMayHaveUnchecked = true
+      }
+
       ingestStreamedRecordBatch(
         recordBatch,
         stagedValid: &stagedValidContacts,
@@ -4086,7 +4095,10 @@ final class ContactListViewModel {
     var detectedPolish = resolved.cardPolishItems
     var detectedIncomplete = resolved.incompleteItems
 
-    applyLiveFormatChecks(to: &sortedValid)
+    applyLiveFormatChecks(
+      to: &sortedValid,
+      mayHaveStaleUnchecked: stagedValidMayHaveUnchecked
+    )
     let didPromoteLiveOverride = applyLiveCountryOverridesAndChecks(
       to: &resolvedItems,
       unresolvedInvalids: &unresolvedInvalids
@@ -4160,7 +4172,10 @@ final class ContactListViewModel {
       && rebuiltDuplicateGroupIDs.isEmpty
     {
       var adjustedFiltered = resolved.filteredResults
-      applyLiveFormatChecks(to: &adjustedFiltered.visibleFormatContacts)
+      applyLiveFormatChecks(
+        to: &adjustedFiltered.visibleFormatContacts,
+        mayHaveStaleUnchecked: stagedValidMayHaveUnchecked
+      )
       var unusedInvalids: [Contact] = []
       applyLiveCountryOverridesAndChecks(
         to: &adjustedFiltered.visibleCountryItems,
@@ -4580,6 +4595,7 @@ final class ContactListViewModel {
     }
 
     let cachedValid = validContacts
+    let snapshotMayHaveUnchecked = !userFormatChecksByID.isEmpty
     let cachedExplicitInvalids = explicitInvalidContactsCache
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
@@ -4806,7 +4822,10 @@ final class ContactListViewModel {
       cachedQueriedThumbnailIDs = refreshedQueriedThumbnailIDs
 
       var refreshedValid = cachedValid
-      applyLiveFormatChecks(to: &refreshedValid)
+      applyLiveFormatChecks(
+        to: &refreshedValid,
+        mayHaveStaleUnchecked: snapshotMayHaveUnchecked
+      )
 
       var newItems = rawNewItems
       var unresolvedInvalids = rawUnresolvedInvalids
@@ -4860,7 +4879,10 @@ final class ContactListViewModel {
         && rebuiltDuplicateGroupIDs.isEmpty
       {
         var adjustedFiltered = filteredResults
-        applyLiveFormatChecks(to: &adjustedFiltered.visibleFormatContacts)
+        applyLiveFormatChecks(
+          to: &adjustedFiltered.visibleFormatContacts,
+          mayHaveStaleUnchecked: snapshotMayHaveUnchecked
+        )
         var unusedInvalids: [Contact] = []
         applyLiveCountryOverridesAndChecks(
           to: &adjustedFiltered.visibleCountryItems,
@@ -4904,7 +4926,14 @@ final class ContactListViewModel {
     }
   }
 
-  private func applyLiveFormatChecks(to contacts: inout [Contact]) {
+  private func applyLiveFormatChecks(
+    to contacts: inout [Contact],
+    mayHaveStaleUnchecked: Bool
+  ) {
+    guard !userFormatChecksByID.isEmpty || mayHaveStaleUnchecked else {
+      return
+    }
+
     for index in contacts.indices {
       if let saved = userFormatChecksByID[contacts[index].id],
         saved.rawPhoneNumber == contacts[index].phoneNumber
@@ -4921,6 +4950,10 @@ final class ContactListViewModel {
     to items: inout [CountryCodeItem],
     unresolvedInvalids: inout [Contact]
   ) -> Bool {
+    guard !manualCountryOverridesByID.isEmpty || !userCountryChecksByID.isEmpty else {
+      return false
+    }
+
     for index in items.indices {
       let itemID = items[index].id
       let rawPhone = items[index].contact.phoneNumber
@@ -5265,6 +5298,21 @@ final class ContactListViewModel {
     countryProfile: AddressBookCountryProfile,
     to groups: inout [DuplicateGroup]
   ) -> Set<String> {
+    let hasAppliedCustomizations: Bool
+    if let alreadyAppliedCustomizations {
+      if alreadyAppliedCustomizations.isEmpty {
+        hasAppliedCustomizations = false
+      } else {
+        hasAppliedCustomizations = true
+      }
+    } else {
+      hasAppliedCustomizations = false
+    }
+
+    guard !savedChecks.isEmpty || !customizations.isEmpty || hasAppliedCustomizations else {
+      return []
+    }
+
     var rebuiltGroupIDs: Set<String> = []
     for index in groups.indices {
       let groupID = groups[index].id
@@ -5311,6 +5359,10 @@ final class ContactListViewModel {
     _ savedChecks: [String: SavedCardCheck],
     to items: inout [CardPolishItem]
   ) {
+    guard !savedChecks.isEmpty else {
+      return
+    }
+
     for index in items.indices {
       guard let previous = savedChecks[items[index].id],
         previous.signature == items[index].changeSignature
@@ -5330,6 +5382,10 @@ final class ContactListViewModel {
     _ savedChecks: [String: SavedCardCheck],
     to items: inout [IncompleteCardItem]
   ) {
+    guard !savedChecks.isEmpty else {
+      return
+    }
+
     for index in items.indices {
       guard let previous = savedChecks[items[index].id],
         previous.signature == items[index].stateSignature
