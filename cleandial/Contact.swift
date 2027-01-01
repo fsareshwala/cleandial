@@ -64,83 +64,90 @@ struct Contact: Identifiable, @unchecked Sendable {
     let rawPhoneNumber = devicePhoneNumber.value.stringValue
     self.phoneNumber = rawPhoneNumber
     let sanitizedPhoneNumber = CountryCodeResolver.sanitizeRawPhoneString(rawPhoneNumber)
-    let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitizedPhoneNumber)
+    let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized: sanitizedPhoneNumber)
     self.hasExplicitCountryCode = hasExplicitPlus
 
     let parsed: PhoneNumber
     let resolvedParseRegion: String?
     var precomputedFormattedInternational: String?
     if sanitizedPhoneNumber.isEmpty
-      || CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitizedPhoneNumber)
       || (!hasExplicitPlus && !parseNonExplicitNumbers)
     {
       parsed = PhoneNumber.notPhoneNumber()
       resolvedParseRegion = nil
     } else {
-      let safeRegion: String
-      if let defaultRegionCode {
-        safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
-      } else {
-        safeRegion = CountryCatalog.normalizedDefaultRegionCode()
-      }
-
-      resolvedParseRegion = safeRegion
-
       let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedPhoneNumber)
-      let parseInput = CountryCodeResolver.normalizeExtensionForParsing(
-        sanitizedPhoneNumber,
-        phoneNumberUtility: phoneNumberUtility
-      )
-      do {
-        let candidate = try phoneNumberUtility.parse(
-          parseInput,
-          withRegion: safeRegion,
-          ignoreType: true
-        )
-        if hasExplicitPlus {
-          if let formatted = CountryCodeResolver.validatedExplicitPlusInternationalFormat(
-            candidate,
-            forSanitized: sanitizedPhoneNumber,
-            phoneNumberUtility: phoneNumberUtility
-          ) {
-            parsed = candidate
-            precomputedFormattedInternational = formatted
-          } else {
-            parsed = PhoneNumber.notPhoneNumber()
-          }
-        } else if (candidate.numberExtension ?? "") != (split.extensionDigits ?? "") {
-          parsed = PhoneNumber.notPhoneNumber()
-        } else {
-          let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: split.body)
-          if CountryCodeResolver.isNonPlusParseDisallowedIDD(
-            candidate,
-            rawBody: split.body,
-            rawBodyDigits: rawBodyDigits,
-            parseRegionCode: safeRegion,
-            phoneNumberUtility: phoneNumberUtility
-          ) {
-            parsed = PhoneNumber.notPhoneNumber()
-          } else if let subscriberDigits =
-            CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
-              from: rawBodyDigits,
-              for: candidate,
-              parseRegionCode: safeRegion,
-              rawBody: split.body,
-              phoneNumberUtility: phoneNumberUtility
-            ),
-            CountryCodeResolver.isInternationallyFormattable(
-              candidate,
-              rawSubscriberDigits: subscriberDigits,
-              phoneNumberUtility: phoneNumberUtility
-            )
-          {
-            parsed = candidate
-          } else {
-            parsed = PhoneNumber.notPhoneNumber()
-          }
-        }
-      } catch {
+      if CountryCodeResolver.hasUnsupportedPhoneCharacters(
+        inSanitized: sanitizedPhoneNumber,
+        body: split.body
+      ) {
         parsed = PhoneNumber.notPhoneNumber()
+        resolvedParseRegion = nil
+      } else {
+        let safeRegion: String
+        if let defaultRegionCode {
+          safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+        } else {
+          safeRegion = CountryCatalog.normalizedDefaultRegionCode()
+        }
+
+        resolvedParseRegion = safeRegion
+
+        let parseInput = CountryCodeResolver.normalizeExtensionForParsing(
+          sanitizedPhoneNumber,
+          phoneNumberUtility: phoneNumberUtility
+        )
+        do {
+          let candidate = try phoneNumberUtility.parse(
+            parseInput,
+            withRegion: safeRegion,
+            ignoreType: true
+          )
+          if hasExplicitPlus {
+            if let formatted = CountryCodeResolver.validatedExplicitPlusInternationalFormat(
+              candidate,
+              forSanitized: sanitizedPhoneNumber,
+              phoneNumberUtility: phoneNumberUtility
+            ) {
+              parsed = candidate
+              precomputedFormattedInternational = formatted
+            } else {
+              parsed = PhoneNumber.notPhoneNumber()
+            }
+          } else if (candidate.numberExtension ?? "") != (split.extensionDigits ?? "") {
+            parsed = PhoneNumber.notPhoneNumber()
+          } else {
+            let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(fromBody: split.body)
+            if CountryCodeResolver.isNonPlusParseDisallowedIDD(
+              candidate,
+              rawBody: split.body,
+              rawBodyDigits: rawBodyDigits,
+              parseRegionCode: safeRegion,
+              phoneNumberUtility: phoneNumberUtility
+            ) {
+              parsed = PhoneNumber.notPhoneNumber()
+            } else if let subscriberDigits =
+              CountryCodeResolver.resolveUnfabricatedNonPlusSubscriberDigits(
+                from: rawBodyDigits,
+                for: candidate,
+                parseRegionCode: safeRegion,
+                rawBody: split.body,
+                phoneNumberUtility: phoneNumberUtility
+              ),
+              CountryCodeResolver.isInternationallyFormattable(
+                candidate,
+                rawSubscriberDigits: subscriberDigits,
+                phoneNumberUtility: phoneNumberUtility
+              )
+            {
+              parsed = candidate
+            } else {
+              parsed = PhoneNumber.notPhoneNumber()
+            }
+          }
+        } catch {
+          parsed = PhoneNumber.notPhoneNumber()
+        }
       }
     }
 

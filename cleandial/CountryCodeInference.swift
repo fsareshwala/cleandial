@@ -1695,7 +1695,7 @@ enum CountryCodeResolver {
     return hasUnsupportedPhoneCharacters(inSanitized: sanitized, body: body)
   }
 
-  private static func hasUnsupportedPhoneCharacters(
+  static func hasUnsupportedPhoneCharacters(
     inSanitized sanitized: String,
     body: String
   ) -> Bool {
@@ -1714,7 +1714,7 @@ enum CountryCodeResolver {
     return hasExplicitPlusPrefix(sanitized: sanitizeRawPhoneString(raw))
   }
 
-  private static func hasExplicitPlusPrefix(sanitized: String) -> Bool {
+  static func hasExplicitPlusPrefix(sanitized: String) -> Bool {
     if sanitized.hasPrefix("+") {
       return true
     }
@@ -2232,7 +2232,7 @@ enum CountryCodeResolver {
       return nil
     }
 
-    let bodyDigits = extractASCIIPhoneDigits(from: split.body)
+    let bodyDigits = extractASCIIPhoneDigits(fromBody: split.body)
     guard let firstDigit = bodyDigits.first, firstDigit != "0" else {
       return nil
     }
@@ -6476,7 +6476,7 @@ enum CountryCodeResolver {
     return extractAllASCIIDigits(from: strippedExtn)
   }
 
-  private static func extractASCIIPhoneDigits(fromBody body: String) -> String {
+  static func extractASCIIPhoneDigits(fromBody body: String) -> String {
     if isASCIIPhoneDigitsOnly(body) {
       return body
     }

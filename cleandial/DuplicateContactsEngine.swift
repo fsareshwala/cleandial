@@ -1223,9 +1223,10 @@ enum DuplicateDetector {
     let explicitExt = splitExt.extensionDigits ?? ""
     let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let phoneID = "\(deviceContact.identifier):\(labeledPhone.identifier)"
+    let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized: sanitized)
     var buckets: Set<String> = []
 
-    if CountryCodeResolver.hasExplicitPlusPrefix(sanitized) {
+    if hasExplicitPlus {
       let cachedParsed: PhoneNumber?
       let cachedE164: String?
       if let scanCache {
@@ -1241,7 +1242,10 @@ enum DuplicateDetector {
         )
         cachedParsed = entry.parsedIgnoreTypeTrue
         cachedE164 = entry.e164
-      } else if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+      } else if !CountryCodeResolver.hasUnsupportedPhoneCharacters(
+        inSanitized: sanitized,
+        body: splitExt.body
+      ),
         let parsed = try? phoneNumberUtility.parse(
           CountryCodeResolver.normalizeExtensionForParsing(
             sanitized,
@@ -1310,14 +1314,14 @@ enum DuplicateDetector {
       let tempContact = Contact(
         deviceContact: deviceContact,
         devicePhoneNumber: labeledPhone,
-        defaultRegionCode: defaultRegionCode,
+        defaultRegionCode: safeRegion,
         phoneNumberUtility: phoneNumberUtility,
         precomputedIdentity: identity,
         parseNonExplicitNumbers: false
       )
       resolvedResult = CountryCodeResolver.resolve(
         for: tempContact,
-        defaultRegionCode: defaultRegionCode,
+        defaultRegionCode: safeRegion,
         pinnedRegionCodes: pinnedRegionCodes,
         profile: countryProfile,
         phoneNumberUtility: phoneNumberUtility,
@@ -1355,7 +1359,7 @@ enum DuplicateDetector {
         return (record, buckets)
       }
 
-      let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(from: splitExt.body)
+      let rawBodyDigits = CountryCodeResolver.extractASCIIPhoneDigits(fromBody: splitExt.body)
       let nameForHints =
         cachedName ?? Contact.resolvedIdentityName(for: deviceContact) ?? "Unknown name"
       let contactHints = CountryCodeResolver.extractContactHintRegions(
@@ -1396,9 +1400,12 @@ enum DuplicateDetector {
     }
     if asciiDigits.count >= 7
       && hasNonZeroDigit
-      && !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized)
+      && !CountryCodeResolver.hasUnsupportedPhoneCharacters(
+        inSanitized: sanitized,
+        body: splitExt.body
+      )
     {
-      let hasPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized)
+      let hasPlus = hasExplicitPlus
       let rawBucket: String
       if hasPlus {
         rawBucket = "raw:+\(asciiDigits)"

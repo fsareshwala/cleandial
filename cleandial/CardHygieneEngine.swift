@@ -745,7 +745,7 @@ enum CardPolishEngine {
     let explicitExt = split.extensionDigits ?? ""
     let phoneID = "\(contact.identifier):\(entry.identifier)"
 
-    let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized)
+    let hasExplicitPlus = CountryCodeResolver.hasExplicitPlusPrefix(sanitized: sanitized)
     if hasExplicitPlus {
       let cachedParsed: PhoneNumber?
       let cachedE164: String?
@@ -764,7 +764,10 @@ enum CardPolishEngine {
         cachedParsed = cached.parsedIgnoreTypeTrue
         cachedE164 = cached.e164
         cachedIntl = cached.international
-      } else if !CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitized),
+      } else if !CountryCodeResolver.hasUnsupportedPhoneCharacters(
+        inSanitized: sanitized,
+        body: split.body
+      ),
         let parsed = try? phoneNumberUtility.parse(
           CountryCodeResolver.normalizeExtensionForParsing(
             sanitized,
