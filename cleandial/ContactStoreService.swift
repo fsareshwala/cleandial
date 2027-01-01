@@ -475,9 +475,7 @@ struct ContactStoreService: ContactStoreProviding {
       countRequest.predicate = predicate
       var count = 0
       try? store.enumerateContacts(with: countRequest) { _, _ in
-        autoreleasepool {
-          count += 1
-        }
+        count += 1
       }
 
       containers.append(
