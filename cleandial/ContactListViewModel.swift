@@ -567,12 +567,19 @@ final class ContactListViewModel {
 
   // Preserves explicit user checkbox toggles, manual country overrides, and duplicate merge
   // customizations across foreground refreshes and candidate country pool changes.
+  @ObservationIgnored
   private var userFormatChecksByID: [String: SavedPhoneCheck] = [:]
+  @ObservationIgnored
   private var userCountryChecksByID: [String: SavedPhoneCheck] = [:]
+  @ObservationIgnored
   private var manualCountryOverridesByID: [String: SavedCountryOverride] = [:]
+  @ObservationIgnored
   private var userDuplicateChecksByID: [String: SavedDuplicateCheck] = [:]
+  @ObservationIgnored
   private var duplicateCustomizationsByID: [String: DuplicateMergeCustomization] = [:]
+  @ObservationIgnored
   private var userCardPolishChecksByID: [String: SavedCardCheck] = [:]
+  @ObservationIgnored
   private var userIncompleteChecksByID: [String: SavedCardCheck] = [:]
 
   init(
@@ -1856,27 +1863,49 @@ final class ContactListViewModel {
 
   func setAllPendingContactsChecked(_ isChecked: Bool) {
     let activeIDs = Set(filteredContactsNeedingFormatting.map(\.id))
-    isUpdatingValidContactsInternally = true
-    for index in validContacts.indices {
-      if activeIDs.contains(validContacts[index].id) {
-        validContacts[index].isChecked = isChecked
-        userFormatChecksByID[validContacts[index].id] = SavedPhoneCheck(
-          rawPhoneNumber: validContacts[index].phoneNumber,
+    guard !activeIDs.isEmpty else {
+      return
+    }
+
+    var updatedValidContacts = validContacts
+    var didChangeValid = false
+    for index in updatedValidContacts.indices {
+      let contactID = updatedValidContacts[index].id
+      if activeIDs.contains(contactID) {
+        if updatedValidContacts[index].isChecked != isChecked {
+          updatedValidContacts[index].isChecked = isChecked
+          didChangeValid = true
+        }
+
+        userFormatChecksByID[contactID] = SavedPhoneCheck(
+          rawPhoneNumber: updatedValidContacts[index].phoneNumber,
           isChecked: isChecked
         )
       }
     }
 
-    isUpdatingValidContactsInternally = false
+    if didChangeValid {
+      isUpdatingValidContactsInternally = true
+      validContacts = updatedValidContacts
+      isUpdatingValidContactsInternally = false
+    }
 
-    isUpdatingSearchIndexesInternally = true
-    for index in contactsNeedingFormatting.indices {
-      if activeIDs.contains(contactsNeedingFormatting[index].id) {
-        contactsNeedingFormatting[index].isChecked = isChecked
+    var updatedFormatting = contactsNeedingFormatting
+    var didChangeFormatting = false
+    for index in updatedFormatting.indices {
+      if activeIDs.contains(updatedFormatting[index].id) {
+        if updatedFormatting[index].isChecked != isChecked {
+          updatedFormatting[index].isChecked = isChecked
+          didChangeFormatting = true
+        }
       }
     }
 
-    isUpdatingSearchIndexesInternally = false
+    if didChangeFormatting {
+      isUpdatingSearchIndexesInternally = true
+      contactsNeedingFormatting = updatedFormatting
+      isUpdatingSearchIndexesInternally = false
+    }
   }
 
   // MARK: - Country Code Selection & Override Actions
@@ -1911,38 +1940,50 @@ final class ContactListViewModel {
 
   func setAllReadyCountryCodesChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleCountryCodeItems.map(\.id))
-    isUpdatingSearchIndexesInternally = true
-    defer {
-      isUpdatingSearchIndexesInternally = false
+    guard !visibleIDs.isEmpty else {
+      return
     }
 
-    for index in countryCodeItems.indices {
-      let itemID = countryCodeItems[index].id
+    var updatedItems = countryCodeItems
+    var didChange = false
+    for index in updatedItems.indices {
+      let itemID = updatedItems[index].id
       guard visibleIDs.contains(itemID) else {
         continue
       }
 
-      let rawPhone = countryCodeItems[index].contact.phoneNumber
-      if countryCodeItems[index].isReadyToApply {
-        countryCodeItems[index].isChecked = isChecked
+      let rawPhone = updatedItems[index].contact.phoneNumber
+      if updatedItems[index].isReadyToApply {
+        if updatedItems[index].isChecked != isChecked {
+          updatedItems[index].isChecked = isChecked
+          didChange = true
+        }
+
         userCountryChecksByID[itemID] = SavedPhoneCheck(
           rawPhoneNumber: rawPhone,
           isChecked: isChecked
         )
-        if countryCodeItems[index].isUserOverridden {
+        if updatedItems[index].isUserOverridden {
           manualCountryOverridesByID[itemID] = SavedCountryOverride(
             rawPhoneNumber: rawPhone,
-            candidate: countryCodeItems[index].selectedCandidate,
+            candidate: updatedItems[index].selectedCandidate,
             isChecked: isChecked
           )
         }
-      } else if !isChecked && countryCodeItems[index].isChecked {
-        countryCodeItems[index].isChecked = false
+      } else if !isChecked && updatedItems[index].isChecked {
+        updatedItems[index].isChecked = false
+        didChange = true
         userCountryChecksByID[itemID] = SavedPhoneCheck(
           rawPhoneNumber: rawPhone,
           isChecked: false
         )
       }
+    }
+
+    if didChange {
+      isUpdatingSearchIndexesInternally = true
+      countryCodeItems = updatedItems
+      isUpdatingSearchIndexesInternally = false
     }
   }
 
@@ -2053,28 +2094,44 @@ final class ContactListViewModel {
 
   func setAllReadyDuplicateGroupsChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleDuplicateGroups.map(\.id))
-    isUpdatingSearchIndexesInternally = true
-    for index in duplicateGroups.indices {
-      guard visibleIDs.contains(duplicateGroups[index].id) else {
+    guard !visibleIDs.isEmpty else {
+      return
+    }
+
+    var updatedGroups = duplicateGroups
+    var didChange = false
+    for index in updatedGroups.indices {
+      let groupID = updatedGroups[index].id
+      guard visibleIDs.contains(groupID) else {
         continue
       }
 
-      if duplicateGroups[index].isReadyToMerge {
-        duplicateGroups[index].isChecked = isChecked
-        userDuplicateChecksByID[duplicateGroups[index].id] = SavedDuplicateCheck(
+      if updatedGroups[index].isReadyToMerge {
+        if updatedGroups[index].isChecked != isChecked {
+          updatedGroups[index].isChecked = isChecked
+          didChange = true
+        }
+
+        userDuplicateChecksByID[groupID] = SavedDuplicateCheck(
           isChecked: isChecked,
           wasNeedsReview: false
         )
-      } else if !isChecked && duplicateGroups[index].isChecked {
-        duplicateGroups[index].isChecked = false
-        userDuplicateChecksByID[duplicateGroups[index].id] = SavedDuplicateCheck(
+      } else if !isChecked && updatedGroups[index].isChecked {
+        updatedGroups[index].isChecked = false
+        didChange = true
+        userDuplicateChecksByID[groupID] = SavedDuplicateCheck(
           isChecked: false,
           wasNeedsReview: true
         )
       }
     }
 
-    isUpdatingSearchIndexesInternally = false
+    if didChange {
+      isUpdatingSearchIndexesInternally = true
+      duplicateGroups = updatedGroups
+      isUpdatingSearchIndexesInternally = false
+    }
+
     reconcilePendingBatchConfirmations()
   }
 
@@ -2571,31 +2628,44 @@ final class ContactListViewModel {
 
   func setAllReadyCardPolishChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleCardPolishItems.map(\.id))
-    isUpdatingSearchIndexesInternally = true
-    defer {
-      isUpdatingSearchIndexesInternally = false
+    guard !visibleIDs.isEmpty else {
+      return
     }
 
-    for index in cardPolishItems.indices {
-      guard visibleIDs.contains(cardPolishItems[index].id) else {
+    var updatedItems = cardPolishItems
+    var didChange = false
+    for index in updatedItems.indices {
+      let itemID = updatedItems[index].id
+      guard visibleIDs.contains(itemID) else {
         continue
       }
 
-      if cardPolishItems[index].isReadyToApply {
-        cardPolishItems[index].isChecked = isChecked
-        userCardPolishChecksByID[cardPolishItems[index].id] = SavedCardCheck(
-          signature: cardPolishItems[index].changeSignature,
+      if updatedItems[index].isReadyToApply {
+        if updatedItems[index].isChecked != isChecked {
+          updatedItems[index].isChecked = isChecked
+          didChange = true
+        }
+
+        userCardPolishChecksByID[itemID] = SavedCardCheck(
+          signature: updatedItems[index].changeSignature,
           isChecked: isChecked,
           wasNeedsReview: false
         )
-      } else if !isChecked && cardPolishItems[index].isChecked {
-        cardPolishItems[index].isChecked = false
-        userCardPolishChecksByID[cardPolishItems[index].id] = SavedCardCheck(
-          signature: cardPolishItems[index].changeSignature,
+      } else if !isChecked && updatedItems[index].isChecked {
+        updatedItems[index].isChecked = false
+        didChange = true
+        userCardPolishChecksByID[itemID] = SavedCardCheck(
+          signature: updatedItems[index].changeSignature,
           isChecked: false,
           wasNeedsReview: true
         )
       }
+    }
+
+    if didChange {
+      isUpdatingSearchIndexesInternally = true
+      cardPolishItems = updatedItems
+      isUpdatingSearchIndexesInternally = false
     }
   }
 
@@ -2685,31 +2755,44 @@ final class ContactListViewModel {
 
   func setAllReadyIncompleteCardsChecked(_ isChecked: Bool) {
     let visibleIDs = Set(visibleIncompleteCardItems.map(\.id))
-    isUpdatingSearchIndexesInternally = true
-    defer {
-      isUpdatingSearchIndexesInternally = false
+    guard !visibleIDs.isEmpty else {
+      return
     }
 
-    for index in incompleteCardItems.indices {
-      guard visibleIDs.contains(incompleteCardItems[index].id) else {
+    var updatedItems = incompleteCardItems
+    var didChange = false
+    for index in updatedItems.indices {
+      let itemID = updatedItems[index].id
+      guard visibleIDs.contains(itemID) else {
         continue
       }
 
-      if incompleteCardItems[index].kind.isReadyToRemoveByDefault {
-        incompleteCardItems[index].isChecked = isChecked
-        userIncompleteChecksByID[incompleteCardItems[index].id] = SavedCardCheck(
-          signature: incompleteCardItems[index].stateSignature,
+      if updatedItems[index].kind.isReadyToRemoveByDefault {
+        if updatedItems[index].isChecked != isChecked {
+          updatedItems[index].isChecked = isChecked
+          didChange = true
+        }
+
+        userIncompleteChecksByID[itemID] = SavedCardCheck(
+          signature: updatedItems[index].stateSignature,
           isChecked: isChecked,
           wasNeedsReview: false
         )
-      } else if !isChecked && incompleteCardItems[index].isChecked {
-        incompleteCardItems[index].isChecked = false
-        userIncompleteChecksByID[incompleteCardItems[index].id] = SavedCardCheck(
-          signature: incompleteCardItems[index].stateSignature,
+      } else if !isChecked && updatedItems[index].isChecked {
+        updatedItems[index].isChecked = false
+        didChange = true
+        userIncompleteChecksByID[itemID] = SavedCardCheck(
+          signature: updatedItems[index].stateSignature,
           isChecked: false,
           wasNeedsReview: true
         )
       }
+    }
+
+    if didChange {
+      isUpdatingSearchIndexesInternally = true
+      incompleteCardItems = updatedItems
+      isUpdatingSearchIndexesInternally = false
     }
 
     reconcilePendingBatchConfirmations()
