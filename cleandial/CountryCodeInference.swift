@@ -817,20 +817,52 @@ enum CountryCodeResolver {
   /// Minimum score lead required over a competing active-pool E.164 interpretation to auto-check.
   private static let highConfidenceMargin = 25
 
-  private enum MobileLengthBound: Sendable {
-    case noMobile
-    case minNationalDigits(Int)
-    case unconstrained
+  private enum SimpleNationalPrefixRule: Sendable, Equatable {
+    case none
+    case literal(String)
+    case complex
   }
 
-  /// Precomputed minimum valid mobile digit length per territory for the shared
-  /// `PhoneNumberUtility`, used to skip impossible out-of-pool mobile candidates.
+  private enum SimpleInternationalPrefixRule: Sendable, Equatable {
+    case none
+    case zeroZero
+    case zeroOneOne
+    case complex
+  }
+
+  private struct MobileLengthBound: Sendable {
+    let hasNoMobile: Bool
+    let minDigits: Int?
+    let allowedLengths: Set<Int>?
+    let callingCode: UInt64
+    let callingCodeDigits: String
+    let nationalPrefixRule: SimpleNationalPrefixRule
+    let internationalPrefixRule: SimpleInternationalPrefixRule
+    let sharedCallingCodeKey: String?
+    let isNANPStandardPrefix: Bool
+
+    static let unconstrained = MobileLengthBound(
+      hasNoMobile: false,
+      minDigits: nil,
+      allowedLengths: nil,
+      callingCode: 0,
+      callingCodeDigits: "",
+      nationalPrefixRule: .complex,
+      internationalPrefixRule: .complex,
+      sharedCallingCodeKey: nil,
+      isNANPStandardPrefix: false
+    )
+  }
+
+  /// Precomputed mobile digit-length bounds and shared calling-code prefix keys per territory
+  /// for the shared `PhoneNumberUtility`, used to skip impossible out-of-pool mobile candidates
+  /// and deduplicate shared calling-code `tryTerritoriesWithCode` work.
   private static let sharedMobileLengthBoundByRegion: [String: MobileLengthBound] = {
     var map: [String: MobileLengthBound] = [:]
     let utility = Contact.sharedPhoneNumberUtility
-    for option in CountryCatalog.allOptions {
-      map[option.regionCode] = computeMobileLengthBound(
-        for: option.regionCode,
+    for regionCode in CountryCatalog.allRegionCodes {
+      map[regionCode] = computeMobileLengthBound(
+        for: regionCode,
         phoneNumberUtility: utility
       )
     }
@@ -848,18 +880,18 @@ enum CountryCodeResolver {
   private static let sharedFixedLineLengthBoundsByRegion: [String: FixedLineLengthBounds] = {
     var map: [String: FixedLineLengthBounds] = [:]
     let utility = Contact.sharedPhoneNumberUtility
-    for option in CountryCatalog.allOptions {
+    for regionCode in CountryCatalog.allRegionCodes {
       let localLengths = utility.possiblePhoneNumberLengths(
-        forCountry: option.regionCode,
+        forCountry: regionCode,
         phoneNumberType: .fixedLine,
         lengthType: .localOnly
       )
       let nationalLengths = utility.possiblePhoneNumberLengths(
-        forCountry: option.regionCode,
+        forCountry: regionCode,
         phoneNumberType: .fixedLine,
         lengthType: .national
       )
-      map[option.regionCode] = FixedLineLengthBounds(
+      map[regionCode] = FixedLineLengthBounds(
         localOnly: Set(localLengths),
         national: Set(nationalLengths)
       )
@@ -867,6 +899,23 @@ enum CountryCodeResolver {
 
     return map
   }()
+
+  private static func isSimpleNANPSevenDigitOrOnePrefix(_ pattern: String) -> Bool {
+    guard pattern.hasPrefix("(") && pattern.hasSuffix("\\d{6})$|1") else {
+      return false
+    }
+
+    guard let regex = cachedRegex(pattern: "^\\(\\[[0-9\\-]+\\]\\\\d\\{6\\}\\)\\$\\|1$") else {
+      return false
+    }
+
+    let range = NSRange(pattern.startIndex..<pattern.endIndex, in: pattern)
+    if regex.firstMatch(in: pattern, options: [], range: range) != nil {
+      return true
+    } else {
+      return false
+    }
+  }
 
   private static func computeMobileLengthBound(
     for region: String,
@@ -876,12 +925,91 @@ enum CountryCodeResolver {
       return .unconstrained
     }
 
+    let callingCode = metadata.countryCode
+    let callingCodeDigits = String(callingCode)
+    let nationalPrefixRule: SimpleNationalPrefixRule
+    if let npfp = metadata.nationalPrefixForParsing, !npfp.isEmpty {
+      if npfp == "0" && metadata.nationalPrefixTransformRule == nil {
+        nationalPrefixRule = .literal("0")
+      } else if npfp == "1" && metadata.nationalPrefixTransformRule == nil {
+        nationalPrefixRule = .literal("1")
+      } else {
+        nationalPrefixRule = .complex
+      }
+    } else {
+      nationalPrefixRule = .none
+    }
+
+    let internationalPrefixRule: SimpleInternationalPrefixRule
+    if let idd = metadata.internationalPrefix, !idd.isEmpty {
+      if idd == "00" {
+        internationalPrefixRule = .zeroZero
+      } else if idd == "011" {
+        internationalPrefixRule = .zeroOneOne
+      } else {
+        internationalPrefixRule = .complex
+      }
+    } else {
+      internationalPrefixRule = .none
+    }
+
+    let isNANPStandardPrefix: Bool
+    if callingCode == 1 && internationalPrefixRule == .zeroOneOne {
+      if let npfp = metadata.nationalPrefixForParsing, !npfp.isEmpty {
+        if npfp == "1" && metadata.nationalPrefixTransformRule == nil {
+          isNANPStandardPrefix = true
+        } else if isSimpleNANPSevenDigitOrOnePrefix(npfp) {
+          isNANPStandardPrefix = true
+        } else {
+          isNANPStandardPrefix = false
+        }
+      } else {
+        isNANPStandardPrefix = true
+      }
+    } else {
+      isNANPStandardPrefix = false
+    }
+
+    let sharedCallingCodeKey: String?
+    if internationalPrefixRule != .complex {
+      if isNANPStandardPrefix {
+        sharedCallingCodeKey = "1|NANP_STD"
+      } else {
+        let npfpToken = metadata.nationalPrefixForParsing ?? ""
+        let nptrToken = metadata.nationalPrefixTransformRule ?? ""
+        sharedCallingCodeKey =
+          "\(callingCode)|\(internationalPrefixRule)|\(npfpToken)|\(nptrToken)"
+      }
+    } else {
+      sharedCallingCodeKey = nil
+    }
+
     guard let mobile = metadata.mobile else {
-      return .noMobile
+      return MobileLengthBound(
+        hasNoMobile: true,
+        minDigits: nil,
+        allowedLengths: nil,
+        callingCode: callingCode,
+        callingCodeDigits: callingCodeDigits,
+        nationalPrefixRule: nationalPrefixRule,
+        internationalPrefixRule: internationalPrefixRule,
+        sharedCallingCodeKey: sharedCallingCodeKey,
+        isNANPStandardPrefix: isNANPStandardPrefix
+      )
     }
 
     guard mobile.possibleLengths != nil else {
-      return .unconstrained
+      return MobileLengthBound(
+        hasNoMobile: false,
+        minDigits: nil,
+        allowedLengths: nil,
+        callingCode: callingCode,
+        callingCodeDigits: callingCodeDigits,
+        nationalPrefixRule: nationalPrefixRule,
+        internationalPrefixRule: internationalPrefixRule,
+        sharedCallingCodeKey: sharedCallingCodeKey,
+        isNANPStandardPrefix: isNANPStandardPrefix
+      )
     }
 
     let rawNational = phoneNumberUtility.possiblePhoneNumberLengths(
@@ -894,26 +1022,58 @@ enum CountryCodeResolver {
       phoneNumberType: .mobile,
       lengthType: .localOnly
     )
-    let positiveNational = rawNational.filter { $0 > 0 }
-    let positiveLocalOnly = rawLocalOnly.filter { $0 > 0 }
-
-    if let minNational = positiveNational.min() {
-      if let minLocal = positiveLocalOnly.min(), minLocal < minNational {
-        return .minNationalDigits(minLocal)
+    var allowedLengths: Set<Int> = []
+    for length in rawNational {
+      if length > 0 {
+        allowedLengths.insert(length)
       }
-
-      return .minNationalDigits(minNational)
     }
 
-    if let minLocal = positiveLocalOnly.min() {
-      return .minNationalDigits(minLocal)
+    for length in rawLocalOnly {
+      if length > 0 {
+        allowedLengths.insert(length)
+      }
+    }
+
+    if let minLength = allowedLengths.min() {
+      return MobileLengthBound(
+        hasNoMobile: false,
+        minDigits: minLength,
+        allowedLengths: allowedLengths,
+        callingCode: callingCode,
+        callingCodeDigits: callingCodeDigits,
+        nationalPrefixRule: nationalPrefixRule,
+        internationalPrefixRule: internationalPrefixRule,
+        sharedCallingCodeKey: sharedCallingCodeKey,
+        isNANPStandardPrefix: isNANPStandardPrefix
+      )
     }
 
     if rawNational == [-1] {
-      return .noMobile
+      return MobileLengthBound(
+        hasNoMobile: true,
+        minDigits: nil,
+        allowedLengths: nil,
+        callingCode: callingCode,
+        callingCodeDigits: callingCodeDigits,
+        nationalPrefixRule: nationalPrefixRule,
+        internationalPrefixRule: internationalPrefixRule,
+        sharedCallingCodeKey: sharedCallingCodeKey,
+        isNANPStandardPrefix: isNANPStandardPrefix
+      )
     }
 
-    return .unconstrained
+    return MobileLengthBound(
+      hasNoMobile: false,
+      minDigits: nil,
+      allowedLengths: nil,
+      callingCode: callingCode,
+      callingCodeDigits: callingCodeDigits,
+      nationalPrefixRule: nationalPrefixRule,
+      internationalPrefixRule: internationalPrefixRule,
+      sharedCallingCodeKey: sharedCallingCodeKey,
+      isNANPStandardPrefix: isNANPStandardPrefix
+    )
   }
 
   /// Invisible Unicode bidi/directional and zero-width scalars often inserted by iOS Contacts/WhatsApp.
@@ -2411,7 +2571,7 @@ enum CountryCodeResolver {
     var outOfPoolCandidates: [CountryCodeCandidate] = []
     if allowsGlobalFallback && (poolCandidates.isEmpty || nonZeroZeroIDDMatch != nil) {
       let candidateRegionSet = Set(candidateRegions)
-      let fallbackRegions = CountryCatalog.allOptions.map(\.regionCode).filter {
+      let fallbackRegions = CountryCatalog.allRegionCodes.filter {
         !candidateRegionSet.contains($0)
       }
       outOfPoolCandidates = evaluateOutOfPoolMobileRegionsImpl(
@@ -4414,7 +4574,8 @@ enum CountryCodeResolver {
     useExplicitPlusProbeCache: Bool,
     explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
     phoneNumberUtility: PhoneNumberUtility,
-    cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil
+    cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil,
+    onDirectParseOutcome: ((Result<PhoneNumber, Error>) -> Void)? = nil
   ) -> TerritoryParseCandidate? {
     let resolvedHasLeadingBracketedGroup: Bool
     if let hasLeadingBracketedGroup {
@@ -4429,11 +4590,23 @@ enum CountryCodeResolver {
       && rawDigits.hasPrefix(ccDigits)
       && (rawGroups.count <= 1 || rawGroups.first == ccDigits.count)
 
-    if let direct = try? phoneNumberUtility.parse(
-      parseInput,
-      withRegion: option.regionCode,
-      ignoreType: false
-    ) {
+    let directParseResult: Result<PhoneNumber, Error>
+    do {
+      let parsedDirect = try phoneNumberUtility.parse(
+        parseInput,
+        withRegion: option.regionCode,
+        ignoreType: false
+      )
+      directParseResult = .success(parsedDirect)
+    } catch {
+      directParseResult = .failure(error)
+    }
+
+    if let onDirectParseOutcome {
+      onDirectParseOutcome(directParseResult)
+    }
+
+    if case .success(let direct) = directParseResult {
       let passesCheapFilter: Bool
       if let cheapDirectFilter {
         passesCheapFilter = cheapDirectFilter(direct)
@@ -5335,33 +5508,113 @@ enum CountryCodeResolver {
     }
 
     var bestByE164: [String: CountryCodeCandidate] = [:]
+    let startsWithZeroZero = rawDigits.hasPrefix("00")
+    let startsWithZeroOneOne = rawDigits.hasPrefix("011")
+    let startsWithZero = rawDigits.hasPrefix("0")
+    let containsPlus = sanitizedRaw.contains("+") || sanitizedRaw.contains("\u{FF0B}")
+    var allowedRegionBySharedCCKey: [String: String] = [:]
+    var ambiguousAllowedRegionsBySharedCCKey: [String: Set<String>] = [:]
 
     for region in regions {
+      let bound: MobileLengthBound
+      if useSharedMobileBounds {
+        bound = sharedMobileLengthBoundByRegion[region] ?? .unconstrained
+      } else {
+        bound = computeMobileLengthBound(
+          for: region,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      }
+
       if preFilterByMobileLength {
-        let bound: MobileLengthBound
-        if useSharedMobileBounds {
-          bound = sharedMobileLengthBoundByRegion[region] ?? .unconstrained
-        } else {
-          bound = computeMobileLengthBound(
-            for: region,
-            phoneNumberUtility: phoneNumberUtility
-          )
+        if bound.hasNoMobile {
+          continue
         }
 
-        switch bound {
-        case .noMobile:
+        if let minLength = bound.minDigits, minLength > rawDigitCount {
           continue
-        case .minNationalDigits(let minLength):
-          if minLength > rawDigitCount {
+        }
+
+        if let allowedLengths = bound.allowedLengths,
+          !containsPlus,
+          !startsWithZeroZero,
+          !startsWithZeroOneOne,
+          bound.internationalPrefixRule != .complex,
+          !rawDigits.hasPrefix(bound.callingCodeDigits)
+        {
+          switch bound.nationalPrefixRule {
+          case .none:
+            if startsWithZero {
+              if !allowedLengths.contains(rawDigitCount)
+                && !allowedLengths.contains(rawDigitCount - 1)
+              {
+                continue
+              }
+            } else {
+              if !allowedLengths.contains(rawDigitCount) {
+                continue
+              }
+            }
+          case .literal(let prefix):
+            if rawDigits.hasPrefix(prefix) {
+              let strippedLength = rawDigitCount - prefix.count
+              if !allowedLengths.contains(rawDigitCount)
+                && !allowedLengths.contains(strippedLength)
+              {
+                continue
+              }
+            } else if startsWithZero {
+              if !allowedLengths.contains(rawDigitCount)
+                && !allowedLengths.contains(rawDigitCount - 1)
+              {
+                continue
+              }
+            } else {
+              if !allowedLengths.contains(rawDigitCount) {
+                continue
+              }
+            }
+          case .complex:
+            break
+          }
+        }
+      }
+
+      let canUseSharedCCCache: Bool
+      if preFilterByMobileLength,
+        let ccKey = bound.sharedCallingCodeKey,
+        !containsPlus,
+        !startsWithZeroZero,
+        !startsWithZeroOneOne,
+        !rawDigits.hasPrefix(bound.callingCodeDigits),
+        (!bound.isNANPStandardPrefix || rawDigitCount >= 8)
+      {
+        canUseSharedCCCache = !ccKey.isEmpty
+      } else {
+        canUseSharedCCCache = false
+      }
+
+      if canUseSharedCCCache, let ccKey = bound.sharedCallingCodeKey {
+        if let allowedRegion = allowedRegionBySharedCCKey[ccKey] {
+          if allowedRegion != region {
             continue
           }
-        case .unconstrained:
-          break
+        } else if let ambiguousAllowed = ambiguousAllowedRegionsBySharedCCKey[ccKey],
+          !ambiguousAllowed.contains(region)
+        {
+          continue
         }
       }
 
       guard let option = CountryCatalog.option(for: region) else {
         continue
+      }
+
+      let activeSharedCCKey: String?
+      if canUseSharedCCCache {
+        activeSharedCCKey = bound.sharedCallingCodeKey
+      } else {
+        activeSharedCCKey = nil
       }
 
       guard
@@ -5400,6 +5653,55 @@ enum CountryCodeResolver {
               return true
             } else {
               return false
+            }
+          },
+          onDirectParseOutcome: { outcome in
+            guard let ccKey = activeSharedCCKey else {
+              return
+            }
+
+            switch outcome {
+            case .success(let direct):
+              guard direct.countryCode == option.callingCode else {
+                return
+              }
+
+              if let matchedRegion = AddressBookCountryProfile.resolveRegion(
+                for: direct,
+                phoneNumberUtility: phoneNumberUtility,
+                preferStoredRegionID: true
+              ) {
+                if matchedRegion != region {
+                  if direct.type == .mobile {
+                    allowedRegionBySharedCCKey[ccKey] = matchedRegion
+                  } else {
+                    allowedRegionBySharedCCKey[ccKey] = ""
+                  }
+                } else if phoneNumberUtility.getRegionCode(of: direct) == region {
+                  if direct.type == .mobile {
+                    allowedRegionBySharedCCKey[ccKey] = region
+                  } else {
+                    allowedRegionBySharedCCKey[ccKey] = ""
+                  }
+                }
+              }
+            case .failure(let error):
+              if case PhoneNumberError.ambiguousNumber(let phoneNumbers) = error {
+                var matchedRegions: Set<String> = []
+                for candidate in phoneNumbers {
+                  if candidate.countryCode == option.callingCode,
+                    let matchedRegion = AddressBookCountryProfile.resolveRegion(
+                      for: candidate,
+                      phoneNumberUtility: phoneNumberUtility,
+                      preferStoredRegionID: true
+                    )
+                  {
+                    matchedRegions.insert(matchedRegion)
+                  }
+                }
+
+                ambiguousAllowedRegionsBySharedCCKey[ccKey] = matchedRegions
+              }
             }
           }
         )

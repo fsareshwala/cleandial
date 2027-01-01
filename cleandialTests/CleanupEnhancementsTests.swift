@@ -29837,6 +29837,68 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func outOfPoolMobilePrefilterMatchesUnfilteredForSharedCallingCodesAndPrefixes() {
+    let utility = Contact.sharedPhoneNumberUtility
+    #expect(CountryCatalog.allRegionCodes == CountryCatalog.allOptions.map(\.regionCode))
+
+    let allRegions = CountryCatalog.allRegionCodes
+    let cases: [(raw: String, digits: String)] = [
+      // NANP (+1) shared calling code territories (US, CA, JM, BS, BM, TT, PR)
+      ("415 555 0100", "4155550100"),
+      ("1 415 555 0100", "14155550100"),
+      ("876 555 0123", "8765550123"),
+      ("242 555 0123", "2425550123"),
+      ("441 555 0123", "4415550123"),
+      ("868 555 0123", "8685550123"),
+      ("787 555 0123", "7875550123"),
+      // UK (+44) shared calling code (GB, GG, IM, JE)
+      ("07700 900123", "07700900123"),
+      ("44 7700 900123", "447700900123"),
+      ("44 07700 900123", "4407700900123"),
+      ("07781 123456", "07781123456"),
+      ("07624 123456", "07624123456"),
+      ("07797 123456", "07797123456"),
+      // Other shared calling codes & trunk prefixes / leading zeros / IDDs
+      ("0412 345 678", "0412345678"),
+      ("61 412 345 678", "61412345678"),
+      ("8 912 345 6789", "89123456789"),
+      ("0 912 345 6789", "09123456789"),
+      ("912 345 6789", "9123456789"),
+      ("347 123 4567", "3471234567"),
+      ("06 12 34 56 78", "0612345678"),
+      ("0012345678", "0012345678"),
+      ("00447700900123", "00447700900123"),
+      ("011447700900123", "011447700900123"),
+      ("015112345678", "015112345678"),
+      ("090-1234-5678", "09012345678"),
+      ("999999999999", "999999999999"),
+    ]
+
+    for input in cases {
+      let filtered = CountryCodeResolver.evaluateOutOfPoolMobileRegions(
+        allRegions,
+        sanitizedRaw: input.raw,
+        rawDigits: input.digits,
+        defaultRegionCode: "DE",
+        phoneNumberUtility: utility,
+        preFilterByMobileLength: true
+      )
+      let unfiltered = CountryCodeResolver.evaluateOutOfPoolMobileRegions(
+        allRegions,
+        sanitizedRaw: input.raw,
+        rawDigits: input.digits,
+        defaultRegionCode: "DE",
+        phoneNumberUtility: utility,
+        preFilterByMobileLength: false
+      )
+      #expect(filtered.map(\.e164) == unfiltered.map(\.e164))
+      #expect(filtered.map(\.regionCode) == unfiltered.map(\.regionCode))
+      #expect(filtered.map(\.score) == unfiltered.map(\.score))
+      #expect(filtered.map(\.internationalPreview) == unfiltered.map(\.internationalPreview))
+    }
+  }
+
+  @Test
   func sanitizeRawPhoneStringASCIIFastPathMatchesReference() {
     let cases: [(input: String, expected: String)] = [
       ("", ""),

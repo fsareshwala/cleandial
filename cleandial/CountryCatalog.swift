@@ -55,6 +55,8 @@ struct CountryOption: Identifiable, Equatable, Hashable, Sendable {
 enum CountryCatalog {
   static let allOptions: [CountryOption] = buildAllOptions()
 
+  static let allRegionCodes: [String] = allOptions.map(\.regionCode)
+
   static let optionsByRegion: [String: CountryOption] = {
     var map: [String: CountryOption] = [:]
     for option in allOptions {
@@ -65,7 +67,7 @@ enum CountryCatalog {
   }()
 
   private static let regionByNormalizedName: [String: String] = buildCountryNameLookup(
-    forRegionCodes: allOptions.map(\.regionCode),
+    forRegionCodes: allRegionCodes,
     includeNonDialingPostalAliases: false
   )
 
