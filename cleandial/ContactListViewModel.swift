@@ -312,6 +312,14 @@ final class ContactListViewModel {
   private var polishListVersion: Int = 0
   private var incompleteListVersion: Int = 0
 
+  private struct SelectionSummaryCache {
+    let query: String
+    let version: Int
+    let selectedCount: Int
+    let allReadySelected: Bool
+    let hadVisibleItems: Bool
+  }
+
   @ObservationIgnored
   private var isUpdatingSearchIndexesInternally = false
   @ObservationIgnored
@@ -321,13 +329,19 @@ final class ContactListViewModel {
   @ObservationIgnored
   private(set) var formatFilterCacheRebuildCount = 0
   @ObservationIgnored
+  private var formatSelectionCache: SelectionSummaryCache?
+  @ObservationIgnored
   private var countryFilterCache: PartitionedSliceCache<CountryCodeItem>?
   @ObservationIgnored
   private(set) var countryFilterCacheRebuildCount = 0
   @ObservationIgnored
+  private var countrySelectionCache: SelectionSummaryCache?
+  @ObservationIgnored
   private var duplicateFilterCache: PartitionedSliceCache<DuplicateGroup>?
   @ObservationIgnored
   private(set) var duplicateFilterCacheRebuildCount = 0
+  @ObservationIgnored
+  private var duplicateSelectionCache: SelectionSummaryCache?
   @ObservationIgnored
   private var invalidFilterCache: FilteredSliceCache<InvalidNumberItem>?
   @ObservationIgnored
@@ -335,9 +349,13 @@ final class ContactListViewModel {
   @ObservationIgnored
   private(set) var polishFilterCacheRebuildCount = 0
   @ObservationIgnored
+  private var polishSelectionCache: SelectionSummaryCache?
+  @ObservationIgnored
   private var incompleteFilterCache: PartitionedSliceCache<IncompleteCardItem>?
   @ObservationIgnored
   private(set) var incompleteFilterCacheRebuildCount = 0
+  @ObservationIgnored
+  private var incompleteSelectionCache: SelectionSummaryCache?
 
   struct PreparedSearchQuery: Equatable, Sendable {
     let rawTrimmedLowercased: String
@@ -822,24 +840,44 @@ final class ContactListViewModel {
     return contactsNeedingFormatting.count
   }
 
-  var selectedFormatCount: Int {
-    var count = 0
-    for contact in filteredContactsNeedingFormatting {
+  private func memoizedFormatSelectionSummary() -> SelectionSummaryCache {
+    let currentQuery = searchText
+    let currentVersion = formatListVersion
+    if let cache = formatSelectionCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
+    }
+
+    let visiblePending = filteredContactsNeedingFormatting
+    var selectedCount = 0
+    var allSelected = !visiblePending.isEmpty
+    for contact in visiblePending {
       if contact.isChecked {
-        count += 1
+        selectedCount += 1
+      } else {
+        allSelected = false
       }
     }
 
-    return count
+    let built = SelectionSummaryCache(
+      query: currentQuery,
+      version: currentVersion,
+      selectedCount: selectedCount,
+      allReadySelected: allSelected,
+      hadVisibleItems: !visiblePending.isEmpty
+    )
+    formatSelectionCache = built
+    return built
+  }
+
+  var selectedFormatCount: Int {
+    return memoizedFormatSelectionSummary().selectedCount
   }
 
   var allPendingContactsSelected: Bool {
-    let visiblePending = filteredContactsNeedingFormatting
-    guard !visiblePending.isEmpty else {
-      return false
-    }
-
-    return visiblePending.allSatisfy(\.isChecked)
+    return memoizedFormatSelectionSummary().allReadySelected
   }
 
   // MARK: - Derived Country Code State
@@ -923,24 +961,50 @@ final class ContactListViewModel {
     }
   }
 
-  var selectedCountryCodeCount: Int {
-    var count = 0
-    for item in visibleCountryCodeItems {
+  private func memoizedCountrySelectionSummary() -> SelectionSummaryCache {
+    let currentQuery = searchText
+    let currentVersion = countryListVersion
+    if let cache = countrySelectionCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
+    }
+
+    let slices = memoizedCountrySlices()
+    var selectedCount = 0
+    var allReadySelected = !slices.ready.isEmpty
+    for item in slices.ready {
       if item.isChecked {
-        count += 1
+        selectedCount += 1
+      } else {
+        allReadySelected = false
       }
     }
 
-    return count
+    for item in slices.needsReview {
+      if item.isChecked {
+        selectedCount += 1
+      }
+    }
+
+    let built = SelectionSummaryCache(
+      query: currentQuery,
+      version: currentVersion,
+      selectedCount: selectedCount,
+      allReadySelected: allReadySelected,
+      hadVisibleItems: !slices.ready.isEmpty || !slices.needsReview.isEmpty
+    )
+    countrySelectionCache = built
+    return built
+  }
+
+  var selectedCountryCodeCount: Int {
+    return memoizedCountrySelectionSummary().selectedCount
   }
 
   var allReadyCountryCodeItemsSelected: Bool {
-    let readyItems = filteredReadyCountryCodeItems
-    guard !readyItems.isEmpty else {
-      return false
-    }
-
-    return readyItems.allSatisfy(\.isChecked)
+    return memoizedCountrySelectionSummary().allReadySelected
   }
 
   var activeCountryRegionCodes: [String] {
@@ -1032,24 +1096,50 @@ final class ContactListViewModel {
     }
   }
 
-  var selectedDuplicateGroupCount: Int {
-    var count = 0
-    for group in visibleDuplicateGroups {
+  private func memoizedDuplicateSelectionSummary() -> SelectionSummaryCache {
+    let currentQuery = searchText
+    let currentVersion = duplicateGroupsRevision
+    if let cache = duplicateSelectionCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
+    }
+
+    let slices = memoizedDuplicateSlices()
+    var selectedCount = 0
+    var allReadySelected = !slices.ready.isEmpty
+    for group in slices.ready {
       if group.isChecked {
-        count += 1
+        selectedCount += 1
+      } else {
+        allReadySelected = false
       }
     }
 
-    return count
+    for group in slices.needsReview {
+      if group.isChecked {
+        selectedCount += 1
+      }
+    }
+
+    let built = SelectionSummaryCache(
+      query: currentQuery,
+      version: currentVersion,
+      selectedCount: selectedCount,
+      allReadySelected: allReadySelected,
+      hadVisibleItems: !slices.ready.isEmpty || !slices.needsReview.isEmpty
+    )
+    duplicateSelectionCache = built
+    return built
+  }
+
+  var selectedDuplicateGroupCount: Int {
+    return memoizedDuplicateSelectionSummary().selectedCount
   }
 
   var allReadyDuplicateGroupsSelected: Bool {
-    let readyGroups = filteredReadyDuplicateGroups
-    guard !readyGroups.isEmpty else {
-      return false
-    }
-
-    return readyGroups.allSatisfy(\.isChecked)
+    return memoizedDuplicateSelectionSummary().allReadySelected
   }
 
   // MARK: - Derived Invalid Number Smart Repair State
@@ -1194,24 +1284,50 @@ final class ContactListViewModel {
     }
   }
 
-  var selectedCardPolishCount: Int {
-    var count = 0
-    for item in visibleCardPolishItems {
+  private func memoizedPolishSelectionSummary() -> SelectionSummaryCache {
+    let currentQuery = searchText
+    let currentVersion = polishListVersion
+    if let cache = polishSelectionCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
+    }
+
+    let slices = memoizedPolishSlices()
+    var selectedCount = 0
+    var allReadySelected = !slices.ready.isEmpty
+    for item in slices.ready {
       if item.isChecked {
-        count += 1
+        selectedCount += 1
+      } else {
+        allReadySelected = false
       }
     }
 
-    return count
+    for item in slices.needsReview {
+      if item.isChecked {
+        selectedCount += 1
+      }
+    }
+
+    let built = SelectionSummaryCache(
+      query: currentQuery,
+      version: currentVersion,
+      selectedCount: selectedCount,
+      allReadySelected: allReadySelected,
+      hadVisibleItems: !slices.ready.isEmpty || !slices.needsReview.isEmpty
+    )
+    polishSelectionCache = built
+    return built
+  }
+
+  var selectedCardPolishCount: Int {
+    return memoizedPolishSelectionSummary().selectedCount
   }
 
   var allReadyCardPolishItemsSelected: Bool {
-    let ready = filteredReadyCardPolishItems
-    guard !ready.isEmpty else {
-      return false
-    }
-
-    return ready.allSatisfy(\.isChecked)
+    return memoizedPolishSelectionSummary().allReadySelected
   }
 
   func anyCardPolishItems() -> Bool {
@@ -1309,24 +1425,50 @@ final class ContactListViewModel {
     }
   }
 
-  var selectedIncompleteCardCount: Int {
-    var count = 0
-    for item in visibleIncompleteCardItems {
+  private func memoizedIncompleteSelectionSummary() -> SelectionSummaryCache {
+    let currentQuery = searchText
+    let currentVersion = incompleteListVersion
+    if let cache = incompleteSelectionCache,
+      cache.query == currentQuery,
+      cache.version == currentVersion
+    {
+      return cache
+    }
+
+    let slices = memoizedIncompleteSlices()
+    var selectedCount = 0
+    var allReadySelected = !slices.ready.isEmpty
+    for item in slices.ready {
       if item.isChecked {
-        count += 1
+        selectedCount += 1
+      } else {
+        allReadySelected = false
       }
     }
 
-    return count
+    for item in slices.needsReview {
+      if item.isChecked {
+        selectedCount += 1
+      }
+    }
+
+    let built = SelectionSummaryCache(
+      query: currentQuery,
+      version: currentVersion,
+      selectedCount: selectedCount,
+      allReadySelected: allReadySelected,
+      hadVisibleItems: !slices.ready.isEmpty || !slices.needsReview.isEmpty
+    )
+    incompleteSelectionCache = built
+    return built
+  }
+
+  var selectedIncompleteCardCount: Int {
+    return memoizedIncompleteSelectionSummary().selectedCount
   }
 
   var allReadyIncompleteCardsSelected: Bool {
-    let ready = filteredReadyIncompleteCardItems
-    guard !ready.isEmpty else {
-      return false
-    }
-
-    return ready.allSatisfy(\.isChecked)
+    return memoizedIncompleteSelectionSummary().allReadySelected
   }
 
   func anyIncompleteCardItems() -> Bool {
@@ -4582,13 +4724,18 @@ final class ContactListViewModel {
         isUpdatingSearchIndexesInternally = false
 
         let currentQuery = searchText
+        var incrementallyMatchedContacts: [Contact]?
+        var didDetermineEmptyQuery = false
         if let cache = formatFilterCache,
           cache.query == currentQuery,
           cache.version == priorVersion
         {
           let prepared = PreparedSearchQuery(rawQuery: currentQuery)
-          if !prepared.isEmpty {
+          if prepared.isEmpty {
+            didDetermineEmptyQuery = true
+          } else {
             var updatedCache = cache
+            var matched: [Contact] = []
             formatFilterCache = nil
             for contact in progressiveFormatBatch {
               let document: PreparedSearchDocument
@@ -4604,11 +4751,54 @@ final class ContactListViewModel {
 
               if document.matches(prepared) {
                 updatedCache.items.append(contact)
+                matched.append(contact)
               }
             }
 
             updatedCache.version = formatListVersion
             formatFilterCache = updatedCache
+            incrementallyMatchedContacts = matched
+          }
+        }
+
+        if let selectionCache = formatSelectionCache,
+          selectionCache.query == currentQuery,
+          selectionCache.version == priorVersion
+        {
+          let newVisibleItems: [Contact]?
+          if let matched = incrementallyMatchedContacts {
+            newVisibleItems = matched
+          } else if currentQuery.isEmpty
+            || didDetermineEmptyQuery
+            || PreparedSearchQuery(rawQuery: currentQuery).isEmpty
+          {
+            newVisibleItems = progressiveFormatBatch
+          } else {
+            newVisibleItems = nil
+          }
+
+          if let newVisibleItems {
+            var selectedCount = selectionCache.selectedCount
+            var allSelected = selectionCache.allReadySelected
+            if !selectionCache.hadVisibleItems && !newVisibleItems.isEmpty {
+              allSelected = true
+            }
+
+            for contact in newVisibleItems {
+              if contact.isChecked {
+                selectedCount += 1
+              } else {
+                allSelected = false
+              }
+            }
+
+            formatSelectionCache = SelectionSummaryCache(
+              query: currentQuery,
+              version: formatListVersion,
+              selectedCount: selectedCount,
+              allReadySelected: allSelected,
+              hadVisibleItems: selectionCache.hadVisibleItems || !newVisibleItems.isEmpty
+            )
           }
         }
       }
