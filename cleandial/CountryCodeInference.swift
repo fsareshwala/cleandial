@@ -2069,17 +2069,24 @@ enum CountryCodeResolver {
     return regions
   }
 
-  private static func resolvePostTrunkSubscriberDigits(
+  static func resolvePostTrunkSubscriberDigits(
     from postPrefixDigits: String,
     for parsed: PhoneNumber,
     targetRegions: [String],
     phoneNumberUtility: PhoneNumberUtility
   ) -> String? {
+    let nationalDigits = parsed.adjustedNationalNumber()
     guard
       !postPrefixDigits.isEmpty
-        && parsed.adjustedNationalNumber().count <= postPrefixDigits.count
+        && nationalDigits.count <= postPrefixDigits.count
     else {
       return nil
+    }
+
+    // When there is no leading zero and post-prefix digits already match the parsed national
+    // digits exactly, no strict trunk-prefix strip can produce the same string.
+    if !parsed.leadingZero && postPrefixDigits == nationalDigits {
+      return postPrefixDigits
     }
 
     for region in targetRegions {
@@ -2242,21 +2249,28 @@ enum CountryCodeResolver {
       return false
     }
 
-    let targetRegions = candidateTargetRegions(
-      for: parsed,
-      parseRegionCode: nil,
-      phoneNumberUtility: phoneNumberUtility,
-      preferStoredRegionID: preferStoredRegionID
-    )
-    guard
-      let subscriberDigits = resolvePostTrunkSubscriberDigits(
-        from: postCCDigits,
+    let subscriberDigits: String
+    if !parsed.leadingZero && postCCDigits == nationalDigits {
+      subscriberDigits = postCCDigits
+    } else {
+      let targetRegions = candidateTargetRegions(
         for: parsed,
-        targetRegions: targetRegions,
-        phoneNumberUtility: phoneNumberUtility
+        parseRegionCode: nil,
+        phoneNumberUtility: phoneNumberUtility,
+        preferStoredRegionID: preferStoredRegionID
       )
-    else {
-      return false
+      guard
+        let resolved = resolvePostTrunkSubscriberDigits(
+          from: postCCDigits,
+          for: parsed,
+          targetRegions: targetRegions,
+          phoneNumberUtility: phoneNumberUtility
+        )
+      else {
+        return false
+      }
+
+      subscriberDigits = resolved
     }
 
     return isInternationallyFormattable(
@@ -4908,7 +4922,7 @@ enum CountryCodeResolver {
     return false
   }
 
-  private static func stripNationalPrefixForParsing(
+  static func stripNationalPrefixForParsing(
     from number: String,
     territory: MetadataTerritory
   ) -> String? {
@@ -4916,6 +4930,30 @@ enum CountryCodeResolver {
       !possibleNationalPrefix.isEmpty
     else {
       return nil
+    }
+
+    let hasTransformRule: Bool
+    if let transformRule = territory.nationalPrefixTransformRule, !transformRule.isEmpty {
+      hasTransformRule = true
+    } else {
+      hasTransformRule = false
+    }
+
+    if !hasTransformRule && (possibleNationalPrefix == "0" || possibleNationalPrefix == "1") {
+      guard number.hasPrefix(possibleNationalPrefix) else {
+        return nil
+      }
+
+      let transformedNumber = String(number.dropFirst())
+      if let nationalNumberRule = territory.generalDesc?.nationalNumberPattern,
+        !nationalNumberRule.isEmpty,
+        matchesEntirePattern(nationalNumberRule, in: number),
+        !matchesEntirePattern(nationalNumberRule, in: transformedNumber)
+      {
+        return nil
+      }
+
+      return transformedNumber
     }
 
     let prefixPattern = "^(?:\(possibleNationalPrefix))"

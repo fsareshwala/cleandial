@@ -41424,3 +41424,157 @@ struct InPlaceFilterCacheSelectionTests {
     #expect(viewModel.incompleteFilterCacheRebuildCount == 1)
   }
 }
+
+@Suite("Explicit-Plus & Literal National Prefix Fast-Path Parity")
+struct ExplicitPlusAndPrefixFastPathParityTests {
+  @Test func nonTrunkTrunkZeroTrunkOneLeadingZeroAndTransformRuleParity() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+    let cases: [(raw: String, region: String, expectedValid: Bool)] = [
+      // Non-trunk explicit-+ (fast path: !leadingZero && postCC == national)
+      ("+14155550100", "US", true),
+      ("+442079460958", "GB", true),
+      ("+4930123456", "DE", true),
+      // Trunk-0 explicit-+ (GB, DE, AU)
+      ("+4402079460958", "GB", true),
+      ("+49030123456", "DE", true),
+      ("+610412345678", "AU", true),
+      // Trunk-1 explicit-+ (US)
+      ("+114155550100", "US", true),
+      // Leading-zero territory (Italy +39)
+      ("+390212345678", "IT", true),
+      // Transform-rule territory (e.g., Argentina +54 mobile 9, Mexico +52)
+      ("+5491112345678", "AR", true),
+      ("+5215512345678", "MX", false),
+    ]
+
+    for entry in cases {
+      let parsed = try? utility.parse(entry.raw, withRegion: entry.region, ignoreType: true)
+      if let parsed {
+        let isValid = CountryCodeResolver.isValidExplicitPlusParse(
+          parsed,
+          forSanitized: entry.raw,
+          phoneNumberUtility: utility
+        )
+        #expect(isValid == entry.expectedValid, "raw=\(entry.raw)")
+
+        let ccDigits = String(parsed.countryCode)
+        let bodyDigits = CountryCodeResolver.extractAllASCIIDigits(from: entry.raw)
+        if bodyDigits.hasPrefix(ccDigits) {
+          let postCC = String(bodyDigits.dropFirst(ccDigits.count))
+          let resolved = CountryCodeResolver.resolvePostTrunkSubscriberDigits(
+            from: postCC,
+            for: parsed,
+            targetRegions: [entry.region],
+            phoneNumberUtility: utility
+          )
+          if entry.expectedValid {
+            #expect(resolved != nil, "raw=\(entry.raw)")
+          }
+        }
+      } else {
+        #expect(entry.expectedValid == false, "raw=\(entry.raw)")
+      }
+    }
+  }
+
+  @Test func literalZeroAndOnePrefixFastPathMatchesRegexAcrossAllTerritories() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    func regexReferenceStrip(
+      from number: String,
+      territory: MetadataTerritory
+    ) -> String? {
+      guard let npfp = territory.nationalPrefixForParsing, !npfp.isEmpty else {
+        return nil
+      }
+
+      guard
+        let regex = try? NSRegularExpression(
+          pattern: "^(?:\(npfp))",
+          options: [.caseInsensitive]
+        )
+      else {
+        return nil
+      }
+
+      let range = NSRange(number.startIndex..<number.endIndex, in: number)
+      guard
+        let match = regex.firstMatch(in: number, options: [], range: range),
+        match.range.location == 0,
+        match.range.length > 0,
+        let matchRange = Range(match.range, in: number)
+      else {
+        return nil
+      }
+
+      let transformed = String(number[matchRange.upperBound...])
+      if let rule = territory.generalDesc?.nationalNumberPattern,
+        !rule.isEmpty,
+        let ruleRegex = try? NSRegularExpression(pattern: "^(?:\(rule))$")
+      {
+        let fullRange = NSRange(number.startIndex..<number.endIndex, in: number)
+        let nextRange = NSRange(transformed.startIndex..<transformed.endIndex, in: transformed)
+        let matchesFull = ruleRegex.firstMatch(in: number, options: [], range: fullRange) != nil
+        let matchesNext =
+          ruleRegex.firstMatch(in: transformed, options: [], range: nextRange) != nil
+        if matchesFull && !matchesNext {
+          return nil
+        }
+      }
+
+      if transformed == number || transformed.count > number.count {
+        return nil
+      }
+
+      return transformed
+    }
+
+    var testedLiteralZero = 0
+    var testedLiteralOne = 0
+    for region in CountryCatalog.allRegionCodes {
+      guard let territory = utility.metadata(for: region),
+        let npfp = territory.nationalPrefixForParsing
+      else {
+        continue
+      }
+
+      if let transformRule = territory.nationalPrefixTransformRule, !transformRule.isEmpty {
+        continue
+      }
+
+      guard npfp == "0" || npfp == "1" else {
+        continue
+      }
+
+      if npfp == "0" {
+        testedLiteralZero += 1
+      } else {
+        testedLiteralOne += 1
+      }
+
+      let samples = [
+        "",
+        "0",
+        "1",
+        "02079460958",
+        "0412345678",
+        "0044123456",
+        "14155550100",
+        "18005550199",
+        "4155550100",
+        "7700900123",
+      ]
+      for sample in samples {
+        let actual = CountryCodeResolver.stripNationalPrefixForParsing(
+          from: sample,
+          territory: territory
+        )
+        let expected = regexReferenceStrip(from: sample, territory: territory)
+        #expect(actual == expected, "region=\(region) sample=\(sample)")
+      }
+    }
+
+    #expect(testedLiteralZero > 0)
+    #expect(testedLiteralOne > 0)
+  }
+}
