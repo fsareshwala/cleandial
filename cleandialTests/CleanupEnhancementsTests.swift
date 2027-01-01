@@ -37221,6 +37221,193 @@ struct DeferredThumbnailFetchTests {
     #expect(failed[0].code == 403)
   }
 
+  @Test func crossOperationGroupMembershipUpdatesAreBatchedInRecreateAndRevert() throws {
+    final class CrossOpGroupBatchBackend: UndoStoreBackend {
+      var storedByID: [String: CNContact] = [:]
+      var restoreBatchCalls: [[(groupIdentifiers: [String], department: String)]] = []
+      var singleRestoreCalls = 0
+      var removeBatchCalls: [[(groupIdentifiers: [String], survivorID: String)]] = []
+      var singleRemoveCalls = 0
+      private var nextID = 0
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return storedByID[identifier]
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        return ["icloud"]
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        nextID += 1
+        let newID = "minted-\(nextID)"
+        storedByID[newID] = (mutable.copy() as? CNContact) ?? mutable
+        return newID
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {
+        storedByID[mutable.identifier] = (mutable.copy() as? CNContact) ?? mutable
+      }
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        var minted: [String] = []
+        for addition in additions {
+          let newID = try addContact(
+            addition.mutable,
+            toContainerWithIdentifier: addition.containerIdentifier
+          )
+          minted.append(newID)
+        }
+
+        try updateContact(survivorMutable)
+        return minted
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {
+        singleRestoreCalls += 1
+      }
+
+      func restoreGroupMembershipsBatch(
+        _ entries: [(groupIdentifiers: [String], mutable: CNMutableContact)]
+      ) {
+        restoreBatchCalls.append(
+          entries.map { entry in
+            return (
+              groupIdentifiers: entry.groupIdentifiers,
+              department: entry.mutable.departmentName
+            )
+          }
+        )
+      }
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {
+        singleRemoveCalls += 1
+      }
+
+      func removeDonatedGroupMembershipsBatch(
+        _ entries: [
+          (groupIdentifiers: [String], fromSurvivor: CNContact, survivorIdentifier: String)
+        ]
+      ) {
+        removeBatchCalls.append(
+          entries.map { entry in
+            return (
+              groupIdentifiers: entry.groupIdentifiers,
+              survivorID: entry.survivorIdentifier
+            )
+          }
+        )
+      }
+    }
+
+    // 1. recreateContacts batches all restored group memberships into one call per chunk.
+    let recreateBackend = CrossOpGroupBatchBackend()
+    let deletedOne = makeTestCNContact(givenName: "Alice", familyName: "One")
+    let mutableOne = try #require(deletedOne.mutableCopy() as? CNMutableContact)
+    mutableOne.departmentName = "d1"
+    let deletedTwo = makeTestCNContact(givenName: "Bob", familyName: "Two")
+    let mutableTwo = try #require(deletedTwo.mutableCopy() as? CNMutableContact)
+    mutableTwo.departmentName = "d2"
+    let recreateResult = ContactStoreService.recreateContacts(
+      [
+        DeletedContactUndoSnapshot(
+          contact: (mutableOne.copy() as? CNContact) ?? deletedOne,
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: ["g1", "g2"]
+        ),
+        DeletedContactUndoSnapshot(
+          contact: (mutableTwo.copy() as? CNContact) ?? deletedTwo,
+          imageData: nil,
+          containerIdentifier: "icloud",
+          groupIdentifiers: ["g3"]
+        ),
+      ],
+      in: recreateBackend
+    )
+    #expect(recreateResult.succeededCount == 2)
+    #expect(recreateBackend.singleRestoreCalls == 0)
+    #expect(recreateBackend.restoreBatchCalls.count == 1)
+    #expect(recreateBackend.restoreBatchCalls[0].count == 2)
+    #expect(recreateBackend.restoreBatchCalls[0][0].groupIdentifiers == ["g1", "g2"])
+    #expect(recreateBackend.restoreBatchCalls[0][1].groupIdentifiers == ["g3"])
+
+    // 2. revertMerges batches donated group removals across merges in the chunk.
+    let revertBackend = CrossOpGroupBatchBackend()
+    let survivorA = makeTestCNContact(givenName: "Surv", familyName: "A")
+    let survivorB = makeTestCNContact(givenName: "Surv", familyName: "B")
+    let absorbedA = makeTestCNContact(givenName: "Abs", familyName: "A")
+    let absorbedB = makeTestCNContact(givenName: "Abs", familyName: "B")
+    revertBackend.storedByID[survivorA.identifier] = survivorA
+    revertBackend.storedByID[survivorB.identifier] = survivorB
+    let mergeSnapshots = [
+      MergeGroupUndoSnapshot(
+        originalSurvivor: survivorA,
+        survivorOriginallyHadPhoto: false,
+        photoWasDonated: false,
+        originalSurvivorGroupIdentifiers: [],
+        absorbedSnapshots: [
+          DeletedContactUndoSnapshot(
+            contact: absorbedA,
+            imageData: nil,
+            containerIdentifier: "icloud",
+            groupIdentifiers: ["ga"]
+          )
+        ]
+      ),
+      MergeGroupUndoSnapshot(
+        originalSurvivor: survivorB,
+        survivorOriginallyHadPhoto: false,
+        photoWasDonated: false,
+        originalSurvivorGroupIdentifiers: [],
+        absorbedSnapshots: [
+          DeletedContactUndoSnapshot(
+            contact: absorbedB,
+            imageData: nil,
+            containerIdentifier: "icloud",
+            groupIdentifiers: ["gb"]
+          )
+        ]
+      ),
+    ]
+    let revertResult = ContactStoreService.revertMerges(
+      mergeSnapshots,
+      in: revertBackend
+    )
+    #expect(revertResult.succeededCount == 2)
+    #expect(revertBackend.singleRestoreCalls == 0)
+    #expect(revertBackend.restoreBatchCalls.count == 2)
+    #expect(revertBackend.singleRemoveCalls == 0)
+    #expect(revertBackend.removeBatchCalls.count == 1)
+    #expect(revertBackend.removeBatchCalls[0].count == 2)
+    #expect(revertBackend.removeBatchCalls[0][0].groupIdentifiers == ["ga"])
+    #expect(revertBackend.removeBatchCalls[0][1].groupIdentifiers == ["gb"])
+  }
+
   @MainActor
   @Test func ignoringSingleItemPrunesOnlyItsSearchIndexEntryAcrossAllSixCategories() async {
     let format1 = makeTestCNContact(
