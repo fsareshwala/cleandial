@@ -58,10 +58,11 @@ enum InvalidNumberAnalyzer {
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> [InvalidNumberItem] {
+    let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     return contacts.map { contact in
       analyzeSingle(
         contact: contact,
-        defaultRegionCode: defaultRegionCode,
+        defaultRegionCode: safeRegion,
         pinnedRegionCodes: pinnedRegionCodes,
         countryProfile: countryProfile,
         phoneNumberUtility: phoneNumberUtility
@@ -1092,6 +1093,44 @@ enum InvalidNumberAnalyzer {
       return nil
     }
 
+    let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitizedCandidate)
+    guard
+      !CountryCodeResolver.hasUnsupportedPhoneCharacters(
+        inSanitized: sanitizedCandidate,
+        body: split.body
+      )
+    else {
+      return nil
+    }
+
+    let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
+    if CountryCodeResolver.hasExplicitPlusPrefix(sanitized: sanitizedCandidate) {
+      let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(
+        sanitizedCandidate,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      guard
+        let strictParsed = try? phoneNumberUtility.parse(
+          normalizedInput,
+          withRegion: safeRegion,
+          ignoreType: false
+        ),
+        let formattedInternational =
+          CountryCodeResolver.validatedExplicitPlusInternationalFormat(
+            strictParsed,
+            forSanitized: sanitizedCandidate,
+            phoneNumberUtility: phoneNumberUtility,
+            preferStoredRegionID: true
+          )
+      else {
+        return nil
+      }
+
+      return formattedInternational
+    }
+
+    // Do NOT pass ContactScanCache here: callers test multiple synthetic candidate strings that
+    // share the original contact's `deviceContact.identifier:devicePhoneNumber.identifier` key.
     let labeled = CNLabeledValue(
       label: label,
       value: CNPhoneNumber(stringValue: rawCandidate)
@@ -1104,44 +1143,15 @@ enum InvalidNumberAnalyzer {
     let candidateContact = Contact(
       deviceContact: deviceContact,
       devicePhoneNumber: labeled,
-      defaultRegionCode: defaultRegionCode,
+      defaultRegionCode: safeRegion,
       phoneNumberUtility: phoneNumberUtility,
       precomputedIdentity: identity,
       parseNonExplicitNumbers: false
     )
 
-    if candidateContact.hasExplicitCountryCode {
-      guard candidateContact.hasValidPhoneNumber else {
-        return nil
-      }
-
-      let safeRegion = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
-      let normalizedInput = CountryCodeResolver.normalizeExtensionForParsing(
-        sanitizedCandidate,
-        phoneNumberUtility: phoneNumberUtility
-      )
-      guard
-        let strictParsed = try? phoneNumberUtility.parse(
-          normalizedInput,
-          withRegion: safeRegion,
-          ignoreType: false
-        ),
-        CountryCodeResolver.isValidExplicitPlusParse(
-          strictParsed,
-          forSanitized: sanitizedCandidate,
-          phoneNumberUtility: phoneNumberUtility,
-          preferStoredRegionID: true
-        )
-      else {
-        return nil
-      }
-
-      return candidateContact.formatPhoneNumber()
-    }
-
     if let resolution = CountryCodeResolver.resolve(
       for: candidateContact,
-      defaultRegionCode: defaultRegionCode,
+      defaultRegionCode: safeRegion,
       pinnedRegionCodes: pinnedRegionCodes,
       profile: countryProfile,
       phoneNumberUtility: phoneNumberUtility
