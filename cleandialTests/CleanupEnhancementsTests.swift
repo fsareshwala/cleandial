@@ -40569,4 +40569,288 @@ struct ContainerSwitchAtomicHealthSnapshotTests {
     #expect(viewModel.addressBookHealth.totalContactCards == 0)
     #expect(viewModel.countryProfile.detectedRegionsSorted.isEmpty)
   }
+
+  @Test("setSelectedContainerID is a no-op while undo or mutation is in flight")
+  @MainActor
+  func setSelectedContainerIDIgnoredWhileUndoOrMutationInFlight() async {
+    final class SuspendingContainerSwitchStore: ContactStoreProviding, @unchecked Sendable {
+      private let lock = NSLock()
+      private let records: [StreamedContactRecord]
+      private let containerList: [ContactAccountContainer]
+      private var saveStarted: CheckedContinuation<Void, Never>?
+      private var saveResume: CheckedContinuation<Void, Never>?
+      private var undoStarted: CheckedContinuation<Void, Never>?
+      private var undoResume: CheckedContinuation<Void, Never>?
+      private var suspendSave = false
+      private var suspendUndo = false
+      private var hasEnteredSave = false
+      private var hasEnteredUndo = false
+      private var fetchCount = 0
+
+      init(
+        records: [StreamedContactRecord],
+        containers: [ContactAccountContainer]
+      ) {
+        self.records = records
+        self.containerList = containers
+      }
+
+      func enableSaveSuspension() {
+        lock.withLock {
+          suspendSave = true
+          hasEnteredSave = false
+        }
+      }
+
+      func enableUndoSuspension() {
+        lock.withLock {
+          suspendUndo = true
+          hasEnteredUndo = false
+        }
+      }
+
+      func waitForSaveStart() async {
+        await withCheckedContinuation { continuation in
+          let alreadyStarted = lock.withLock { () -> Bool in
+            if hasEnteredSave {
+              return true
+            } else {
+              saveStarted = continuation
+              return false
+            }
+          }
+          if alreadyStarted {
+            continuation.resume()
+          }
+        }
+      }
+
+      func resumeSave() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          let cont = saveResume
+          saveResume = nil
+          suspendSave = false
+          return cont
+        }
+        pending?.resume()
+      }
+
+      func waitForUndoStart() async {
+        await withCheckedContinuation { continuation in
+          let alreadyStarted = lock.withLock { () -> Bool in
+            if hasEnteredUndo {
+              return true
+            } else {
+              undoStarted = continuation
+              return false
+            }
+          }
+          if alreadyStarted {
+            continuation.resume()
+          }
+        }
+      }
+
+      func resumeUndo() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+          let cont = undoResume
+          undoResume = nil
+          suspendUndo = false
+          return cont
+        }
+        pending?.resume()
+      }
+
+      func recordedFetchCount() -> Int {
+        return lock.withLock {
+          return fetchCount
+        }
+      }
+
+      func authorizationStatus() -> CNAuthorizationStatus {
+        return .authorized
+      }
+
+      func requestAccess() async throws -> Bool {
+        return true
+      }
+
+      func fetchContainers() async -> [ContactAccountContainer] {
+        return containerList
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        lock.withLock {
+          fetchCount += 1
+        }
+        let snapshot = records
+        return AsyncStream { continuation in
+          for record in snapshot {
+            continuation.yield(record)
+          }
+
+          continuation.finish()
+        }
+      }
+
+      func fetchContacts() -> AsyncStream<Contact> {
+        return AsyncStream { continuation in
+          continuation.finish()
+        }
+      }
+
+      func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+        let shouldWait = lock.withLock { () -> Bool in
+          hasEnteredSave = true
+          return suspendSave
+        }
+        if shouldWait {
+          let startCont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let cont = saveStarted
+            saveStarted = nil
+            return cont
+          }
+          await withCheckedContinuation { continuation in
+            lock.withLock {
+              saveResume = continuation
+            }
+            startCont?.resume()
+          }
+        }
+
+        return SaveOperationResult(
+          succeededCount: contacts.count,
+          failedCount: 0,
+          succeededIdentifiers: Set(contacts.map { return $0.deviceContact.identifier })
+        )
+      }
+
+      func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func mergeDuplicateGroups(
+        _ operations: [DuplicateMergeOperation]
+      ) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+        return []
+      }
+
+      func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+        let shouldWait = lock.withLock { () -> Bool in
+          hasEnteredUndo = true
+          return suspendUndo
+        }
+        if shouldWait {
+          let startCont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let cont = undoStarted
+            undoStarted = nil
+            return cont
+          }
+          await withCheckedContinuation { continuation in
+            lock.withLock {
+              undoResume = continuation
+            }
+            startCont?.resume()
+          }
+        }
+
+        return SaveOperationResult(succeededCount: 1, failedCount: 0)
+      }
+    }
+
+    let containerA = ContactAccountContainer(
+      id: "container-a",
+      name: "iCloud",
+      type: .cardDAV,
+      contactCount: 1
+    )
+    let containerB = ContactAccountContainer(
+      id: "container-b",
+      name: "Work",
+      type: .exchange,
+      contactCount: 0
+    )
+    let card = makeTestCNContact(
+      givenName: "Jordan",
+      familyName: "Taylor",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550199")]
+    )
+    let contact = Contact(
+      deviceContact: card,
+      devicePhoneNumber: card.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let store = SuspendingContainerSwitchStore(
+      records: [.phoneEntry(contact)],
+      containers: [containerA, containerB]
+    )
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    viewModel.setSelectedContainerID("container-a")
+    _ = await viewModel.awaitPendingEvaluations()
+    let baselineFetches = store.recordedFetchCount()
+    #expect(viewModel.selectedContainerID == "container-a")
+
+    // 1. Suspended mutation blocks setSelectedContainerID.
+    store.enableSaveSuspension()
+    let formatTask = Task {
+      await viewModel.saveContacts()
+    }
+    await store.waitForSaveStart()
+    #expect(viewModel.isApplyingMutation == true)
+
+    viewModel.setSelectedContainerID("container-b")
+    #expect(viewModel.selectedContainerID == "container-a")
+    #expect(store.recordedFetchCount() == baselineFetches)
+
+    store.resumeSave()
+    await formatTask.value
+    #expect(viewModel.isApplyingMutation == false)
+    _ = await viewModel.awaitPendingEvaluations()
+    let postSaveFetches = store.recordedFetchCount()
+
+    // 2. Suspended undo blocks setSelectedContainerID.
+    #expect(viewModel.undoStack.count == 1)
+    store.enableUndoSuspension()
+    let undoTask = Task {
+      await viewModel.undoLastAction()
+    }
+    await store.waitForUndoStart()
+    #expect(viewModel.isApplyingUndo == true)
+
+    viewModel.setSelectedContainerID("container-b")
+    #expect(viewModel.selectedContainerID == "container-a")
+    #expect(store.recordedFetchCount() == postSaveFetches)
+
+    store.resumeUndo()
+    await undoTask.value
+    #expect(viewModel.isApplyingUndo == false)
+    _ = await viewModel.awaitPendingEvaluations()
+
+    // 3. Once idle, switching succeeds.
+    viewModel.setSelectedContainerID("container-b")
+    #expect(viewModel.selectedContainerID == "container-b")
+    _ = await viewModel.awaitPendingEvaluations()
+  }
 }

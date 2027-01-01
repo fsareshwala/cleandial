@@ -688,6 +688,10 @@ final class ContactListViewModel {
   }
 
   func setSelectedContainerID(_ containerID: String?) {
+    guard !isApplyingUndo && !isApplyingMutation else {
+      return
+    }
+
     guard selectedContainerID != containerID else {
       return
     }
