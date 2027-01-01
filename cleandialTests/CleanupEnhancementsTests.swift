@@ -31901,7 +31901,7 @@ struct DeferredThumbnailFetchTests {
     )
 
     #expect(singleResult["requested-single"] == thumbSingle)
-    #expect(singleResult["resolved-unified-id"] == thumbSingle)
+    #expect(singleResult["resolved-unified-id"] == nil)
 
     // Multi-element fallback: maps via exact ID and isUnifiedWithContact(withIdentifier:),
     // while empty/unavailable unified thumbnails never overwrite valid entries.
@@ -31945,7 +31945,7 @@ struct DeferredThumbnailFetchTests {
 
     #expect(multiResult["constituent-valid"] == thumbConstituent)
     #expect(multiResult["req-linked"] == thumbLinked)
-    #expect(multiResult["uni-linked"] == thumbLinked)
+    #expect(multiResult["uni-linked"] == nil)
     #expect(multiResult["req-exact"] == thumbExact)
     #expect(multiResult["req-empty-or-missing"] == nil)
     #expect(multiResult["req-unavailable-key"] == nil)
@@ -32076,7 +32076,7 @@ struct DeferredThumbnailFetchTests {
     #expect(digestResult["constituent-a"] == DuplicateGroup.makeThumbnailDigest(for: thumbConstituentA))
     #expect(digestResult["constituent-b"] == DuplicateGroup.makeThumbnailDigest(for: thumbConstituentB))
     #expect(digestResult["req-linked"] == DuplicateGroup.makeThumbnailDigest(for: thumbLinked))
-    #expect(digestResult["uni-linked"] == DuplicateGroup.makeThumbnailDigest(for: thumbLinked))
+    #expect(digestResult["uni-linked"] == nil)
     #expect(digestResult["req-exact"] == DuplicateGroup.makeThumbnailDigest(for: thumbExact))
     #expect(digestResult["req-empty"] == nil)
     #expect(digestResult["req-unavailable"] == nil)
@@ -32106,10 +32106,7 @@ struct DeferredThumbnailFetchTests {
 
     #expect(singleDigestResult == DuplicateGroup.makeThumbnailDigests(from: singleDataResult))
     #expect(singleDigestResult["req-single"] == DuplicateGroup.makeThumbnailDigest(for: thumbSingle))
-    #expect(
-      singleDigestResult["resolved-unified-id"]
-        == DuplicateGroup.makeThumbnailDigest(for: thumbSingle)
-    )
+    #expect(singleDigestResult["resolved-unified-id"] == nil)
 
     // Default protocol extension parity for mocks implementing only fetchThumbnailImageData.
     let mockStore = EnhancementMockStore()
@@ -40117,5 +40114,96 @@ struct UnifiedFallbackConstituentIsolationTests {
     #expect(multiRemaining.contactsByID["MISSING"] == nil)
     #expect(multiRemaining.potentiallyUnifiedIDs?.contains("C1") == false)
     #expect(multiRemaining.potentiallyUnifiedIDs?.contains("U") == true)
+  }
+
+  @Test func fetchThumbnailValuesDoesNotLeakUnifiedPhotoOntoPhotolessConstituent() {
+    let photolessC1 = FakeUnifiedContact(
+      identifier: "C1",
+      givenName: "Photoless",
+      thumbnailData: nil
+    )
+    let unifiedPhotoData = Data([0x01, 0x02, 0x03])
+    let unifiedU = FakeUnifiedContact(
+      identifier: "C1",
+      givenName: "UnifiedWithPhoto",
+      linkedIDs: ["U"],
+      thumbnailData: unifiedPhotoData
+    )
+    let unrelatedUnified = FakeUnifiedContact(
+      identifier: "UNRELATED",
+      givenName: "Unrelated",
+      linkedIDs: [],
+      thumbnailData: Data([0x09, 0x09])
+    )
+
+    var requestedNonUnifiedIDs: [String] = []
+    var transformCount = 0
+    let values = ContactStoreService.fetchThumbnailValues(
+      forContactIdentifiers: ["", "C1", "U", "MISSING"],
+      fetchNonUnified: { chunkIDs, _ in
+        requestedNonUnifiedIDs = chunkIDs
+        return [photolessC1]
+      },
+      fetchUnified: { _, _ in
+        return [unifiedU, unrelatedUnified]
+      },
+      transform: { data in
+        transformCount += 1
+        return data.count
+      }
+    )
+
+    #expect(requestedNonUnifiedIDs.contains("") == false)
+    #expect(values["C1"] == nil)
+    #expect(values["UNRELATED"] == nil)
+    #expect(values["MISSING"] == nil)
+    #expect(values["U"] == unifiedPhotoData.count)
+    #expect(transformCount == 1)
+
+    // Multi-linked synthetic IDs sharing one unified contact still transform only once.
+    let sharedUnified = FakeUnifiedContact(
+      identifier: "C1",
+      givenName: "SharedUnified",
+      linkedIDs: ["U1", "U2"],
+      thumbnailData: unifiedPhotoData
+    )
+    var sharedTransformCount = 0
+    let sharedValues = ContactStoreService.fetchThumbnailValues(
+      forContactIdentifiers: ["C1", "U1", "U2"],
+      fetchNonUnified: { _, _ in
+        return [photolessC1]
+      },
+      fetchUnified: { _, _ in
+        return [sharedUnified]
+      },
+      transform: { data in
+        sharedTransformCount += 1
+        return data.count
+      }
+    )
+
+    #expect(sharedValues["C1"] == nil)
+    #expect(sharedValues["U1"] == unifiedPhotoData.count)
+    #expect(sharedValues["U2"] == unifiedPhotoData.count)
+    #expect(sharedTransformCount == 1)
+
+    // Empty-only identifiers short-circuit without calling store closures.
+    var calledStore = false
+    let emptyValues = ContactStoreService.fetchThumbnailValues(
+      forContactIdentifiers: [""],
+      fetchNonUnified: { _, _ in
+        calledStore = true
+        return []
+      },
+      fetchUnified: { _, _ in
+        calledStore = true
+        return []
+      },
+      transform: { data in
+        return data
+      }
+    )
+    #expect(emptyValues.isEmpty)
+    #expect(calledStore == false)
   }
 }

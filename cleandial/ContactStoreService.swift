@@ -1812,7 +1812,7 @@ struct ContactStoreService: ContactStoreProviding {
   /// non-unified constituent records first and falling back to `unifiedContacts` only for
   /// unmatched synthetic unified identifiers, transforming each non-empty thumbnail `Data`
   /// inside the chunk `autoreleasepool` so digest callers drop raw bytes immediately.
-  private static func fetchThumbnailValues<Value>(
+  static func fetchThumbnailValues<Value>(
     forContactIdentifiers identifiers: Set<String>,
     chunkSize: Int = saveBatchChunkSize,
     fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
@@ -1823,12 +1823,24 @@ struct ContactStoreService: ContactStoreProviding {
       return [:]
     }
 
+    let orderedIDs = Array(
+      identifiers.filter { identifier in
+        if identifier.isEmpty {
+          return false
+        } else {
+          return true
+        }
+      }
+    )
+    guard !orderedIDs.isEmpty else {
+      return [:]
+    }
+
     let thumbKeys: [any CNKeyDescriptor] = [
       CNContactIdentifierKey as any CNKeyDescriptor,
       CNContactThumbnailImageDataKey as any CNKeyDescriptor,
     ]
     let safeChunkSize = max(1, chunkSize)
-    let orderedIDs = Array(identifiers)
     var valuesByID: [String: Value] = [:]
     var startIndex = 0
 
@@ -1867,30 +1879,47 @@ struct ContactStoreService: ContactStoreProviding {
         }
 
         if !remainingIDs.isEmpty {
+          let remainingIDSet = Set(remainingIDs)
           let unifiedContacts = fetchUnified(remainingIDs, thumbKeys)
-          var unifiedWithValues: [(contact: CNContact, value: Value)] = []
-          unifiedWithValues.reserveCapacity(unifiedContacts.count)
+          var unifiedWithData: [(contact: CNContact, data: Data, cachedValue: Value?)] = []
+          unifiedWithData.reserveCapacity(unifiedContacts.count)
           for contact in unifiedContacts {
             if let thumbnailData = validThumbnailData(for: contact) {
-              let value = transform(thumbnailData)
-              unifiedWithValues.append((contact: contact, value: value))
-              if valuesByID[contact.identifier] == nil {
+              var cachedValue: Value? = nil
+              if valuesByID[contact.identifier] == nil
+                && remainingIDSet.contains(contact.identifier)
+              {
+                let value = transform(thumbnailData)
+                cachedValue = value
                 valuesByID[contact.identifier] = value
               }
+
+              unifiedWithData.append(
+                (contact: contact, data: thumbnailData, cachedValue: cachedValue)
+              )
             }
           }
 
           if remainingIDs.count == 1 && unifiedContacts.count == 1 {
-            if let firstWithValue = unifiedWithValues.first,
+            if let firstEntry = unifiedWithData.first,
               valuesByID[remainingIDs[0]] == nil
             {
-              valuesByID[remainingIDs[0]] = firstWithValue.value
+              valuesByID[remainingIDs[0]] = firstEntry.cachedValue ?? transform(firstEntry.data)
             }
           } else {
             for missingID in remainingIDs where valuesByID[missingID] == nil {
-              for entry in unifiedWithValues {
-                if entry.contact.isUnifiedWithContact(withIdentifier: missingID) {
-                  valuesByID[missingID] = entry.value
+              for index in unifiedWithData.indices {
+                if unifiedWithData[index].contact.isUnifiedWithContact(withIdentifier: missingID) {
+                  let value: Value
+                  if let existing = unifiedWithData[index].cachedValue {
+                    value = existing
+                  } else {
+                    let computed = transform(unifiedWithData[index].data)
+                    unifiedWithData[index].cachedValue = computed
+                    value = computed
+                  }
+
+                  valuesByID[missingID] = value
                   break
                 }
               }
