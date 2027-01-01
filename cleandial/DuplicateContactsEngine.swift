@@ -1695,6 +1695,7 @@ enum DuplicateDetector {
       && !birthdayConflict
       && fpA.canonicalPhones == fpB.canonicalPhones
       && fpA.canonicalEmails == fpB.canonicalEmails
+      && (fpA.canonicalPhones.isEmpty || phoneMatch == .matched)
     {
       return MatchedEdge(
         lowIndex: lowIndex,

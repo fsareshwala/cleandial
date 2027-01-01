@@ -42114,4 +42114,84 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
       )
     }
   }
+
+  @Test
+  func exactDuplicateRuleRejectsIdenticalBareNationalNumbersWithDisjointCandidateE164s() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    let gbAddress = CNMutablePostalAddress()
+    gbAddress.country = "United Kingdom"
+    gbAddress.isoCountryCode = "GB"
+    gbAddress.city = "London"
+
+    let usAddress = CNMutablePostalAddress()
+    usAddress.country = "United States"
+    usAddress.isoCountryCode = "US"
+    usAddress.city = "New York"
+
+    let sharedBareNumber = "2079460958"
+
+    let gbCard = CNMutableContact()
+    gbCard.givenName = "John"
+    gbCard.familyName = "Smith"
+    gbCard.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: gbAddress.copy() as! CNPostalAddress)
+    ]
+    gbCard.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedBareNumber)
+      )
+    ]
+
+    let usCard = CNMutableContact()
+    usCard.givenName = "John"
+    usCard.familyName = "Smith"
+    usCard.postalAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: usAddress.copy() as! CNPostalAddress)
+    ]
+    usCard.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedBareNumber)
+      )
+    ]
+
+    let contactA = gbCard.copy() as! CNContact
+    let contactB = usCard.copy() as! CNContact
+
+    let groups = DuplicateDetector.detectGroups(
+      from: [contactA, contactB],
+      defaultRegionCode: "AU",
+      pinnedRegionCodes: ["GB", "US"],
+      phoneNumberUtility: utility
+    )
+
+    if let group = groups.first {
+      #expect(group.reason != "Exact duplicate card")
+      #expect(group.confidence != .high)
+    }
+
+    let emailCardA = CNMutableContact()
+    emailCardA.givenName = "Jane"
+    emailCardA.familyName = "Doe"
+    emailCardA.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "jane@example.com" as NSString)
+    ]
+    let emailCardB = CNMutableContact()
+    emailCardB.givenName = "Jane"
+    emailCardB.familyName = "Doe"
+    emailCardB.emailAddresses = [
+      CNLabeledValue(label: CNLabelHome, value: "jane@example.com" as NSString)
+    ]
+
+    let emailGroups = DuplicateDetector.detectGroups(
+      from: [emailCardA.copy() as! CNContact, emailCardB.copy() as! CNContact],
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    let emailGroup = try #require(emailGroups.first)
+    #expect(emailGroup.confidence == .high)
+    #expect(emailGroup.reason == "Exact duplicate card")
+  }
 }
