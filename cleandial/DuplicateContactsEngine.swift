@@ -2809,6 +2809,7 @@ enum ContactMerger {
 
     return nil
   }
+
   static func makeDuplicateGroup(
     from contacts: [CNContact],
     reason: String,

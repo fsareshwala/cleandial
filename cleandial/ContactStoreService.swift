@@ -4323,6 +4323,7 @@ struct ContactStoreService: ContactStoreProviding {
       )
     }
   }
+
   /// Batches `(contact, group)` membership additions into chunked `CNSaveRequest`s (up to
   /// `maxChunkSize`) with per-item fallback when a batched execution throws, logging only error
   /// domain and code (zero PII).
