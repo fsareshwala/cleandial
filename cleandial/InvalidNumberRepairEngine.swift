@@ -93,6 +93,7 @@ enum InvalidNumberAnalyzer {
     if let splitFormatted = detectMultiNumberField(
       raw: raw,
       on: contact.deviceContact,
+      contactName: contact.name,
       label: contact.devicePhoneNumber.label,
       defaultRegionCode: defaultRegionCode,
       pinnedRegionCodes: pinnedRegionCodes,
@@ -113,6 +114,7 @@ enum InvalidNumberAnalyzer {
     if let strippedFormatted = detectLabelAnnotatedPhoneNumber(
       raw: raw,
       on: contact.deviceContact,
+      contactName: contact.name,
       label: contact.devicePhoneNumber.label,
       defaultRegionCode: defaultRegionCode,
       pinnedRegionCodes: pinnedRegionCodes,
@@ -132,6 +134,7 @@ enum InvalidNumberAnalyzer {
     if let vanityFormatted = detectVanityPhoneNumber(
       raw: raw,
       on: contact.deviceContact,
+      contactName: contact.name,
       label: contact.devicePhoneNumber.label,
       defaultRegionCode: defaultRegionCode,
       pinnedRegionCodes: pinnedRegionCodes,
@@ -356,6 +359,7 @@ enum InvalidNumberAnalyzer {
   private static func detectMultiNumberField(
     raw: String,
     on deviceContact: CNContact,
+    contactName: String,
     label: String?,
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
@@ -387,6 +391,7 @@ enum InvalidNumberAnalyzer {
         let formatted = resolveCandidatePhoneString(
           segment,
           on: deviceContact,
+          contactName: contactName,
           label: label,
           defaultRegionCode: defaultRegionCode,
           pinnedRegionCodes: pinnedRegionCodes,
@@ -498,6 +503,7 @@ enum InvalidNumberAnalyzer {
   private static func detectLabelAnnotatedPhoneNumber(
     raw: String,
     on deviceContact: CNContact,
+    contactName: String,
     label: String?,
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
@@ -518,6 +524,7 @@ enum InvalidNumberAnalyzer {
       if let resolved = resolveCandidatePhoneString(
         strippedWhole,
         on: deviceContact,
+        contactName: contactName,
         label: label,
         defaultRegionCode: defaultRegionCode,
         pinnedRegionCodes: pinnedRegionCodes,
@@ -535,6 +542,7 @@ enum InvalidNumberAnalyzer {
         if let resolved = resolveCandidatePhoneString(
           candidateWithExt,
           on: deviceContact,
+          contactName: contactName,
           label: label,
           defaultRegionCode: defaultRegionCode,
           pinnedRegionCodes: pinnedRegionCodes,
@@ -898,6 +906,7 @@ enum InvalidNumberAnalyzer {
   private static func detectVanityPhoneNumber(
     raw: String,
     on deviceContact: CNContact,
+    contactName: String,
     label: String?,
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
@@ -1037,6 +1046,7 @@ enum InvalidNumberAnalyzer {
     return resolveCandidatePhoneString(
       candidateString,
       on: deviceContact,
+      contactName: contactName,
       label: label,
       defaultRegionCode: defaultRegionCode,
       pinnedRegionCodes: pinnedRegionCodes,
@@ -1068,6 +1078,7 @@ enum InvalidNumberAnalyzer {
   private static func resolveCandidatePhoneString(
     _ rawCandidate: String,
     on deviceContact: CNContact,
+    contactName: String,
     label: String?,
     defaultRegionCode: String,
     pinnedRegionCodes: [String],
@@ -1084,11 +1095,17 @@ enum InvalidNumberAnalyzer {
       label: label,
       value: CNPhoneNumber(stringValue: rawCandidate)
     )
+    let identity = Contact.PrecomputedIdentity(
+      name: contactName,
+      initials: "",
+      avatarColorIndex: 0
+    )
     let candidateContact = Contact(
       deviceContact: deviceContact,
       devicePhoneNumber: labeled,
       defaultRegionCode: defaultRegionCode,
       phoneNumberUtility: phoneNumberUtility,
+      precomputedIdentity: identity,
       parseNonExplicitNumbers: false
     )
 
