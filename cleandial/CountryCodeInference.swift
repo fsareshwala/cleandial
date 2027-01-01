@@ -567,7 +567,16 @@ final class ContactScanCache {
     self.defaultRegionCode = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     self.pinnedRegionCodes = pinnedRegionCodes
     self.profile = profile
-    for contact in seededPhoneContacts {
+    seedPhoneContacts(seededPhoneContacts, phoneNumberUtility: phoneNumberUtility)
+  }
+
+  /// Seeds display names and explicit-plus parse entries from a slice without requiring callers
+  /// to concatenate multiple arrays into a temporary buffer.
+  func seedPhoneContacts(
+    _ contacts: [Contact],
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) {
+    for contact in contacts {
       let contactID = contact.deviceContact.identifier
       if displayNameByContactID[contactID] == nil {
         displayNameByContactID[contactID] = contact.name

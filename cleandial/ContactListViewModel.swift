@@ -809,12 +809,7 @@ final class ContactListViewModel {
       return false
     }
 
-    let checkedCount = visiblePending.filter(\.isChecked).count
-    if checkedCount == visiblePending.count {
-      return true
-    } else {
-      return false
-    }
+    return visiblePending.allSatisfy(\.isChecked)
   }
 
   // MARK: - Derived Country Code State
@@ -906,12 +901,7 @@ final class ContactListViewModel {
       return false
     }
 
-    let checkedReady = readyItems.filter { $0.isChecked }.count
-    if checkedReady == readyItems.count {
-      return true
-    } else {
-      return false
-    }
+    return readyItems.allSatisfy(\.isChecked)
   }
 
   var activeCountryRegionCodes: [String] {
@@ -1011,12 +1001,7 @@ final class ContactListViewModel {
       return false
     }
 
-    let checkedReady = readyGroups.filter { $0.isChecked }.count
-    if checkedReady == readyGroups.count {
-      return true
-    } else {
-      return false
-    }
+    return readyGroups.allSatisfy(\.isChecked)
   }
 
   // MARK: - Derived Invalid Number Smart Repair State
@@ -1169,12 +1154,7 @@ final class ContactListViewModel {
       return false
     }
 
-    let checkedCount = ready.filter(\.isChecked).count
-    if checkedCount == ready.count {
-      return true
-    } else {
-      return false
-    }
+    return ready.allSatisfy(\.isChecked)
   }
 
   func anyCardPolishItems() -> Bool {
@@ -1280,12 +1260,7 @@ final class ContactListViewModel {
       return false
     }
 
-    let checkedCount = ready.filter(\.isChecked).count
-    if checkedCount == ready.count {
-      return true
-    } else {
-      return false
-    }
+    return ready.allSatisfy(\.isChecked)
   }
 
   func anyIncompleteCardItems() -> Bool {
@@ -4084,77 +4059,97 @@ final class ContactListViewModel {
     incompleteItems: [IncompleteCardItem],
     isContainerFiltered: Bool
   ) {
-    let validPhoneByID = Dictionary(
-      validContacts.map { ($0.id, $0.phoneNumber) },
-      uniquingKeysWith: { first, _ in
-        return first
-      }
-    )
-    userFormatChecksByID = userFormatChecksByID.filter { id, saved in
-      if let currentPhone = validPhoneByID[id] {
-        return currentPhone == saved.rawPhoneNumber
-      }
+    if !userFormatChecksByID.isEmpty {
+      let validPhoneByID = Dictionary(
+        validContacts.map { ($0.id, $0.phoneNumber) },
+        uniquingKeysWith: { first, _ in
+          return first
+        }
+      )
+      userFormatChecksByID = userFormatChecksByID.filter { id, saved in
+        if let currentPhone = validPhoneByID[id] {
+          return currentPhone == saved.rawPhoneNumber
+        }
 
-      return isContainerFiltered
+        return isContainerFiltered
+      }
     }
 
-    let nonExplicitPhoneByID = Dictionary(
-      nonExplicitContacts.map { ($0.id, $0.phoneNumber) },
-      uniquingKeysWith: { first, _ in
-        return first
-      }
-    )
-    userCountryChecksByID = userCountryChecksByID.filter { id, saved in
-      if let currentPhone = nonExplicitPhoneByID[id] {
-        return currentPhone == saved.rawPhoneNumber
+    if !userCountryChecksByID.isEmpty || !manualCountryOverridesByID.isEmpty {
+      let nonExplicitPhoneByID = Dictionary(
+        nonExplicitContacts.map { ($0.id, $0.phoneNumber) },
+        uniquingKeysWith: { first, _ in
+          return first
+        }
+      )
+      if !userCountryChecksByID.isEmpty {
+        userCountryChecksByID = userCountryChecksByID.filter { id, saved in
+          if let currentPhone = nonExplicitPhoneByID[id] {
+            return currentPhone == saved.rawPhoneNumber
+          }
+
+          return isContainerFiltered
+        }
       }
 
-      return isContainerFiltered
+      if !manualCountryOverridesByID.isEmpty {
+        manualCountryOverridesByID = manualCountryOverridesByID.filter { id, saved in
+          if let currentPhone = nonExplicitPhoneByID[id] {
+            return currentPhone == saved.rawPhoneNumber
+          }
+
+          return isContainerFiltered
+        }
+      }
     }
-    manualCountryOverridesByID = manualCountryOverridesByID.filter { id, saved in
-      if let currentPhone = nonExplicitPhoneByID[id] {
-        return currentPhone == saved.rawPhoneNumber
-      }
 
-      return isContainerFiltered
-    }
-
-    if !isContainerFiltered {
+    if !isContainerFiltered
+      && (!userDuplicateChecksByID.isEmpty || !duplicateCustomizationsByID.isEmpty)
+    {
       let activeGroupIDs = Set(duplicateGroups.map(\.id))
-      userDuplicateChecksByID = userDuplicateChecksByID.filter { id, _ in
-        return activeGroupIDs.contains(id)
+      if !userDuplicateChecksByID.isEmpty {
+        userDuplicateChecksByID = userDuplicateChecksByID.filter { id, _ in
+          return activeGroupIDs.contains(id)
+        }
       }
-      duplicateCustomizationsByID = duplicateCustomizationsByID.filter { id, _ in
-        return activeGroupIDs.contains(id)
+
+      if !duplicateCustomizationsByID.isEmpty {
+        duplicateCustomizationsByID = duplicateCustomizationsByID.filter { id, _ in
+          return activeGroupIDs.contains(id)
+        }
       }
     }
 
-    let polishSigByID = Dictionary(
-      polishItems.map { ($0.id, $0.changeSignature) },
-      uniquingKeysWith: { first, _ in
-        return first
-      }
-    )
-    userCardPolishChecksByID = userCardPolishChecksByID.filter { id, saved in
-      if let currentSignature = polishSigByID[id] {
-        return currentSignature == saved.signature
-      }
+    if !userCardPolishChecksByID.isEmpty {
+      let polishSigByID = Dictionary(
+        polishItems.map { ($0.id, $0.changeSignature) },
+        uniquingKeysWith: { first, _ in
+          return first
+        }
+      )
+      userCardPolishChecksByID = userCardPolishChecksByID.filter { id, saved in
+        if let currentSignature = polishSigByID[id] {
+          return currentSignature == saved.signature
+        }
 
-      return isContainerFiltered
+        return isContainerFiltered
+      }
     }
 
-    let incompleteSigByID = Dictionary(
-      incompleteItems.map { ($0.id, $0.stateSignature) },
-      uniquingKeysWith: { first, _ in
-        return first
-      }
-    )
-    userIncompleteChecksByID = userIncompleteChecksByID.filter { id, saved in
-      if let currentSignature = incompleteSigByID[id] {
-        return currentSignature == saved.signature
-      }
+    if !userIncompleteChecksByID.isEmpty {
+      let incompleteSigByID = Dictionary(
+        incompleteItems.map { ($0.id, $0.stateSignature) },
+        uniquingKeysWith: { first, _ in
+          return first
+        }
+      )
+      userIncompleteChecksByID = userIncompleteChecksByID.filter { id, saved in
+        if let currentSignature = incompleteSigByID[id] {
+          return currentSignature == saved.signature
+        }
 
-      return isContainerFiltered
+        return isContainerFiltered
+      }
     }
   }
 
@@ -4314,9 +4309,11 @@ final class ContactListViewModel {
         let scanCache = ContactScanCache(
           defaultRegionCode: defaultRegion,
           pinnedRegionCodes: pinnedRegions,
-          profile: profile,
-          seededPhoneContacts: cachedValid + cachedNonExplicit + cachedExplicitInvalids
+          profile: profile
         )
+        scanCache.seedPhoneContacts(cachedValid)
+        scanCache.seedPhoneContacts(cachedNonExplicit)
+        scanCache.seedPhoneContacts(cachedExplicitInvalids)
         var (newItems, unresolvedInvalids) = Self.resolveCountryCodeItems(
           from: cachedNonExplicit,
           defaultRegionCode: defaultRegion,
