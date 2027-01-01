@@ -33601,6 +33601,72 @@ struct DeferredThumbnailFetchTests {
     #expect(fetchedWithoutImageKey.recorder.violations.isEmpty)
   }
 
+  @Test("buildDeletedSnapshots fetches full-resolution photo when imageDataAvailable key is unfetched")
+  func buildDeletedSnapshotsGuardsUnfetchedImageDataAvailableKey() {
+    let fetchedPhoto = Data([0xFF, 0xD8, 0xFF, 0x42])
+    let partial = Self.makePartialAvailabilitySpy(
+      id: "del-unfetched-avail",
+      givenName: "Unfetched",
+      familyName: "Availability",
+      phone: "+1 415-555-0299",
+      includeAvailabilityKey: false
+    )
+    let fetchedContact = CNMutableContact()
+    fetchedContact.imageData = fetchedPhoto
+
+    var requestedIDs: [String] = []
+    let snapshots = ContactStoreService.buildDeletedSnapshots(
+      for: [partial.contact],
+      containerIDByContactID: [partial.contact.identifier: "icloud"],
+      fetchFullResolutionPhotos: { ids in
+        requestedIDs = ids
+        return [partial.contact.identifier: fetchedContact]
+      }
+    )
+
+    #expect(requestedIDs == [partial.contact.identifier])
+    #expect(snapshots.count == 1)
+    #expect(snapshots[0].imageData == fetchedPhoto)
+    #expect(partial.recorder.violations.isEmpty)
+  }
+
+  @Test("resolveConstituentsByUnifiedID deduplicates duplicate constituent IDs")
+  func resolveConstituentsByUnifiedIDDeduplicatesDuplicateIDs() {
+    let unified = makeTestCNContact(givenName: "Unified", familyName: "Person")
+    let constituentA = (makeTestCNContact(givenName: "Const", familyName: "A").mutableCopy() as! CNMutableContact)
+    let constituentB = (makeTestCNContact(givenName: "Const", familyName: "B").mutableCopy() as! CNMutableContact)
+
+    var fetchedIDs: [[String]] = []
+    let result = ContactStoreService.resolveConstituentsByUnifiedID(
+      forUnifiedContacts: [unified],
+      keysToFetch: [CNContactIdentifierKey as any CNKeyDescriptor],
+      isUnifiedMatch: { candidateUnified, candidateID in
+        if candidateUnified.identifier == unified.identifier {
+          return candidateID == constituentA.identifier
+            || candidateID == constituentB.identifier
+        } else {
+          return false
+        }
+      },
+      enumerateAllConstituentIDs: {
+        return [
+          constituentA.identifier,
+          constituentA.identifier,
+          constituentB.identifier,
+          constituentA.identifier,
+        ]
+      },
+      fetchConstituentsMatchingIDs: { ids, _ in
+        fetchedIDs.append(ids)
+        return [constituentA, constituentB]
+      }
+    )
+
+    #expect(fetchedIDs == [[constituentA.identifier, constituentB.identifier]])
+    let resolved = result[unified.identifier] ?? []
+    #expect(resolved.map(\.identifier) == [constituentA.identifier, constituentB.identifier])
+  }
+
   @Test("VCardBackupExporter batches >50 mixed photo and photo-less contacts across chunks")
   func vcardExportBatchesMultiChunkMixedPhotos() throws {
     let jpegData = try Self.makeValidJPEGData(color: .blue)

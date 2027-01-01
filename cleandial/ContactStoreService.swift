@@ -1531,7 +1531,7 @@ struct ContactStoreService: ContactStoreProviding {
         continue
       }
 
-      if contact.isKeyAvailable(CNContactImageDataAvailableKey) && contact.imageDataAvailable {
+      if !contact.isKeyAvailable(CNContactImageDataAvailableKey) || contact.imageDataAvailable {
         if seenPhotoIDs.insert(contact.identifier).inserted {
           contactIDsNeedingPhoto.append(contact.identifier)
         }
@@ -1584,8 +1584,8 @@ struct ContactStoreService: ContactStoreProviding {
         var capturedImage: Data?
         if contact.isKeyAvailable(CNContactImageDataKey) {
           capturedImage = contact.imageData
-        } else if contact.isKeyAvailable(CNContactImageDataAvailableKey)
-          && contact.imageDataAvailable
+        } else if !contact.isKeyAvailable(CNContactImageDataAvailableKey)
+          || contact.imageDataAvailable
         {
           if let fetchedContact = photosByContactID[contact.identifier],
             fetchedContact.isKeyAvailable(CNContactImageDataKey)
@@ -4040,9 +4040,9 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       if let unified = matchedUnified {
-        constituentIDsByUnifiedID[unified.identifier, default: []].append(candidateID)
         if !seenMatchedIDs.contains(candidateID) {
           seenMatchedIDs.insert(candidateID)
+          constituentIDsByUnifiedID[unified.identifier, default: []].append(candidateID)
           uniqueMatchedIDs.append(candidateID)
         }
       }
