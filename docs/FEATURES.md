@@ -326,7 +326,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
     `+` + labels), emails, `CNContact.dates` (`dates`: `nil` calendar → `.gregorian`, undefined
     Gregorian/ISO8601 era → CE `1`, preserving BCE `0`/non-Gregorian), `urlAddresses`,
     `socialProfiles`, `instantMessageAddresses`, `contactRelations`, 8-subfield postal (ISO
-    3166-1/CLDR outside `PhoneNumberKit`, `"UK"` → `"GB"`, `country` fallback, dedups sans
+    3166-1/CLDR outside `PhoneNumberKit`, `"UK"` → `"GB"`, `country` fallback, `countrySlot`
+    conflicts on unrecognized ISO codes, dedups sans
     `subAdministrativeArea` conflict per `selectionKey`; blank subfields empty on backfill/
     `isoCountryCode`); enriches yearless `birthday` (`nil`/`false` `isLeapMonth`/eras on
     `nonGregorianBirthday`; empty `DateComponents` → `nil`); keeps notes, extensions, vanity/SIP,

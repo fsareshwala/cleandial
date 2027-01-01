@@ -42331,4 +42331,88 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
       #expect(localGroup.confidence == .needsReview)
     }
   }
+
+  @Test
+  func addressesRepresentSameLocationDetectsCountrySlotConflictsAndRetainsBothOnMerge() throws {
+    let addrXX = CNMutablePostalAddress()
+    addrXX.street = "123 Main St"
+    addrXX.city = "Springfield"
+    addrXX.isoCountryCode = "XX"
+
+    let addrYY = CNMutablePostalAddress()
+    addrYY.street = "123 Main St"
+    addrYY.city = "Springfield"
+    addrYY.isoCountryCode = "YY"
+
+    let addrUS = CNMutablePostalAddress()
+    addrUS.street = "123 Main St"
+    addrUS.city = "Springfield"
+    addrUS.country = "United States"
+    addrUS.isoCountryCode = "US"
+
+    let copyXX = addrXX.copy() as! CNPostalAddress
+    let copyYY = addrYY.copy() as! CNPostalAddress
+    let copyUS = addrUS.copy() as! CNPostalAddress
+
+    #expect(ContactMerger.addressesRepresentSameLocation(copyXX, copyYY) == false)
+    #expect(ContactMerger.addressesRepresentSameLocation(copyXX, copyUS) == false)
+    #expect(ContactMerger.addressesRepresentSameLocation(copyXX, copyXX) == true)
+
+    let cardA = CNMutableContact()
+    cardA.givenName = "Pat"
+    cardA.familyName = "Lee"
+    cardA.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+14155550100")
+      )
+    ]
+    cardA.postalAddresses = [CNLabeledValue(label: CNLabelHome, value: copyXX)]
+
+    let cardB = CNMutableContact()
+    cardB.givenName = "Pat"
+    cardB.familyName = "Lee"
+    cardB.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+14155550100")
+      )
+    ]
+    cardB.postalAddresses = [CNLabeledValue(label: CNLabelWork, value: copyYY)]
+
+    let groupXXYY = try #require(
+      DuplicateDetector.detectGroups(
+        from: [cardA.copy() as! CNContact, cardB.copy() as! CNContact],
+        defaultRegionCode: "US",
+        phoneNumberUtility: Contact.sharedPhoneNumberUtility
+      ).first
+    )
+    let mergedXXYY = groupXXYY.mergeOperation.survivorMutableContact
+    #expect(mergedXXYY.postalAddresses.count == 2)
+    let isoCodesXXYY = Set(mergedXXYY.postalAddresses.map { $0.value.isoCountryCode })
+    #expect(isoCodesXXYY == ["XX", "YY"])
+
+    let cardC = CNMutableContact()
+    cardC.givenName = "Pat"
+    cardC.familyName = "Lee"
+    cardC.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: "+14155550100")
+      )
+    ]
+    cardC.postalAddresses = [CNLabeledValue(label: CNLabelWork, value: copyUS)]
+
+    let groupXXUS = try #require(
+      DuplicateDetector.detectGroups(
+        from: [cardA.copy() as! CNContact, cardC.copy() as! CNContact],
+        defaultRegionCode: "US",
+        phoneNumberUtility: Contact.sharedPhoneNumberUtility
+      ).first
+    )
+    let mergedXXUS = groupXXUS.mergeOperation.survivorMutableContact
+    #expect(mergedXXUS.postalAddresses.count == 2)
+    let isoCodesXXUS = Set(mergedXXUS.postalAddresses.map { $0.value.isoCountryCode })
+    #expect(isoCodesXXUS == ["XX", "US"])
+  }
 }

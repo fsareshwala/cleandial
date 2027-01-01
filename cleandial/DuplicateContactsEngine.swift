@@ -8338,7 +8338,7 @@ enum ContactMerger {
       return false
     }
 
-    if !a.country.isEmpty && !b.country.isEmpty && a.country != b.country {
+    if !a.countrySlot.isEmpty && !b.countrySlot.isEmpty && a.countrySlot != b.countrySlot {
       return false
     }
 
