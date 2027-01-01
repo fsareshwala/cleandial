@@ -321,6 +321,25 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     return "\(encodeConfirmationAtom(calendarID)),\(leap),\(era),\(year),\(month),\(day)"
   }
 
+  private static let confirmationScalarFields: [
+    (label: String, key: String, extractor: (CNContact) -> String)
+  ] = [
+    ("prefix", CNContactNamePrefixKey, { $0.namePrefix }),
+    ("given", CNContactGivenNameKey, { $0.givenName }),
+    ("middle", CNContactMiddleNameKey, { $0.middleName }),
+    ("family", CNContactFamilyNameKey, { $0.familyName }),
+    ("prevFamily", CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
+    ("suffix", CNContactNameSuffixKey, { $0.nameSuffix }),
+    ("nickname", CNContactNicknameKey, { $0.nickname }),
+    ("phoneticGiven", CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
+    ("phoneticMiddle", CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
+    ("phoneticFamily", CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
+    ("org", CNContactOrganizationNameKey, { $0.organizationName }),
+    ("phoneticOrg", CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
+    ("dept", CNContactDepartmentNameKey, { $0.departmentName }),
+    ("job", CNContactJobTitleKey, { $0.jobTitle }),
+  ]
+
   private static func completeContactFieldFingerprint(
     for contact: CNContact,
     includeIdentifier: Bool,
@@ -342,24 +361,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
       }
     }
 
-    let scalarFields: [(label: String, key: String, extractor: (CNContact) -> String)] = [
-      ("prefix", CNContactNamePrefixKey, { $0.namePrefix }),
-      ("given", CNContactGivenNameKey, { $0.givenName }),
-      ("middle", CNContactMiddleNameKey, { $0.middleName }),
-      ("family", CNContactFamilyNameKey, { $0.familyName }),
-      ("prevFamily", CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
-      ("suffix", CNContactNameSuffixKey, { $0.nameSuffix }),
-      ("nickname", CNContactNicknameKey, { $0.nickname }),
-      ("phoneticGiven", CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
-      ("phoneticMiddle", CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
-      ("phoneticFamily", CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
-      ("org", CNContactOrganizationNameKey, { $0.organizationName }),
-      ("phoneticOrg", CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
-      ("dept", CNContactDepartmentNameKey, { $0.departmentName }),
-      ("job", CNContactJobTitleKey, { $0.jobTitle }),
-    ]
-
-    for field in scalarFields where contact.isKeyAvailable(field.key) {
+    for field in confirmationScalarFields where contact.isKeyAvailable(field.key) {
       let trimmed = CountryCodeResolver.trimInvisibleAndWhitespace(field.extractor(contact))
       if !trimmed.isEmpty {
         tokens.append("\(field.label)=\(encodeConfirmationAtom(trimmed))")
