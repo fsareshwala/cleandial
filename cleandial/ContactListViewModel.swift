@@ -532,19 +532,32 @@ final class ContactListViewModel {
     var needsReview: [Item]
   }
 
+  @ObservationIgnored
   private var hasStartedInitialLoad = false
+  @ObservationIgnored
   private var isFetchingContacts = false
+  @ObservationIgnored
   private var pendingReloadAfterFetch = false
+  @ObservationIgnored
   private var pendingBackgroundReloadAfterCancellation = false
+  @ObservationIgnored
   private var waitingToStartFetchCount = 0
+  @ObservationIgnored
   private var activeFetchSession: FetchLoopSession?
+  @ObservationIgnored
   private var reevaluationGeneration: UInt64 = 0
+  @ObservationIgnored
   private(set) var reevaluationTask: Task<Void, Never>?
+  @ObservationIgnored
   private var lastPublishedCountryConfiguration: EvaluatedCountryConfiguration?
+  @ObservationIgnored
   private var needsCachedCountryReevaluation = false
   private let batchSize: Int
+  @ObservationIgnored
   private var explicitInvalidContactsCache: [Contact] = []
+  @ObservationIgnored
   private var nonExplicitContactsCache: [Contact] = []
+  @ObservationIgnored
   private var allUniqueDeviceContactsCache: [CNContact] = []
   @ObservationIgnored
   private var allIncompleteItemsCache: [IncompleteCardItem]?
