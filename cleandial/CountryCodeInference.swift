@@ -2231,12 +2231,26 @@ enum CountryCodeResolver {
     // Step 0B: Non-"00" international exit prefixes owned by `defaultRegionCode` (e.g., RU/BY/KZ/
     // TJ/TM "810", FI/AX "990"/"99[1469]"/"995xx", JP "010", CU "119", US/CA "011", TW/MV "019",
     // IL "012"-"019", etc.) or explicitly grouped recognized non-"00" fallback IDD prefixes.
+    let nonZeroZeroIDDPrefixCandidates: [(prefix: String, isOwnedByDefaultRegion: Bool)]
+    if !hasLeadingBracketedGroup && rawDigits.count >= 9 {
+      nonZeroZeroIDDPrefixCandidates = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+        rawDigits: rawDigits,
+        rawGroups: rawGroups,
+        minPostIDDDigits: 7,
+        defaultRegionCode: normalizedDefault,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    } else {
+      nonZeroZeroIDDPrefixCandidates = []
+    }
+
     let nonZeroZeroIDDMatch = detectNonZeroZeroIDDMatch(
       rawDigits: rawDigits,
       rawGroups: rawGroups,
       extensionSuffix: extensionSuffix,
       defaultRegionCode: normalizedDefault,
       hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      precomputedPrefixCandidates: nonZeroZeroIDDPrefixCandidates,
       phoneNumberUtility: phoneNumberUtility
     )
 
@@ -2273,12 +2287,21 @@ enum CountryCodeResolver {
       return nil
     }
 
+    let swallowedIDDPrefixCandidates = buildSwallowedIDDPrefixCandidates(
+      rawDigits: rawDigits,
+      rawGroups: rawGroups,
+      hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      nonZeroZeroMatches: nonZeroZeroIDDPrefixCandidates
+    )
+
     // Step 1: Strict validation (`ignoreType: false`) across the Personal Candidate Pool.
     var poolCandidates = evaluateRegions(
       candidateRegions,
       sanitizedRaw: parseReadyInput,
       rawDigits: rawDigits,
+      rawGroups: rawGroups,
       hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
       expectedExtension: expectedExtension,
       contact: contact,
       defaultRegionCode: normalizedDefault,
@@ -2372,7 +2395,11 @@ enum CountryCodeResolver {
         sanitizedRaw: parseReadyInput,
         rawDigits: rawDigits,
         defaultRegionCode: normalizedDefault,
-        phoneNumberUtility: phoneNumberUtility
+        phoneNumberUtility: phoneNumberUtility,
+        rawGroups: rawGroups,
+        hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+        expectedExtension: expectedExtension,
+        swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates
       )
     }
 
@@ -2989,7 +3016,9 @@ enum CountryCodeResolver {
     _ regions: [String],
     sanitizedRaw: String,
     rawDigits: String,
+    rawGroups precomputedRawGroups: [Int]? = nil,
     hasLeadingBracketedGroup: Bool,
+    swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     expectedExtension: String,
     contact: Contact,
     defaultRegionCode: String,
@@ -3001,7 +3030,13 @@ enum CountryCodeResolver {
     profile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility
   ) -> [CountryCodeCandidate] {
-    let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
+    let rawGroups: [Int]
+    if let precomputedRawGroups {
+      rawGroups = precomputedRawGroups
+    } else {
+      rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
+    }
+
     let hasFormattingSeparators = rawGroups.count >= 2
     let labelExpectation = classifyPhoneLabel(contact.devicePhoneNumber.label)
     let orgKey = AddressBookCountryProfile.normalizedOrganizationKey(from: contact.deviceContact)
@@ -3024,6 +3059,7 @@ enum CountryCodeResolver {
           expectedExtension: expectedExtension,
           option: option,
           defaultRegionCode: defaultRegionCode,
+          swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
           phoneNumberUtility: phoneNumberUtility
         )
       else {
@@ -3656,50 +3692,26 @@ enum CountryCodeResolver {
 
   private static func isDefaultRegionOwnedNonZeroZeroIDDPrefix(
     _ prefix: String,
-    rawGroups: [Int],
-    defaultRegionCode: String?,
-    phoneNumberUtility: PhoneNumberUtility
+    allowsTripleZero: Bool,
+    internationalPrefixRegex: NSRegularExpression
   ) -> Bool {
-    guard let defaultRegionCode else {
-      return false
-    }
-
-    let upperDefault = defaultRegionCode.uppercased()
-    guard !upperDefault.isEmpty, CountryCatalog.option(for: upperDefault) != nil else {
-      return false
-    }
-
     if prefix.hasPrefix("00") && prefix != "000" {
       return false
     }
 
-    if prefix == "000"
-      && upperDefault != "KE"
-      && upperDefault != "TZ"
-      && upperDefault != "UG"
-    {
+    if prefix == "000" && !allowsTripleZero {
       return false
     }
 
-    if prefix.count == 2 {
-      guard rawGroups.count >= 2 && rawGroups.first == 2 else {
-        return false
-      }
-    } else if rawGroups.count >= 2 && rawGroups.first != prefix.count {
+    let range = NSRange(prefix.startIndex..<prefix.endIndex, in: prefix)
+    if internationalPrefixRegex.firstMatch(in: prefix, options: [], range: range) != nil {
+      return true
+    } else {
       return false
     }
-
-    guard
-      let pattern = phoneNumberUtility.metadata(for: upperDefault)?.internationalPrefix,
-      !pattern.isEmpty
-    else {
-      return false
-    }
-
-    return matchesEntirePattern(pattern, in: prefix)
   }
 
-  private static func candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+  static func candidateNonZeroZeroOrTripleZeroIDDPrefixes(
     rawDigits: String,
     rawGroups: [Int],
     minPostIDDDigits: Int,
@@ -3714,19 +3726,38 @@ enum CountryCodeResolver {
     var seenPrefixes: Set<String> = []
 
     let maxDefaultLen = min(8, rawDigits.count - minPostIDDDigits)
-    if maxDefaultLen >= 2 {
-      for iddLen in stride(from: maxDefaultLen, through: 2, by: -1) {
-        let prefix = String(rawDigits.prefix(iddLen))
-        if isDefaultRegionOwnedNonZeroZeroIDDPrefix(
-          prefix,
-          rawGroups: rawGroups,
-          defaultRegionCode: defaultRegionCode,
-          phoneNumberUtility: phoneNumberUtility
-        ),
-          !seenPrefixes.contains(prefix)
-        {
-          seenPrefixes.insert(prefix)
-          matches.append((prefix: prefix, isOwnedByDefaultRegion: true))
+    if maxDefaultLen >= 2, let defaultRegionCode {
+      let upperDefault = defaultRegionCode.uppercased()
+      if !upperDefault.isEmpty,
+        CountryCatalog.option(for: upperDefault) != nil,
+        let pattern = phoneNumberUtility.metadata(for: upperDefault)?.internationalPrefix,
+        !pattern.isEmpty,
+        let internationalPrefixRegex = cachedRegex(pattern: "^(?:\(pattern))$")
+      {
+        let allowsTripleZero =
+          upperDefault == "KE" || upperDefault == "TZ" || upperDefault == "UG"
+        let hasMultipleGroups = rawGroups.count >= 2
+        let firstGroupLength = rawGroups.first
+        for iddLen in stride(from: maxDefaultLen, through: 2, by: -1) {
+          if iddLen == 2 {
+            guard hasMultipleGroups && firstGroupLength == 2 else {
+              continue
+            }
+          } else if hasMultipleGroups && firstGroupLength != iddLen {
+            continue
+          }
+
+          let prefix = String(rawDigits.prefix(iddLen))
+          if isDefaultRegionOwnedNonZeroZeroIDDPrefix(
+            prefix,
+            allowsTripleZero: allowsTripleZero,
+            internationalPrefixRegex: internationalPrefixRegex
+          ),
+            !seenPrefixes.contains(prefix)
+          {
+            seenPrefixes.insert(prefix)
+            matches.append((prefix: prefix, isOwnedByDefaultRegion: true))
+          }
         }
       }
     }
@@ -3757,19 +3788,25 @@ enum CountryCodeResolver {
     extensionSuffix: String,
     defaultRegionCode: String,
     hasLeadingBracketedGroup: Bool,
+    precomputedPrefixCandidates: [(prefix: String, isOwnedByDefaultRegion: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility
   ) -> NonZeroZeroIDDMatch? {
     guard !hasLeadingBracketedGroup && rawDigits.count >= 9 else {
       return nil
     }
 
-    let prefixCandidates = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
-      rawDigits: rawDigits,
-      rawGroups: rawGroups,
-      minPostIDDDigits: 7,
-      defaultRegionCode: defaultRegionCode,
-      phoneNumberUtility: phoneNumberUtility
-    )
+    let prefixCandidates: [(prefix: String, isOwnedByDefaultRegion: Bool)]
+    if let precomputedPrefixCandidates {
+      prefixCandidates = precomputedPrefixCandidates
+    } else {
+      prefixCandidates = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+        rawDigits: rawDigits,
+        rawGroups: rawGroups,
+        minPostIDDDigits: 7,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    }
     for prefixCandidate in prefixCandidates {
       let afterIDD = String(rawDigits.dropFirst(prefixCandidate.prefix.count))
       guard
@@ -3907,7 +3944,54 @@ enum CountryCodeResolver {
     }
   }
 
-  private static func isSwallowedExplicitRecognizedIDD(
+  static func buildSwallowedIDDPrefixCandidates(
+    rawDigits: String,
+    rawGroups: [Int],
+    hasLeadingBracketedGroup: Bool,
+    nonZeroZeroMatches: [(prefix: String, isOwnedByDefaultRegion: Bool)]
+  ) -> [(prefix: String, isKnownCarrierOrOwned: Bool)] {
+    guard !hasLeadingBracketedGroup else {
+      return []
+    }
+
+    var knownCarrierPrefix: String?
+    if rawGroups.count >= 2,
+      let firstGroupLen = rawGroups.first,
+      firstGroupLen >= 3,
+      firstGroupLen <= maxKnownZeroZeroCarrierIDDPrefixLength,
+      rawDigits.count - firstGroupLen >= 7
+    {
+      let leading = String(rawDigits.prefix(firstGroupLen))
+      if knownZeroZeroCarrierIDDPrefixes.contains(leading) {
+        knownCarrierPrefix = leading
+      }
+    }
+
+    guard let knownCarrierPrefix else {
+      if nonZeroZeroMatches.isEmpty {
+        return []
+      }
+
+      return nonZeroZeroMatches.map { match in
+        return (prefix: match.prefix, isKnownCarrierOrOwned: match.isOwnedByDefaultRegion)
+      }
+    }
+
+    var prefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)] = [
+      (prefix: knownCarrierPrefix, isKnownCarrierOrOwned: true),
+    ]
+    for match in nonZeroZeroMatches {
+      if match.prefix != knownCarrierPrefix {
+        prefixCandidates.append(
+          (prefix: match.prefix, isKnownCarrierOrOwned: match.isOwnedByDefaultRegion)
+        )
+      }
+    }
+
+    return prefixCandidates
+  }
+
+  static func isSwallowedExplicitRecognizedIDD(
     _ parsed: PhoneNumber,
     regionCode: String,
     rawInput: String,
@@ -3915,6 +3999,7 @@ enum CountryCodeResolver {
     rawGroups: [Int],
     hasLeadingBracketedGroup: Bool? = nil,
     defaultRegionCode: String? = nil,
+    precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility
   ) -> Bool {
     let resolvedHasLeadingBracketedGroup: Bool
@@ -3928,36 +4013,23 @@ enum CountryCodeResolver {
       return false
     }
 
-    var prefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)] = []
-    var seenPrefixes: Set<String> = []
-
-    if rawGroups.count >= 2,
-      let firstGroupLen = rawGroups.first,
-      firstGroupLen >= 3,
-      firstGroupLen <= maxKnownZeroZeroCarrierIDDPrefixLength,
-      rawDigits.count - firstGroupLen >= 7
-    {
-      let leading = String(rawDigits.prefix(firstGroupLen))
-      if knownZeroZeroCarrierIDDPrefixes.contains(leading) {
-        seenPrefixes.insert(leading)
-        prefixCandidates.append((prefix: leading, isKnownCarrierOrOwned: true))
-      }
-    }
-
-    let nonZeroZeroMatches = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
-      rawDigits: rawDigits,
-      rawGroups: rawGroups,
-      minPostIDDDigits: 7,
-      defaultRegionCode: defaultRegionCode,
-      phoneNumberUtility: phoneNumberUtility
-    )
-    for match in nonZeroZeroMatches {
-      if !seenPrefixes.contains(match.prefix) {
-        seenPrefixes.insert(match.prefix)
-        prefixCandidates.append(
-          (prefix: match.prefix, isKnownCarrierOrOwned: match.isOwnedByDefaultRegion)
-        )
-      }
+    let prefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]
+    if let precomputedPrefixCandidates {
+      prefixCandidates = precomputedPrefixCandidates
+    } else {
+      let nonZeroZeroMatches = candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+        rawDigits: rawDigits,
+        rawGroups: rawGroups,
+        minPostIDDDigits: 7,
+        defaultRegionCode: defaultRegionCode,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      prefixCandidates = buildSwallowedIDDPrefixCandidates(
+        rawDigits: rawDigits,
+        rawGroups: rawGroups,
+        hasLeadingBracketedGroup: resolvedHasLeadingBracketedGroup,
+        nonZeroZeroMatches: nonZeroZeroMatches
+      )
     }
 
     guard !prefixCandidates.isEmpty else {
@@ -4051,6 +4123,7 @@ enum CountryCodeResolver {
     expectedExtension: String,
     option: CountryOption,
     defaultRegionCode: String? = nil,
+    swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility,
     cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil
   ) -> TerritoryParseCandidate? {
@@ -4099,6 +4172,7 @@ enum CountryCodeResolver {
           rawGroups: rawGroups,
           hasLeadingBracketedGroup: resolvedHasLeadingBracketedGroup,
           defaultRegionCode: defaultRegionCode,
+          precomputedPrefixCandidates: swallowedIDDPrefixCandidates,
           phoneNumberUtility: phoneNumberUtility
         )
       {
@@ -4871,11 +4945,33 @@ enum CountryCodeResolver {
     rawDigits: String,
     defaultRegionCode: String,
     phoneNumberUtility: PhoneNumberUtility,
-    preFilterByMobileLength: Bool = true
+    preFilterByMobileLength: Bool = true,
+    rawGroups precomputedRawGroups: [Int]? = nil,
+    hasLeadingBracketedGroup precomputedHasLeadingBracketedGroup: Bool? = nil,
+    expectedExtension precomputedExpectedExtension: String? = nil,
+    swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil
   ) -> [CountryCodeCandidate] {
-    let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
-    let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
-    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitizedRaw)
+    let expectedExtension: String
+    if let precomputedExpectedExtension {
+      expectedExtension = precomputedExpectedExtension
+    } else {
+      expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
+    }
+
+    let rawGroups: [Int]
+    if let precomputedRawGroups {
+      rawGroups = precomputedRawGroups
+    } else {
+      rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
+    }
+
+    let hasLeadingBracketedGroup: Bool
+    if let precomputedHasLeadingBracketedGroup {
+      hasLeadingBracketedGroup = precomputedHasLeadingBracketedGroup
+    } else {
+      hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitizedRaw)
+    }
+
     let hasFormatting = rawGroups.count >= 2
     let rawDigitCount = rawDigits.count
     let useSharedMobileBounds: Bool
@@ -4924,6 +5020,7 @@ enum CountryCodeResolver {
           expectedExtension: expectedExtension,
           option: option,
           defaultRegionCode: defaultRegionCode,
+          swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
           phoneNumberUtility: phoneNumberUtility,
           cheapDirectFilter: { candidate in
             if (candidate.numberExtension ?? "") != expectedExtension {

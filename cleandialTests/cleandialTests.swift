@@ -2552,6 +2552,138 @@ struct CountryCodeInferenceTests {
     #expect(gbDirectMulti.selectedCandidate.internationalPreview == "+44 20 7946 0958")
     #expect(gbDirectMulti.confidence == .high)
   }
+
+  @Test func hoistedIDDPrefixCandidatesMatchUnprecomputedSwallowedIDDChecks() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    // 1. Verify exact candidate ordering and ownership across default-region-owned IDDs,
+    //    multi-length carrier IDDs, triple-zero regions, and fallback IDDs.
+    let usOwned = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: "011442079460958",
+      rawGroups: [3, 2, 2, 4, 4],
+      minPostIDDDigits: 7,
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    #expect(usOwned.count == 1)
+    #expect(usOwned[0].prefix == "011")
+    #expect(usOwned[0].isOwnedByDefaultRegion == true)
+
+    let auCarrier = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: "14110011442079460958",
+      rawGroups: [8, 2, 2, 4, 4],
+      minPostIDDDigits: 7,
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    #expect(auCarrier.count == 1)
+    #expect(auCarrier[0].prefix == "14110011")
+    #expect(auCarrier[0].isOwnedByDefaultRegion == true)
+
+    let auStandard = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: "0011442079460958",
+      rawGroups: [4, 2, 2, 4, 4],
+      minPostIDDDigits: 7,
+      defaultRegionCode: "AU",
+      phoneNumberUtility: utility
+    )
+    #expect(auStandard.isEmpty)
+
+    let keTripleZero = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: "000442079460958",
+      rawGroups: [3, 2, 2, 4, 4],
+      minPostIDDDigits: 7,
+      defaultRegionCode: "KE",
+      phoneNumberUtility: utility
+    )
+    #expect(keTripleZero.count == 1)
+    #expect(keTripleZero[0].prefix == "000")
+    #expect(keTripleZero[0].isOwnedByDefaultRegion == true)
+
+    let usTripleZero = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: "000442079460958",
+      rawGroups: [3, 2, 2, 4, 4],
+      minPostIDDDigits: 7,
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    #expect(usTripleZero.isEmpty)
+
+    let fallbackMultiGroup = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: "810442079460958",
+      rawGroups: [3, 2, 2, 4, 4],
+      minPostIDDDigits: 7,
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    #expect(fallbackMultiGroup.count == 1)
+    #expect(fallbackMultiGroup[0].prefix == "810")
+    #expect(fallbackMultiGroup[0].isOwnedByDefaultRegion == false)
+
+    let shortEightDigits = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+      rawDigits: "01144207",
+      rawGroups: [3, 5],
+      minPostIDDDigits: 7,
+      defaultRegionCode: "US",
+      phoneNumberUtility: utility
+    )
+    #expect(shortEightDigits.isEmpty)
+
+    // 2. Verify precomputed swallowed-IDD candidates match unprecomputed path identically.
+    let parityCases: [(raw: String, digits: String, groups: [Int], defaultRegion: String, parseRegion: String)] = [
+      (raw: "011 44 20 7946 0958", digits: "011442079460958", groups: [3, 2, 2, 4, 4], defaultRegion: "US", parseRegion: "GB"),
+      (raw: "0011 44 20 7946 0958", digits: "0011442079460958", groups: [4, 2, 2, 4, 4], defaultRegion: "AU", parseRegion: "GB"),
+      (raw: "14110011 44 20 7946 0958", digits: "14110011442079460958", groups: [8, 2, 2, 4, 4], defaultRegion: "AU", parseRegion: "GB"),
+      (raw: "810 44 20 7946 0958", digits: "810442079460958", groups: [3, 2, 2, 4, 4], defaultRegion: "US", parseRegion: "GB"),
+      (raw: "000 44 20 7946 0958", digits: "000442079460958", groups: [3, 2, 2, 4, 4], defaultRegion: "KE", parseRegion: "GB"),
+      (raw: "415 555 0100", digits: "4155550100", groups: [3, 3, 4], defaultRegion: "US", parseRegion: "US"),
+      (raw: "0015 44 20 7946 0958", digits: "0015442079460958", groups: [4, 2, 2, 4, 4], defaultRegion: "US", parseRegion: "GB"),
+    ]
+
+    for testCase in parityCases {
+      let parsed = try? utility.parse(testCase.raw, withRegion: testCase.parseRegion, ignoreType: false)
+      guard let parsed else {
+        continue
+      }
+
+      let nonZeroZero = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        minPostIDDDigits: 7,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let precomputed = CountryCodeResolver.buildSwallowedIDDPrefixCandidates(
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        hasLeadingBracketedGroup: false,
+        nonZeroZeroMatches: nonZeroZero
+      )
+
+      let unprecomputedResult = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        parsed,
+        regionCode: testCase.parseRegion,
+        rawInput: testCase.raw,
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let precomputedResult = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        parsed,
+        regionCode: testCase.parseRegion,
+        rawInput: testCase.raw,
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: testCase.defaultRegion,
+        precomputedPrefixCandidates: precomputed,
+        phoneNumberUtility: utility
+      )
+      #expect(precomputedResult == unprecomputedResult)
+    }
+  }
 }
 
 // MARK: - Duplicate Contacts Detection & Merging Tests
