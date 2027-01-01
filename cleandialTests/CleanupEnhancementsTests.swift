@@ -42538,4 +42538,38 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
     #expect(mergedNick.organizationName == "日本橋店")
     #expect(mergedNick.phoneticOrganizationName == "ニホンバシテン")
   }
+
+  @Test
+  func sanitizeRawPhoneStringNormalizesFullwidthNumberSignAndFormatsExtensions() throws {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    let inputs = [
+      ("+1 415 555 0100 ＃123", "+1 415 555 0100 #123"),
+      ("＋１ ４１５－５５５－０１００ ＃１２３", "+1 415-555-0100 #123"),
+    ]
+
+    for sample in inputs {
+      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(sample.0)
+      #expect(sanitized == sample.1)
+
+      let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
+      #expect(split.extensionDigits == "123")
+
+      let normalized = CountryCodeResolver.normalizeExtensionForParsing(
+        sanitized,
+        phoneNumberUtility: utility
+      )
+      let parsed = try utility.parse(normalized, withRegion: "US", ignoreType: true)
+      #expect(parsed.numberExtension == "123")
+
+      let formatted = CountryCodeResolver.validatedExplicitPlusInternationalFormat(
+        parsed,
+        forSanitized: sanitized,
+        phoneNumberUtility: utility
+      )
+      let unwrappedFormatted = try #require(formatted)
+      #expect(unwrappedFormatted.contains("+1 415-555-0100"))
+      #expect(unwrappedFormatted.contains("123"))
+    }
+  }
 }

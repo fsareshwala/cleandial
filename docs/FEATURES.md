@@ -74,7 +74,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
   while `CountryCodeResolver` (`§9`) and `InvalidNumberAnalyzer` (`§5`) validate with
   `ignoreType: false` (`ignoreType: true` only for override IDD probing). Phone sanitization strips
   17 invisibles and maps `U+00A0`/`U+202F` → `" "` (text/email/URL/label keeps internal
-  `U+200C`/`U+200D`), normalizes `.decimal` digits, fullwidth `+`/parens/brackets, post-`+`
+  `U+200C`/`U+200D`), normalizes `.decimal` digits, fullwidth `+`/`#`/parens/brackets, post-`+`
   separators, `+(CC)`/`(+CC)`/`+[CC]`/`[+CC]`, and 1–7 digit extensions (`ext.`, `extn.`,
   `extension`, `int.`, `anexo`, `x`/`x.`, `:`, `#`, `, ext.`, `;ext=`, `(ext. ...)`, `[ext. ...]`).
   Rejects `+0...`/`(+0)...`/`[+0]...`, non-CC `+(areaCode)`/`(+areaCode)`/`+[areaCode]`/

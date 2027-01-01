@@ -1290,6 +1290,8 @@ enum CountryCodeResolver {
         output.append("[")
       } else if v == 0xFF3D {
         output.append("]")
+      } else if v == 0xFF03 {
+        output.append("#")
       } else if v >= 48 && v <= 57 {
         output.unicodeScalars.append(scalar)
       } else if scalar.properties.numericType == .decimal,
