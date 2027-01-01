@@ -847,6 +847,7 @@ enum CountryCodeResolver {
     let callingCodeDigits: String
     let nationalPrefixRule: SimpleNationalPrefixRule
     let internationalPrefixRule: SimpleInternationalPrefixRule
+    let internationalPrefixPattern: String?
     let sharedCallingCodeKey: String?
     let isNANPStandardPrefix: Bool
 
@@ -858,6 +859,7 @@ enum CountryCodeResolver {
       callingCodeDigits: "",
       nationalPrefixRule: .complex,
       internationalPrefixRule: .complex,
+      internationalPrefixPattern: nil,
       sharedCallingCodeKey: nil,
       isNANPStandardPrefix: false
     )
@@ -950,16 +952,21 @@ enum CountryCodeResolver {
     }
 
     let internationalPrefixRule: SimpleInternationalPrefixRule
+    let internationalPrefixPattern: String?
     if let idd = metadata.internationalPrefix, !idd.isEmpty {
       if idd == "00" {
         internationalPrefixRule = .zeroZero
+        internationalPrefixPattern = nil
       } else if idd == "011" {
         internationalPrefixRule = .zeroOneOne
+        internationalPrefixPattern = nil
       } else {
         internationalPrefixRule = .complex
+        internationalPrefixPattern = idd
       }
     } else {
       internationalPrefixRule = .none
+      internationalPrefixPattern = nil
     }
 
     let isNANPStandardPrefix: Bool
@@ -1002,6 +1009,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
+        internationalPrefixPattern: internationalPrefixPattern,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1016,6 +1024,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
+        internationalPrefixPattern: internationalPrefixPattern,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1053,6 +1062,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
+        internationalPrefixPattern: internationalPrefixPattern,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1067,6 +1077,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
+        internationalPrefixPattern: internationalPrefixPattern,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1080,6 +1091,7 @@ enum CountryCodeResolver {
       callingCodeDigits: callingCodeDigits,
       nationalPrefixRule: nationalPrefixRule,
       internationalPrefixRule: internationalPrefixRule,
+      internationalPrefixPattern: internationalPrefixPattern,
       sharedCallingCodeKey: sharedCallingCodeKey,
       isNANPStandardPrefix: isNANPStandardPrefix
     )
@@ -5708,6 +5720,33 @@ enum CountryCodeResolver {
         )
       }
 
+      let iddMayMatchRawDigits: Bool
+      switch bound.internationalPrefixRule {
+      case .none:
+        iddMayMatchRawDigits = false
+      case .zeroZero:
+        iddMayMatchRawDigits = startsWithZeroZero
+      case .zeroOneOne:
+        iddMayMatchRawDigits = startsWithZeroOneOne
+      case .complex:
+        if containsPlus {
+          iddMayMatchRawDigits = true
+        } else if let pattern = bound.internationalPrefixPattern,
+          let regex = cachedRegex(pattern: "^(?:\(pattern))")
+        {
+          let range = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
+          if regex.firstMatch(in: rawDigits, options: [], range: range) != nil {
+            iddMayMatchRawDigits = true
+          } else {
+            iddMayMatchRawDigits = false
+          }
+        } else {
+          iddMayMatchRawDigits = true
+        }
+      }
+
+      let hasCallingCodePrefix = rawDigits.hasPrefix(bound.callingCodeDigits)
+
       if preFilterByMobileLength {
         if bound.hasNoMobile {
           continue
@@ -5719,10 +5758,8 @@ enum CountryCodeResolver {
 
         if let allowedLengths = bound.allowedLengths,
           !containsPlus,
-          !startsWithZeroZero,
-          !startsWithZeroOneOne,
-          bound.internationalPrefixRule != .complex,
-          !rawDigits.hasPrefix(bound.callingCodeDigits)
+          !iddMayMatchRawDigits,
+          !hasCallingCodePrefix
         {
           switch bound.nationalPrefixRule {
           case .none:
@@ -5766,9 +5803,8 @@ enum CountryCodeResolver {
       if preFilterByMobileLength,
         let ccKey = bound.sharedCallingCodeKey,
         !containsPlus,
-        !startsWithZeroZero,
-        !startsWithZeroOneOne,
-        !rawDigits.hasPrefix(bound.callingCodeDigits),
+        !iddMayMatchRawDigits,
+        !hasCallingCodePrefix,
         (!bound.isNANPStandardPrefix || rawDigitCount >= 8)
       {
         canUseSharedCCCache = !ccKey.isEmpty

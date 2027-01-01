@@ -41578,3 +41578,81 @@ struct ExplicitPlusAndPrefixFastPathParityTests {
     #expect(testedLiteralOne > 0)
   }
 }
+
+@Suite("Out-of-Pool Mobile Pre-Filter Per-Territory IDD & CC Bypass Parity")
+struct OutOfPoolPreFilterScopedBypassParityTests {
+  @Test func filteredMatchesUnfilteredAcrossIDDAndCallingCodePrefixedInputs() {
+    let utility = Contact.sharedPhoneNumberUtility
+    let samples: [(sanitized: String, defaultRegion: String)] = [
+      // 011... inputs (IDD & Egypt mobile overlap)
+      ("011 44 7700 900123", "US"),
+      ("011 81 90 1234 5678", "US"),
+      ("011 49 151 23456789", "CA"),
+      ("011 1234 5678", "US"),
+      ("01112345678", "GB"),
+      // 00... inputs (ITU IDD & domestic leading-00)
+      ("00 44 7700 900123", "DE"),
+      ("00 61 412 345 678", "FR"),
+      ("00 1 415 555 0100", "GB"),
+      ("00447700900123", "US"),
+      ("00919876543210", "US"),
+      // Complex-IDD territory prefixes
+      ("0011 44 7700 900123", "AU"),
+      ("14110011 44 7700 900123", "AU"),
+      ("010 44 7700 900123", "JP"),
+      ("810 44 7700 900123", "RU"),
+      ("0015 44 7700 900123", "BR"),
+      ("00456 44 7700 900123", "CO"),
+      ("990 44 7700 900123", "FI"),
+      ("019 44 7700 900123", "TW"),
+      ("012 44 7700 900123", "IL"),
+      ("119 44 7700 900123", "CU"),
+      // Inputs matching callingCodeDigits prefix
+      ("14155550100", "GB"),
+      ("1 415 555 0100", "DE"),
+      ("447700900123", "US"),
+      ("44 7700 900123", "US"),
+      ("819012345678", "US"),
+      ("4915123456789", "US"),
+      ("61412345678", "US"),
+      ("8613800138000", "US"),
+      ("919876543210", "US"),
+      ("5511987654321", "US"),
+      ("79161234567", "US"),
+      ("201112345678", "US"),
+      // Standard non-IDD lengths exercising sharedCallingCodeKey cache
+      ("07700900123", "US"),
+      ("0412345678", "US"),
+      ("7700900123", "FR"),
+      ("9876543210", "GB"),
+      ("4155550100", "DE"),
+      ("09012345678", "US"),
+    ]
+
+    for sample in samples {
+      let digits = CountryCodeResolver.extractAllASCIIDigits(from: sample.sanitized)
+      let filtered = CountryCodeResolver.evaluateOutOfPoolMobileRegions(
+        CountryCatalog.allRegionCodes,
+        sanitizedRaw: sample.sanitized,
+        rawDigits: digits,
+        defaultRegionCode: sample.defaultRegion,
+        phoneNumberUtility: utility,
+        preFilterByMobileLength: true
+      )
+      let unfiltered = CountryCodeResolver.evaluateOutOfPoolMobileRegions(
+        CountryCatalog.allRegionCodes,
+        sanitizedRaw: sample.sanitized,
+        rawDigits: digits,
+        defaultRegionCode: sample.defaultRegion,
+        phoneNumberUtility: utility,
+        preFilterByMobileLength: false
+      )
+      let filteredKeys = Set(filtered.map { "\($0.regionCode):\($0.e164)" })
+      let unfilteredKeys = Set(unfiltered.map { "\($0.regionCode):\($0.e164)" })
+      #expect(
+        filteredKeys == unfilteredKeys,
+        "Mismatch for '\(sample.sanitized)' (default=\(sample.defaultRegion)): filtered=\(filteredKeys) unfiltered=\(unfilteredKeys)"
+      )
+    }
+  }
+}
