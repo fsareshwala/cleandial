@@ -5610,7 +5610,7 @@ enum CountryCodeResolver {
 
   private static let trailingExtensionRegex: NSRegularExpression? = try? NSRegularExpression(
     pattern:
-      #"(?i)(?:\s*,?\s*\(\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\)\s*$|\s*,?\s*\[\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\]\s*$|(?:;ext=\s*|(?:(?<=[0-9\)\]])\s*,\s*|\s+)(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)\]])\s*(?:extn\.?|ext\.?|x|#)\s*:?\s*)([0-9]{1,7})\s*$)"#
+      #"(?i)(?:\s*,?\s*\(\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\)\s*$|\s*,?\s*\[\s*(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo|#)\s*:?\s*([0-9]{1,7})\s*\]\s*$|(?:;ext=\s*|(?:(?<=[0-9\)\]])\s*,\s*|\s+)(?:extension|extn\.?|ext\.?|x\.?|int\.?|anexo)\s*:?\s*|(?<=[0-9\)\]])\s*(?:extn\.?|ext\.?|x\.?|#)\s*:?\s*)([0-9]{1,7})\s*$)"#
   )
 
   private static let multiNumberSeparatorRegex: NSRegularExpression? = try? NSRegularExpression(

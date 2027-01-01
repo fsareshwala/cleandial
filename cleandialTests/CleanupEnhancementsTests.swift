@@ -38382,3 +38382,12 @@ struct PhoneticFamilyBucketGuardTests {
     }
   }
 }
+
+@Suite("Trailing Extension x. Parsing")
+struct TrailingExtensionDotXTests {
+  @Test func splitsCompactXDotExtension() {
+    let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: "555-1234x.123")
+    #expect(split.body == "555-1234")
+    #expect(split.extensionDigits == "123")
+  }
+}
