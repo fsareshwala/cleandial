@@ -1360,8 +1360,13 @@ enum CountryCodeResolver {
   /// `"(011) 352-2333"`, `"[011] 352-2333"`, `"(001) ..."`, or `"(00) ..."`), which must never be
   /// interpreted as dialed international exit prefixes.
   static func hasLeadingParenthesizedOrBracketedGroup(_ rawOrSanitized: String) -> Bool {
-    let sanitized = sanitizeRawPhoneString(rawOrSanitized)
-    if sanitized.isEmpty || hasExplicitPlusPrefix(sanitized) {
+    return hasLeadingParenthesizedOrBracketedGroup(
+      sanitized: sanitizeRawPhoneString(rawOrSanitized)
+    )
+  }
+
+  private static func hasLeadingParenthesizedOrBracketedGroup(sanitized: String) -> Bool {
+    if sanitized.isEmpty || hasExplicitPlusPrefix(sanitized: sanitized) {
       return false
     }
 
@@ -1664,11 +1669,19 @@ enum CountryCodeResolver {
 
   static func hasUnsupportedPhoneCharacters(in rawOrSanitized: String) -> Bool {
     let sanitized = sanitizeRawPhoneString(rawOrSanitized)
-    if containsUnsupportedDialControlCharacters(sanitized) {
+    let body = splitPhoneBodyAndExtension(from: sanitized).body
+    return hasUnsupportedPhoneCharacters(inSanitized: sanitized, body: body)
+  }
+
+  private static func hasUnsupportedPhoneCharacters(
+    inSanitized sanitized: String,
+    body: String
+  ) -> Bool {
+    if containsUnsupportedDialControlCharacters(sanitized: sanitized, body: body) {
       return true
     }
 
-    if containsDisallowedLetters(sanitized) {
+    if containsDisallowedLetters(inBody: body) {
       return true
     }
 
@@ -1676,7 +1689,10 @@ enum CountryCodeResolver {
   }
 
   static func hasExplicitPlusPrefix(_ raw: String) -> Bool {
-    let sanitized = sanitizeRawPhoneString(raw)
+    return hasExplicitPlusPrefix(sanitized: sanitizeRawPhoneString(raw))
+  }
+
+  private static func hasExplicitPlusPrefix(sanitized: String) -> Bool {
     if sanitized.hasPrefix("+") {
       return true
     }
@@ -2170,11 +2186,11 @@ enum CountryCodeResolver {
       return false
     }
 
-    if hasUnsupportedPhoneCharacters(in: sanitized) {
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    if hasUnsupportedPhoneCharacters(inSanitized: sanitized, body: split.body) {
       return false
     }
 
-    let split = splitPhoneBodyAndExtension(from: sanitized)
     if (parsed.numberExtension ?? "") != (split.extensionDigits ?? "") {
       return false
     }
@@ -2316,18 +2332,18 @@ enum CountryCodeResolver {
     scanCache: ContactScanCache?
   ) -> CountryCodeResolution? {
     let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
-    guard !sanitized.isEmpty && !hasExplicitPlusPrefix(sanitized) else {
-      return nil
-    }
-
-    // Never auto-rewrite DTMF conference pause/wait strings ("," or ";"), service shortcodes ("*", "#"),
-    // unsplit tilde line ranges ("~", "⁓", "∼", "～", "˜", "〜"), arbitrary alphabetic annotations, or
-    // non-decimal symbols ("①", "²").
-    if hasUnsupportedPhoneCharacters(in: sanitized) {
+    guard !sanitized.isEmpty && !hasExplicitPlusPrefix(sanitized: sanitized) else {
       return nil
     }
 
     let splitInput = splitPhoneBodyAndExtension(from: sanitized)
+    // Never auto-rewrite DTMF conference pause/wait strings ("," or ";"), service shortcodes ("*", "#"),
+    // unsplit tilde line ranges ("~", "⁓", "∼", "～", "˜", "〜"), arbitrary alphabetic annotations, or
+    // non-decimal symbols ("①", "²").
+    if hasUnsupportedPhoneCharacters(inSanitized: sanitized, body: splitInput.body) {
+      return nil
+    }
+
     let expectedExtension = splitInput.extensionDigits ?? ""
     let extensionSuffix: String
     if !expectedExtension.isEmpty {
@@ -2337,14 +2353,16 @@ enum CountryCodeResolver {
     }
 
     let parseReadyInput = splitInput.body + extensionSuffix
-    let rawDigits = extractASCIIPhoneDigits(from: splitInput.body)
+    let rawDigits = extractASCIIPhoneDigits(fromBody: splitInput.body)
     // E.164 permits up to 15 digits after an IDD exit prefix (up to 8 digits for AU 14XX0011).
     guard rawDigits.count >= 5 && rawDigits.count <= 23 else {
       return nil
     }
 
-    let rawGroups = extractDigitGroupLengths(from: splitInput.body)
-    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(splitInput.body)
+    let rawGroups = extractDigitGroupLengths(fromBody: splitInput.body)
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(
+      sanitized: splitInput.body
+    )
 
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let siblingRegions: Set<String>
@@ -2675,11 +2693,16 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility
   ) -> PreparedOverrideInput? {
     let sanitized = sanitizeRawPhoneString(contact.phoneNumber)
-    guard !sanitized.isEmpty && !hasUnsupportedPhoneCharacters(in: sanitized) else {
+    guard !sanitized.isEmpty else {
       return nil
     }
 
-    if hasExplicitPlusPrefix(sanitized) {
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    guard !hasUnsupportedPhoneCharacters(inSanitized: sanitized, body: split.body) else {
+      return nil
+    }
+
+    if hasExplicitPlusPrefix(sanitized: sanitized) {
       let normalizedPlus = normalizeExtensionForParsing(
         sanitized,
         phoneNumberUtility: phoneNumberUtility
@@ -2721,7 +2744,6 @@ enum CountryCodeResolver {
       )
     }
 
-    let split = splitPhoneBodyAndExtension(from: sanitized)
     let extensionSuffix: String
     if let ext = split.extensionDigits, !ext.isEmpty {
       extensionSuffix = " ext. \(ext)"
@@ -2731,9 +2753,9 @@ enum CountryCodeResolver {
 
     let parseInput = split.body + extensionSuffix
     let expectedExtension = split.extensionDigits ?? ""
-    let rawDigits = extractASCIIPhoneDigits(from: split.body)
-    let rawGroups = extractDigitGroupLengths(from: split.body)
-    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(split.body)
+    let rawDigits = extractASCIIPhoneDigits(fromBody: split.body)
+    let rawGroups = extractDigitGroupLengths(fromBody: split.body)
+    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitized: split.body)
     let nonZeroZeroIDDCandidates: [(prefix: String, isOwnedByDefaultRegion: Bool)]
     if !hasLeadingBracketedGroup
       && rawDigits.count >= 9
@@ -5275,15 +5297,16 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Bool {
     let sanitized = sanitizeRawPhoneString(rawPhoneInput)
-    if sanitized.isEmpty
-      || hasExplicitPlusPrefix(sanitized)
-      || hasUnsupportedPhoneCharacters(in: sanitized)
-    {
+    if sanitized.isEmpty || hasExplicitPlusPrefix(sanitized: sanitized) {
+      return false
+    }
+
+    let split = splitPhoneBodyAndExtension(from: sanitized)
+    if hasUnsupportedPhoneCharacters(inSanitized: sanitized, body: split.body) {
       return false
     }
 
     let upperRegion = CountryCatalog.normalizedDefaultRegionCode(from: regionCode)
-    let split = splitPhoneBodyAndExtension(from: sanitized)
     let expectedExtension = split.extensionDigits ?? ""
     let parseInput: String
     if expectedExtension.isEmpty {
@@ -5292,7 +5315,7 @@ enum CountryCodeResolver {
       parseInput = "\(split.body) ext. \(expectedExtension)"
     }
 
-    let rawBodyDigits = extractASCIIPhoneDigits(from: split.body)
+    let rawBodyDigits = extractASCIIPhoneDigits(fromBody: split.body)
     guard
       !rawBodyDigits.isEmpty,
       let parsed = try? phoneNumberUtility.parse(
@@ -6029,6 +6052,10 @@ enum CountryCodeResolver {
 
   private static func extractDigitGroupLengths(from text: String) -> [Int] {
     let strippedExtn = splitPhoneBodyAndExtension(from: text).body
+    return extractDigitGroupLengths(fromBody: strippedExtn)
+  }
+
+  private static func extractDigitGroupLengths(fromBody strippedExtn: String) -> [Int] {
     var groups: [Int] = []
     var currentCount = 0
 
@@ -6076,6 +6103,14 @@ enum CountryCodeResolver {
 
     let strippedExtn = splitPhoneBodyAndExtension(from: text).body
     return extractAllASCIIDigits(from: strippedExtn)
+  }
+
+  private static func extractASCIIPhoneDigits(fromBody body: String) -> String {
+    if isASCIIPhoneDigitsOnly(body) {
+      return body
+    }
+
+    return extractAllASCIIDigits(from: body)
   }
 
   /// Extracts all ASCII and Unicode `.decimal` digits from `text` without stripping trailing
@@ -6127,13 +6162,15 @@ enum CountryCodeResolver {
     return false
   }
 
-  private static func containsUnsupportedDialControlCharacters(_ text: String) -> Bool {
-    if containsTildeRangeCharacter(text) {
+  private static func containsUnsupportedDialControlCharacters(
+    sanitized: String,
+    body: String
+  ) -> Bool {
+    if containsTildeRangeCharacter(sanitized) {
       return true
     }
 
-    let withoutExtn = splitPhoneBodyAndExtension(from: text).body
-    for ch in withoutExtn {
+    for ch in body {
       if ch == "," || ch == ";" || ch == "*" || ch == "#" {
         return true
       }
@@ -6144,6 +6181,10 @@ enum CountryCodeResolver {
 
   static func containsDisallowedLetters(_ text: String) -> Bool {
     let withoutExtn = splitPhoneBodyAndExtension(from: text).body
+    return containsDisallowedLetters(inBody: withoutExtn)
+  }
+
+  private static func containsDisallowedLetters(inBody withoutExtn: String) -> Bool {
     for scalar in withoutExtn.unicodeScalars {
       let value = scalar.value
       if value < 0x80 {
