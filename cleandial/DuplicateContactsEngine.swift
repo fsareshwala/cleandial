@@ -914,6 +914,13 @@ enum DuplicateDetector {
       )
 
       let memberContacts = memberIndices.map { uniqueContacts[$0] }
+      var precomputedPhoneRecords: [String: [DuplicateDetector.NormalizedPhoneRecord?]] = [:]
+      precomputedPhoneRecords.reserveCapacity(memberIndices.count)
+      for memberIndex in memberIndices {
+        precomputedPhoneRecords[uniqueContacts[memberIndex].identifier] =
+          fingerprints[memberIndex].phoneRecordsByIndex
+      }
+
       let groupThumbnailDigests = ContactMerger.sliceHydratedThumbnailDigests(
         hydratedThumbnailDigests,
         for: memberContacts
@@ -927,7 +934,8 @@ enum DuplicateDetector {
         countryProfile: countryProfile,
         phoneNumberUtility: phoneNumberUtility,
         scanCache: activeCache,
-        hydratedThumbnailDigests: groupThumbnailDigests
+        hydratedThumbnailDigests: groupThumbnailDigests,
+        precomputedPhoneRecordsByContactID: precomputedPhoneRecords
       )
       groups.append(group)
     }
@@ -1006,6 +1014,7 @@ enum DuplicateDetector {
     let birthday: BirthdayFingerprint?
     let nonGregorianBirthday: BirthdayFingerprint?
     let phones: [NormalizedPhoneRecord]
+    let phoneRecordsByIndex: [NormalizedPhoneRecord?]
     let canonicalPhones: Set<String>
     let canonicalEmails: Set<String>
   }
@@ -1143,6 +1152,7 @@ enum DuplicateDetector {
     let foldedPhoneticPersonFullName = phoneticPersonTokens.joined(separator: " ")
 
     var phones: [NormalizedPhoneRecord] = []
+    var phoneRecordsByIndex: [NormalizedPhoneRecord?] = []
     var canonicalPhones: Set<String> = []
 
     if contact.isKeyAvailable(CNContactPhoneNumbersKey) {
@@ -1159,6 +1169,7 @@ enum DuplicateDetector {
           phoneNumberUtility: phoneNumberUtility,
           scanCache: scanCache
         )
+        phoneRecordsByIndex.append(keys.record)
         if let record = keys.record {
           phones.append(record)
           canonicalPhones.insert(record.dedupKey)
@@ -1171,6 +1182,7 @@ enum DuplicateDetector {
         }
       } else if phoneNumbers.count > 1 {
         phones.reserveCapacity(phoneNumbers.count)
+        phoneRecordsByIndex.reserveCapacity(phoneNumbers.count)
         var seenPhoneBucketKeys: Set<String> = []
         for entry in phoneNumbers {
           let keys = canonicalPhoneKeys(
@@ -1183,6 +1195,7 @@ enum DuplicateDetector {
             phoneNumberUtility: phoneNumberUtility,
             scanCache: scanCache
           )
+          phoneRecordsByIndex.append(keys.record)
           if let record = keys.record {
             phones.append(record)
             canonicalPhones.insert(record.dedupKey)
@@ -1231,6 +1244,7 @@ enum DuplicateDetector {
       birthday: birthday,
       nonGregorianBirthday: nonGregorianBirthday,
       phones: phones,
+      phoneRecordsByIndex: phoneRecordsByIndex,
       canonicalPhones: canonicalPhones,
       canonicalEmails: canonicalEmails
     )
@@ -1956,6 +1970,7 @@ enum DuplicateDetector {
       birthday: fp.birthday,
       nonGregorianBirthday: fp.nonGregorianBirthday,
       phones: fp.phones,
+      phoneRecordsByIndex: fp.phoneRecordsByIndex,
       canonicalPhones: fp.canonicalPhones,
       canonicalEmails: fp.canonicalEmails
     )
@@ -2883,7 +2898,8 @@ enum ContactMerger {
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
     scanCache: ContactScanCache? = nil,
-    hydratedThumbnailDigests: [String: String] = [:]
+    hydratedThumbnailDigests: [String: String] = [:],
+    precomputedPhoneRecordsByContactID: [String: [DuplicateDetector.NormalizedPhoneRecord?]]? = nil
   ) -> DuplicateGroup {
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let activeCache: ContactScanCache?
@@ -2919,7 +2935,8 @@ enum ContactMerger {
       pinnedRegionCodes: pinnedRegionCodes,
       countryProfile: countryProfile,
       phoneNumberUtility: phoneNumberUtility,
-      scanCache: activeCache
+      scanCache: activeCache,
+      precomputedPhoneRecordsByContactID: precomputedPhoneRecordsByContactID
     )
 
     let deleteCopies = absorbed.compactMap { $0.mutableCopy() as? CNMutableContact }
@@ -3315,7 +3332,8 @@ enum ContactMerger {
     pinnedRegionCodes: [String],
     countryProfile: AddressBookCountryProfile,
     phoneNumberUtility: PhoneNumberUtility,
-    scanCache: ContactScanCache? = nil
+    scanCache: ContactScanCache? = nil,
+    precomputedPhoneRecordsByContactID: [String: [DuplicateDetector.NormalizedPhoneRecord?]]? = nil
   ) -> (
     mutable: CNMutableContact,
     photoDonorID: String?,
@@ -7529,14 +7547,18 @@ enum ContactMerger {
         return
       }
 
-      for entry in card.phoneNumbers {
+      let precomputedForCard = precomputedPhoneRecordsByContactID?[card.identifier]
+      for (entryIndex, entry) in card.phoneNumbers.enumerated() {
         let rawVal = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.stringValue)
         guard isNonEmptyPhoneString(rawVal) else {
           continue
         }
 
-        let resolvedRecord =
-          DuplicateDetector.canonicalPhoneKeys(
+        let canonicalRecord: DuplicateDetector.NormalizedPhoneRecord?
+        if let precomputedForCard, entryIndex < precomputedForCard.count {
+          canonicalRecord = precomputedForCard[entryIndex]
+        } else {
+          canonicalRecord = DuplicateDetector.canonicalPhoneKeys(
             rawPhone: rawVal,
             on: card,
             labeledPhone: entry,
@@ -7546,6 +7568,10 @@ enum ContactMerger {
             phoneNumberUtility: phoneNumberUtility,
             scanCache: scanCache
           ).record
+        }
+
+        let resolvedRecord =
+          canonicalRecord
           ?? DuplicateDetector.NormalizedPhoneRecord(
             dedupKey: "verbatim:\(rawVal.lowercased())",
             e164Base: nil,
