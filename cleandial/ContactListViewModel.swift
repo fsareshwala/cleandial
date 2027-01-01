@@ -611,19 +611,56 @@ final class ContactListViewModel {
   // Preserves explicit user checkbox toggles, manual country overrides, and duplicate merge
   // customizations across foreground refreshes and candidate country pool changes.
   @ObservationIgnored
+  private var userCountryChecksRevision: UInt64 = 0
+  @ObservationIgnored
+  private var manualCountryOverridesRevision: UInt64 = 0
+  @ObservationIgnored
+  private var userDuplicateChecksRevision: UInt64 = 0
+  @ObservationIgnored
+  private var duplicateCustomizationsRevision: UInt64 = 0
+  @ObservationIgnored
+  private var userCardPolishChecksRevision: UInt64 = 0
+  @ObservationIgnored
+  private var userIncompleteChecksRevision: UInt64 = 0
+
+  @ObservationIgnored
   private var userFormatChecksByID: [String: SavedPhoneCheck] = [:]
   @ObservationIgnored
-  private var userCountryChecksByID: [String: SavedPhoneCheck] = [:]
+  private var userCountryChecksByID: [String: SavedPhoneCheck] = [:] {
+    didSet {
+      userCountryChecksRevision &+= 1
+    }
+  }
   @ObservationIgnored
-  private var manualCountryOverridesByID: [String: SavedCountryOverride] = [:]
+  private var manualCountryOverridesByID: [String: SavedCountryOverride] = [:] {
+    didSet {
+      manualCountryOverridesRevision &+= 1
+    }
+  }
   @ObservationIgnored
-  private var userDuplicateChecksByID: [String: SavedDuplicateCheck] = [:]
+  private var userDuplicateChecksByID: [String: SavedDuplicateCheck] = [:] {
+    didSet {
+      userDuplicateChecksRevision &+= 1
+    }
+  }
   @ObservationIgnored
-  private var duplicateCustomizationsByID: [String: DuplicateMergeCustomization] = [:]
+  private var duplicateCustomizationsByID: [String: DuplicateMergeCustomization] = [:] {
+    didSet {
+      duplicateCustomizationsRevision &+= 1
+    }
+  }
   @ObservationIgnored
-  private var userCardPolishChecksByID: [String: SavedCardCheck] = [:]
+  private var userCardPolishChecksByID: [String: SavedCardCheck] = [:] {
+    didSet {
+      userCardPolishChecksRevision &+= 1
+    }
+  }
   @ObservationIgnored
-  private var userIncompleteChecksByID: [String: SavedCardCheck] = [:]
+  private var userIncompleteChecksByID: [String: SavedCardCheck] = [:] {
+    didSet {
+      userIncompleteChecksRevision &+= 1
+    }
+  }
 
   init(
     contactStore: any ContactStoreProviding = ContactStoreService.shared,
@@ -4017,6 +4054,12 @@ final class ContactListViewModel {
     var resolved: BackgroundResolutionResult?
     var resolvedCountryConfiguration: EvaluatedCountryConfiguration?
     var resolvedDuplicateCustomizations: [String: DuplicateMergeCustomization] = [:]
+    var resolvedCountryChecksRevision: UInt64 = 0
+    var resolvedManualOverridesRevision: UInt64 = 0
+    var resolvedDuplicateChecksRevision: UInt64 = 0
+    var resolvedDuplicateCustomizationsRevision: UInt64 = 0
+    var resolvedPolishChecksRevision: UInt64 = 0
+    var resolvedIncompleteChecksRevision: UInt64 = 0
     let storeRef = contactStore
     let validSnapshot = stagedValidContacts
     var cachedContainers: [ContactAccountContainer]?
@@ -4034,6 +4077,12 @@ final class ContactListViewModel {
       let savedDuplicateCustomizations = duplicateCustomizationsByID
       let savedPolishChecks = userCardPolishChecksByID
       let savedIncompleteChecks = userIncompleteChecksByID
+      let snapshotCountryChecksRevision = userCountryChecksRevision
+      let snapshotManualOverridesRevision = manualCountryOverridesRevision
+      let snapshotDuplicateChecksRevision = userDuplicateChecksRevision
+      let snapshotDuplicateCustomizationsRevision = duplicateCustomizationsRevision
+      let snapshotPolishChecksRevision = userCardPolishChecksRevision
+      let snapshotIncompleteChecksRevision = userIncompleteChecksRevision
       let snapshotIgnoredDigests = ignoredDigests
       let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
       let priorContainers = cachedContainers
@@ -4239,6 +4288,12 @@ final class ContactListViewModel {
         pinnedRegionCodes: pinnedRegions
       )
       resolvedDuplicateCustomizations = savedDuplicateCustomizations
+      resolvedCountryChecksRevision = snapshotCountryChecksRevision
+      resolvedManualOverridesRevision = snapshotManualOverridesRevision
+      resolvedDuplicateChecksRevision = snapshotDuplicateChecksRevision
+      resolvedDuplicateCustomizationsRevision = snapshotDuplicateCustomizationsRevision
+      resolvedPolishChecksRevision = snapshotPolishChecksRevision
+      resolvedIncompleteChecksRevision = snapshotIncompleteChecksRevision
       break
     }
 
@@ -4262,32 +4317,59 @@ final class ContactListViewModel {
     var detectedPolish = resolved.cardPolishItems
     var detectedIncomplete = resolved.incompleteItems
 
+    let countryUserDictsChanged =
+      manualCountryOverridesRevision != resolvedManualOverridesRevision
+      || userCountryChecksRevision != resolvedCountryChecksRevision
+    let duplicateUserDictsChanged =
+      duplicateCustomizationsRevision != resolvedDuplicateCustomizationsRevision
+      || userDuplicateChecksRevision != resolvedDuplicateChecksRevision
+    let polishUserDictsChanged = userCardPolishChecksRevision != resolvedPolishChecksRevision
+    let incompleteUserDictsChanged =
+      userIncompleteChecksRevision != resolvedIncompleteChecksRevision
+
     applyLiveFormatChecks(
       to: &sortedValid,
       mayHaveStaleUnchecked: stagedValidMayHaveUnchecked
     )
-    let didPromoteLiveOverride = applyLiveCountryOverridesAndChecks(
-      to: &resolvedItems,
-      unresolvedInvalids: &unresolvedInvalids
-    )
+    let didPromoteLiveOverride: Bool
+    if countryUserDictsChanged {
+      didPromoteLiveOverride = applyLiveCountryOverridesAndChecks(
+        to: &resolvedItems,
+        unresolvedInvalids: &unresolvedInvalids
+      )
+    } else {
+      didPromoteLiveOverride = false
+    }
+
     if didPromoteLiveOverride {
       resolvedItems.sort { lhs, rhs in
         return Self.localeNameOrder(lhs.contact, rhs.contact)
       }
     }
 
-    let rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
-      customizations: duplicateCustomizationsByID,
-      alreadyAppliedCustomizations: resolvedDuplicateCustomizations,
-      savedChecks: userDuplicateChecksByID,
-      defaultRegionCode: defaultCountryRegionCode,
-      pinnedRegionCodes: pinnedCountryRegionCodes,
-      countryProfile: resolved.profile,
-      to: &detectedDuplicates
-    )
+    let rebuiltDuplicateGroupIDs: Set<String>
+    if duplicateUserDictsChanged {
+      rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
+        customizations: duplicateCustomizationsByID,
+        alreadyAppliedCustomizations: resolvedDuplicateCustomizations,
+        savedChecks: userDuplicateChecksByID,
+        defaultRegionCode: defaultCountryRegionCode,
+        pinnedRegionCodes: pinnedCountryRegionCodes,
+        countryProfile: resolved.profile,
+        to: &detectedDuplicates
+      )
+    } else {
+      rebuiltDuplicateGroupIDs = []
+    }
+
     reconcileSavedDuplicateCustomizations(with: detectedDuplicates)
-    Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &detectedPolish)
-    Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &detectedIncomplete)
+    if polishUserDictsChanged {
+      Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &detectedPolish)
+    }
+
+    if incompleteUserDictsChanged {
+      Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &detectedIncomplete)
+    }
 
     availableContainers = resolved.containers
     if let selectedID = selectedContainerID,
@@ -4349,28 +4431,40 @@ final class ContactListViewModel {
         to: &adjustedFiltered.visibleFormatContacts,
         mayHaveStaleUnchecked: stagedValidMayHaveUnchecked
       )
-      var unusedInvalids: [Contact] = []
-      applyLiveCountryOverridesAndChecks(
-        to: &adjustedFiltered.visibleCountryItems,
-        unresolvedInvalids: &unusedInvalids
-      )
-      Self.applySavedDuplicateCustomizationsAndChecks(
-        customizations: duplicateCustomizationsByID,
-        alreadyAppliedCustomizations: resolvedDuplicateCustomizations,
-        savedChecks: userDuplicateChecksByID,
-        defaultRegionCode: defaultCountryRegionCode,
-        pinnedRegionCodes: pinnedCountryRegionCodes,
-        countryProfile: resolved.profile,
-        to: &adjustedFiltered.visibleDuplicates
-      )
-      Self.applySavedCardPolishChecks(
-        userCardPolishChecksByID,
-        to: &adjustedFiltered.visiblePolish
-      )
-      Self.applySavedIncompleteChecks(
-        userIncompleteChecksByID,
-        to: &adjustedFiltered.visibleIncomplete
-      )
+      if countryUserDictsChanged {
+        var unusedInvalids: [Contact] = []
+        applyLiveCountryOverridesAndChecks(
+          to: &adjustedFiltered.visibleCountryItems,
+          unresolvedInvalids: &unusedInvalids
+        )
+      }
+
+      if duplicateUserDictsChanged {
+        Self.applySavedDuplicateCustomizationsAndChecks(
+          customizations: duplicateCustomizationsByID,
+          alreadyAppliedCustomizations: resolvedDuplicateCustomizations,
+          savedChecks: userDuplicateChecksByID,
+          defaultRegionCode: defaultCountryRegionCode,
+          pinnedRegionCodes: pinnedCountryRegionCodes,
+          countryProfile: resolved.profile,
+          to: &adjustedFiltered.visibleDuplicates
+        )
+      }
+
+      if polishUserDictsChanged {
+        Self.applySavedCardPolishChecks(
+          userCardPolishChecksByID,
+          to: &adjustedFiltered.visiblePolish
+        )
+      }
+
+      if incompleteUserDictsChanged {
+        Self.applySavedIncompleteChecks(
+          userIncompleteChecksByID,
+          to: &adjustedFiltered.visibleIncomplete
+        )
+      }
+
       precomputedFiltered = adjustedFiltered
     } else {
       precomputedFiltered = nil
@@ -4849,6 +4943,12 @@ final class ContactListViewModel {
     let savedDuplicateCustomizations = duplicateCustomizationsByID
     let savedPolishChecks = userCardPolishChecksByID
     let savedIncompleteChecks = userIncompleteChecksByID
+    let snapshotCountryChecksRevision = userCountryChecksRevision
+    let snapshotManualOverridesRevision = manualCountryOverridesRevision
+    let snapshotDuplicateChecksRevision = userDuplicateChecksRevision
+    let snapshotDuplicateCustomizationsRevision = duplicateCustomizationsRevision
+    let snapshotPolishChecksRevision = userCardPolishChecksRevision
+    let snapshotIncompleteChecksRevision = userIncompleteChecksRevision
     let snapshotIgnoredDigests = ignoredDigests
     let shouldPrebuildSearchIndexes = !PreparedSearchQuery(rawQuery: searchText).isEmpty
     let storeRef = contactStore
@@ -4869,6 +4969,7 @@ final class ContactListViewModel {
           [String: InvalidNumberItem],
           [DuplicateGroup],
           [CardPolishItem],
+          [IncompleteCardItem],
           [IncompleteCardItem],
           SearchIndexes,
           FilteredIgnoreResults,
@@ -5005,6 +5106,7 @@ final class ContactListViewModel {
           groups,
           polish,
           rawIncomplete,
+          incomplete,
           builtSearchIndexes,
           filteredResults,
           thumbnailSnapshot.digestsByID,
@@ -5030,6 +5132,7 @@ final class ContactListViewModel {
           rawRefreshedGroups,
           rawPolish,
           rawIncomplete,
+          appliedIncomplete,
           builtSearchIndexes,
           filteredResults,
           refreshedThumbnailDigestsByID,
@@ -5042,6 +5145,16 @@ final class ContactListViewModel {
       cachedScanThumbnailDigestsByID = refreshedThumbnailDigestsByID
       cachedQueriedThumbnailIDs = refreshedQueriedThumbnailIDs
 
+      let countryUserDictsChanged =
+        manualCountryOverridesRevision != snapshotManualOverridesRevision
+        || userCountryChecksRevision != snapshotCountryChecksRevision
+      let duplicateUserDictsChanged =
+        duplicateCustomizationsRevision != snapshotDuplicateCustomizationsRevision
+        || userDuplicateChecksRevision != snapshotDuplicateChecksRevision
+      let polishUserDictsChanged = userCardPolishChecksRevision != snapshotPolishChecksRevision
+      let incompleteUserDictsChanged =
+        userIncompleteChecksRevision != snapshotIncompleteChecksRevision
+
       var refreshedValid = cachedValid
       applyLiveFormatChecks(
         to: &refreshedValid,
@@ -5050,10 +5163,16 @@ final class ContactListViewModel {
 
       var newItems = rawNewItems
       var unresolvedInvalids = rawUnresolvedInvalids
-      let didPromoteLiveOverride = applyLiveCountryOverridesAndChecks(
-        to: &newItems,
-        unresolvedInvalids: &unresolvedInvalids
-      )
+      let didPromoteLiveOverride: Bool
+      if countryUserDictsChanged {
+        didPromoteLiveOverride = applyLiveCountryOverridesAndChecks(
+          to: &newItems,
+          unresolvedInvalids: &unresolvedInvalids
+        )
+      } else {
+        didPromoteLiveOverride = false
+      }
+
       if didPromoteLiveOverride {
         newItems.sort { lhs, rhs in
           return Self.localeNameOrder(lhs.contact, rhs.contact)
@@ -5076,23 +5195,33 @@ final class ContactListViewModel {
       }
 
       var refreshedGroups = rawRefreshedGroups
-      let rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
-        customizations: duplicateCustomizationsByID,
-        alreadyAppliedCustomizations: savedDuplicateCustomizations,
-        savedChecks: userDuplicateChecksByID,
-        defaultRegionCode: defaultRegion,
-        pinnedRegionCodes: pinnedRegions,
-        countryProfile: profile,
-        to: &refreshedGroups
-      )
+      let rebuiltDuplicateGroupIDs: Set<String>
+      if duplicateUserDictsChanged {
+        rebuiltDuplicateGroupIDs = Self.applySavedDuplicateCustomizationsAndChecks(
+          customizations: duplicateCustomizationsByID,
+          alreadyAppliedCustomizations: savedDuplicateCustomizations,
+          savedChecks: userDuplicateChecksByID,
+          defaultRegionCode: defaultRegion,
+          pinnedRegionCodes: pinnedRegions,
+          countryProfile: profile,
+          to: &refreshedGroups
+        )
+      } else {
+        rebuiltDuplicateGroupIDs = []
+      }
+
       reconcileSavedDuplicateCustomizations(with: refreshedGroups)
 
       var refreshedPolish = rawPolish
-      Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &refreshedPolish)
+      if polishUserDictsChanged {
+        Self.applySavedCardPolishChecks(userCardPolishChecksByID, to: &refreshedPolish)
+      }
 
-      var refreshedIncomplete = rawIncomplete
+      var refreshedIncomplete = appliedIncomplete
       allIncompleteItemsCache = rawIncomplete
-      Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &refreshedIncomplete)
+      if incompleteUserDictsChanged {
+        Self.applySavedIncompleteChecks(userIncompleteChecksByID, to: &refreshedIncomplete)
+      }
 
       let precomputedFiltered: FilteredIgnoreResults?
       if ignoredDigests == filteredResults.sourceIgnoredDigests
@@ -5104,28 +5233,40 @@ final class ContactListViewModel {
           to: &adjustedFiltered.visibleFormatContacts,
           mayHaveStaleUnchecked: snapshotMayHaveUnchecked
         )
-        var unusedInvalids: [Contact] = []
-        applyLiveCountryOverridesAndChecks(
-          to: &adjustedFiltered.visibleCountryItems,
-          unresolvedInvalids: &unusedInvalids
-        )
-        Self.applySavedDuplicateCustomizationsAndChecks(
-          customizations: duplicateCustomizationsByID,
-          alreadyAppliedCustomizations: savedDuplicateCustomizations,
-          savedChecks: userDuplicateChecksByID,
-          defaultRegionCode: defaultRegion,
-          pinnedRegionCodes: pinnedRegions,
-          countryProfile: profile,
-          to: &adjustedFiltered.visibleDuplicates
-        )
-        Self.applySavedCardPolishChecks(
-          userCardPolishChecksByID,
-          to: &adjustedFiltered.visiblePolish
-        )
-        Self.applySavedIncompleteChecks(
-          userIncompleteChecksByID,
-          to: &adjustedFiltered.visibleIncomplete
-        )
+        if countryUserDictsChanged {
+          var unusedInvalids: [Contact] = []
+          applyLiveCountryOverridesAndChecks(
+            to: &adjustedFiltered.visibleCountryItems,
+            unresolvedInvalids: &unusedInvalids
+          )
+        }
+
+        if duplicateUserDictsChanged {
+          Self.applySavedDuplicateCustomizationsAndChecks(
+            customizations: duplicateCustomizationsByID,
+            alreadyAppliedCustomizations: savedDuplicateCustomizations,
+            savedChecks: userDuplicateChecksByID,
+            defaultRegionCode: defaultRegion,
+            pinnedRegionCodes: pinnedRegions,
+            countryProfile: profile,
+            to: &adjustedFiltered.visibleDuplicates
+          )
+        }
+
+        if polishUserDictsChanged {
+          Self.applySavedCardPolishChecks(
+            userCardPolishChecksByID,
+            to: &adjustedFiltered.visiblePolish
+          )
+        }
+
+        if incompleteUserDictsChanged {
+          Self.applySavedIncompleteChecks(
+            userIncompleteChecksByID,
+            to: &adjustedFiltered.visibleIncomplete
+          )
+        }
+
         precomputedFiltered = adjustedFiltered
       } else {
         precomputedFiltered = nil
