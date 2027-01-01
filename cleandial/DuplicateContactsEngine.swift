@@ -7541,6 +7541,7 @@ enum ContactMerger {
 
     // 6. Postal Addresses (merge missing postalCode/state/country into matching street+city)
     var mergedAddresses: [CNLabeledValue<CNPostalAddress>] = []
+    var mergedFoldedAddresses: [FoldedAddress] = []
     var newlyAddedAddressIndices: Set<Int> = []
 
     func ingestAddressesSafely() {
@@ -7565,14 +7566,16 @@ enum ContactMerger {
             continue
           }
 
-          if let matchIdx = mergedAddresses.firstIndex(where: { existing in
-            addressesRepresentSameLocation(existing.value, addr)
+          let foldedAddr = FoldedAddress(addr)
+          if let matchIdx = mergedFoldedAddresses.firstIndex(where: { existingFolded in
+            return foldedAddressesRepresentSameLocation(existingFolded, foldedAddr)
           }) {
             let existingLabeled = mergedAddresses[matchIdx]
             let mergedAddr = mergeAddressFields(
               primary: existingLabeled.value,
               secondary: addr
             )
+            let didUpdateAddressValue = (mergedAddr != existingLabeled.value)
             let existingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
               existingLabeled.label ?? ""
             ).isEmpty
@@ -7584,8 +7587,12 @@ enum ContactMerger {
                 sanitizedStoredLabel(entry.label),
                 value: mergedAddr
               )
-            } else if mergedAddr != existingLabeled.value {
+            } else if didUpdateAddressValue {
               mergedAddresses[matchIdx] = existingLabeled.settingValue(mergedAddr)
+            }
+
+            if didUpdateAddressValue {
+              mergedFoldedAddresses[matchIdx] = FoldedAddress(mergedAddr)
             }
           } else {
             let newIdx = mergedAddresses.count
@@ -7596,6 +7603,7 @@ enum ContactMerger {
               mergedAddresses.append(entry)
             }
 
+            mergedFoldedAddresses.append(foldedAddr)
             if !isSurvivor {
               newlyAddedAddressIndices.insert(newIdx)
               newlyAddedFieldCount += 1
@@ -8151,6 +8159,122 @@ enum ContactMerger {
     return foldToken(address.country)
   }
 
+  private struct FoldedAddress {
+    let street: String
+    let subLocality: String
+    let city: String
+    let subAdministrativeArea: String
+    let state: String
+    let postalCode: String
+    let country: String
+    let countrySlot: String
+
+    init(_ address: CNPostalAddress) {
+      let street = foldToken(address.street)
+      let subLocality = foldToken(address.subLocality)
+      let city = foldToken(address.city)
+      let subAdministrativeArea = foldToken(address.subAdministrativeArea)
+      let state = foldToken(address.state)
+      let postalCode = foldToken(address.postalCode)
+      let country = ContactMerger.canonicalPostalCountryKey(address)
+      let countrySlot: String
+      if country.isEmpty {
+        countrySlot = foldToken(address.isoCountryCode)
+      } else {
+        countrySlot = country
+      }
+
+      self.street = street
+      self.subLocality = subLocality
+      self.city = city
+      self.subAdministrativeArea = subAdministrativeArea
+      self.state = state
+      self.postalCode = postalCode
+      self.country = country
+      self.countrySlot = countrySlot
+    }
+  }
+
+  private static func foldedAddressesRepresentSameLocation(
+    _ a: FoldedAddress,
+    _ b: FoldedAddress
+  ) -> Bool {
+    // Conflicting non-empty state, postal code, country, city, sub-administrative area, or
+    // sub-locality always represent distinct locations.
+    if !a.state.isEmpty && !b.state.isEmpty && a.state != b.state {
+      return false
+    }
+
+    if !a.postalCode.isEmpty && !b.postalCode.isEmpty && a.postalCode != b.postalCode {
+      return false
+    }
+
+    if !a.country.isEmpty && !b.country.isEmpty && a.country != b.country {
+      return false
+    }
+
+    if !a.city.isEmpty && !b.city.isEmpty && a.city != b.city {
+      return false
+    }
+
+    if !a.subAdministrativeArea.isEmpty
+      && !b.subAdministrativeArea.isEmpty
+      && a.subAdministrativeArea != b.subAdministrativeArea
+    {
+      return false
+    }
+
+    if !a.subLocality.isEmpty && !b.subLocality.isEmpty && a.subLocality != b.subLocality {
+      return false
+    }
+
+    // Identical non-empty canonical address tuples always represent the same location and must
+    // collapse so MergedContactPreview never emits duplicate selectionKey rows.
+    if a.street == b.street
+      && a.subLocality == b.subLocality
+      && a.city == b.city
+      && a.subAdministrativeArea == b.subAdministrativeArea
+      && a.state == b.state
+      && a.postalCode == b.postalCode
+      && a.countrySlot == b.countrySlot
+    {
+      return true
+    }
+
+    if !a.street.isEmpty && a.street == b.street {
+      if (!a.city.isEmpty && a.city == b.city)
+        || (!a.postalCode.isEmpty && a.postalCode == b.postalCode)
+      {
+        return true
+      }
+
+      if a.city.isEmpty && b.city.isEmpty && a.postalCode.isEmpty && b.postalCode.isEmpty {
+        return true
+      }
+    }
+
+    if a.street.isEmpty && b.street.isEmpty {
+      if !a.city.isEmpty && a.city == b.city {
+        if (!a.state.isEmpty && a.state == b.state)
+          || (!a.postalCode.isEmpty && a.postalCode == b.postalCode)
+          || (!a.country.isEmpty && a.country == b.country)
+          || (!a.subAdministrativeArea.isEmpty
+            && a.subAdministrativeArea == b.subAdministrativeArea)
+          || (!a.subLocality.isEmpty && a.subLocality == b.subLocality)
+        {
+          return true
+        }
+      } else if a.city.isEmpty && b.city.isEmpty && !a.country.isEmpty && a.country == b.country
+        && a.state == b.state && a.subAdministrativeArea == b.subAdministrativeArea
+        && a.subLocality == b.subLocality && a.postalCode == b.postalCode
+      {
+        return true
+      }
+    }
+
+    return false
+  }
+
   static func addressesRepresentSameLocation(
     _ a: CNPostalAddress,
     _ b: CNPostalAddress
@@ -8159,103 +8283,7 @@ enum ContactMerger {
       return false
     }
 
-    let streetA = foldToken(a.street)
-    let streetB = foldToken(b.street)
-    let subLocalityA = foldToken(a.subLocality)
-    let subLocalityB = foldToken(b.subLocality)
-    let cityA = foldToken(a.city)
-    let cityB = foldToken(b.city)
-    let subAdminA = foldToken(a.subAdministrativeArea)
-    let subAdminB = foldToken(b.subAdministrativeArea)
-    let stateA = foldToken(a.state)
-    let stateB = foldToken(b.state)
-    let zipA = foldToken(a.postalCode)
-    let zipB = foldToken(b.postalCode)
-    let countryA = canonicalPostalCountryKey(a)
-    let countryB = canonicalPostalCountryKey(b)
-
-    // Conflicting non-empty state, postal code, country, city, sub-administrative area, or
-    // sub-locality always represent distinct locations.
-    if !stateA.isEmpty && !stateB.isEmpty && stateA != stateB {
-      return false
-    }
-
-    if !zipA.isEmpty && !zipB.isEmpty && zipA != zipB {
-      return false
-    }
-
-    if !countryA.isEmpty && !countryB.isEmpty && countryA != countryB {
-      return false
-    }
-
-    if !cityA.isEmpty && !cityB.isEmpty && cityA != cityB {
-      return false
-    }
-
-    if !subAdminA.isEmpty && !subAdminB.isEmpty && subAdminA != subAdminB {
-      return false
-    }
-
-    if !subLocalityA.isEmpty && !subLocalityB.isEmpty && subLocalityA != subLocalityB {
-      return false
-    }
-
-    let countrySlotA: String
-    if countryA.isEmpty {
-      countrySlotA = foldToken(a.isoCountryCode)
-    } else {
-      countrySlotA = countryA
-    }
-
-    let countrySlotB: String
-    if countryB.isEmpty {
-      countrySlotB = foldToken(b.isoCountryCode)
-    } else {
-      countrySlotB = countryB
-    }
-
-    // Identical non-empty canonical address tuples always represent the same location and must
-    // collapse so MergedContactPreview never emits duplicate selectionKey rows.
-    if streetA == streetB
-      && subLocalityA == subLocalityB
-      && cityA == cityB
-      && subAdminA == subAdminB
-      && stateA == stateB
-      && zipA == zipB
-      && countrySlotA == countrySlotB
-    {
-      return true
-    }
-
-    if !streetA.isEmpty && streetA == streetB {
-      if (!cityA.isEmpty && cityA == cityB) || (!zipA.isEmpty && zipA == zipB) {
-        return true
-      }
-
-      if cityA.isEmpty && cityB.isEmpty && zipA.isEmpty && zipB.isEmpty {
-        return true
-      }
-    }
-
-    if streetA.isEmpty && streetB.isEmpty {
-      if !cityA.isEmpty && cityA == cityB {
-        if (!stateA.isEmpty && stateA == stateB)
-          || (!zipA.isEmpty && zipA == zipB)
-          || (!countryA.isEmpty && countryA == countryB)
-          || (!subAdminA.isEmpty && subAdminA == subAdminB)
-          || (!subLocalityA.isEmpty && subLocalityA == subLocalityB)
-        {
-          return true
-        }
-      } else if cityA.isEmpty && cityB.isEmpty && !countryA.isEmpty && countryA == countryB
-        && stateA == stateB && subAdminA == subAdminB && subLocalityA == subLocalityB
-        && zipA == zipB
-      {
-        return true
-      }
-    }
-
-    return false
+    return foldedAddressesRepresentSameLocation(FoldedAddress(a), FoldedAddress(b))
   }
 
   private static func mergedPostalSubfield(primary: String, secondary: String) -> String {
