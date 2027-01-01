@@ -1491,10 +1491,6 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
-      let photoFetchKeys: [any CNKeyDescriptor] = [
-        CNContactIdentifierKey as any CNKeyDescriptor,
-        CNContactImageDataKey as any CNKeyDescriptor,
-      ]
       let cachedAllContainerIDs = try? store.containers(matching: nil).map(\.identifier)
       let resolution = Self.resolveDeletedSnapshotContainersAndConstituents(
         for: contacts,
@@ -1561,16 +1557,20 @@ struct ContactStoreService: ContactStoreProviding {
         containerIDByContactID: resolution.containerIDByContactID,
         constituentsByUnifiedID: resolution.constituentsByUnifiedID,
         constituentContainerIDByContactID: resolution.constituentContainerIDByContactID,
-        fetchFullResolutionPhotos: { photoIDs in
-          if cancellationFlag.isCancelled || Task.isCancelled {
-            return [:]
-          }
-
-          return Self.fetchStoredContacts(
-            withIdentifiers: photoIDs,
-            keysToFetch: photoFetchKeys,
+        fetchFullResolutionPhotoData: { photoIDs in
+          return Self.fetchFullResolutionImageData(
+            forIdentifiers: photoIDs,
             chunkSize: Self.donorPhotoPrefetchChunkSize,
-            in: store
+            isCancelled: {
+              return cancellationFlag.isCancelled || Task.isCancelled
+            },
+            fetchChunk: { chunkIDs, photoKeys in
+              return Self.fetchStoredContacts(
+                withIdentifiers: chunkIDs,
+                keysToFetch: photoKeys,
+                in: store
+              )
+            }
           )
         }
       )
@@ -1595,7 +1595,55 @@ struct ContactStoreService: ContactStoreProviding {
     containerIDByContactID: [String: String],
     constituentsByUnifiedID: [String: [CNContact]] = [:],
     constituentContainerIDByContactID: [String: String] = [:],
+    chunkSize: Int = donorPhotoPrefetchChunkSize,
     fetchFullResolutionPhotos: ([String]) -> [String: CNContact]
+  ) -> [DeletedContactUndoSnapshot] {
+    return buildDeletedSnapshots(
+      for: contacts,
+      groupsByContactID: groupsByContactID,
+      containerIDByContactID: containerIDByContactID,
+      constituentsByUnifiedID: constituentsByUnifiedID,
+      constituentContainerIDByContactID: constituentContainerIDByContactID,
+      fetchFullResolutionPhotoData: { photoIDs in
+        let safeChunkSize = max(1, chunkSize)
+        var photoDataByID: [String: Data] = [:]
+        var startIndex = 0
+        while startIndex < photoIDs.count {
+          let endIndex = min(photoIDs.count, startIndex + safeChunkSize)
+          let chunkIDs = Array(photoIDs[startIndex..<endIndex])
+          autoreleasepool {
+            let fetchedChunk = fetchFullResolutionPhotos(chunkIDs)
+            for requestedID in chunkIDs {
+              guard
+                let fetchedContact = fetchedChunk[requestedID],
+                fetchedContact.isKeyAvailable(CNContactImageDataKey),
+                let imageData = fetchedContact.imageData,
+                !imageData.isEmpty
+              else {
+                continue
+              }
+
+              photoDataByID[requestedID] = imageData
+            }
+          }
+
+          startIndex = endIndex
+        }
+
+        return photoDataByID
+      }
+    )
+  }
+
+  /// Assembles deleted-contact undo snapshots using pre-extracted full-resolution photo `Data` so
+  /// callers can release transient `CNContact` photo wrappers immediately per chunk.
+  static func buildDeletedSnapshots(
+    for contacts: [CNContact],
+    groupsByContactID: [String: [CNGroup]] = [:],
+    containerIDByContactID: [String: String],
+    constituentsByUnifiedID: [String: [CNContact]] = [:],
+    constituentContainerIDByContactID: [String: String] = [:],
+    fetchFullResolutionPhotoData: ([String]) -> [String: Data]
   ) -> [DeletedContactUndoSnapshot] {
     var contactIDsNeedingPhoto: [String] = []
     var seenPhotoIDs: Set<String> = []
@@ -1620,11 +1668,11 @@ struct ContactStoreService: ContactStoreProviding {
       }
     }
 
-    let photosByContactID: [String: CNContact]
+    let photoDataByContactID: [String: Data]
     if contactIDsNeedingPhoto.isEmpty {
-      photosByContactID = [:]
+      photoDataByContactID = [:]
     } else {
-      photosByContactID = fetchFullResolutionPhotos(contactIDsNeedingPhoto)
+      photoDataByContactID = fetchFullResolutionPhotoData(contactIDsNeedingPhoto)
     }
 
     var snapshots: [DeletedContactUndoSnapshot] = []
@@ -1669,10 +1717,8 @@ struct ContactStoreService: ContactStoreProviding {
         } else if !contact.isKeyAvailable(CNContactImageDataAvailableKey)
           || contact.imageDataAvailable
         {
-          if let fetchedContact = photosByContactID[contact.identifier],
-            fetchedContact.isKeyAvailable(CNContactImageDataKey)
-          {
-            capturedImage = fetchedContact.imageData
+          if let imageData = photoDataByContactID[contact.identifier], !imageData.isEmpty {
+            capturedImage = imageData
           } else {
             capturedImage = nil
           }
@@ -1952,11 +1998,35 @@ struct ContactStoreService: ContactStoreProviding {
       return imagesByID
     }
 
+    let fetchedImages = fetchFullResolutionImageData(
+      forIdentifiers: identifiersToFetch,
+      chunkSize: chunkSize,
+      isCancelled: isCancelled,
+      fetchChunk: fetchChunk
+    )
+    for (identifier, imageData) in fetchedImages {
+      imagesByID[identifier] = imageData
+    }
+
+    return imagesByID
+  }
+
+  private static func fetchFullResolutionImageData(
+    forIdentifiers identifiersToFetch: [String],
+    chunkSize: Int,
+    isCancelled: () -> Bool,
+    fetchChunk: ([String], [any CNKeyDescriptor]) -> [String: CNContact]
+  ) -> [String: Data] {
+    guard !identifiersToFetch.isEmpty else {
+      return [:]
+    }
+
     let photoKeys: [any CNKeyDescriptor] = [
       CNContactIdentifierKey as any CNKeyDescriptor,
       CNContactImageDataKey as any CNKeyDescriptor,
     ]
     let safeChunkSize = max(1, chunkSize)
+    var imagesByID: [String: Data] = [:]
     var startIndex = 0
     while startIndex < identifiersToFetch.count {
       if isCancelled() {
