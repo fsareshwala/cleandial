@@ -274,9 +274,10 @@ struct AddressBookCountryProfile: Sendable {
         } else if v >= 0x0590 && v <= 0x05FF {
           hasHebrew = true
         } else if v == 0x0218 || v == 0x0219 || v == 0x021A || v == 0x021B
-          || v == 0x015E || v == 0x015F || v == 0x0162 || v == 0x0163
-          || v == 0x0102 || v == 0x0103
+          || v == 0x0162 || v == 0x0163 || v == 0x0102 || v == 0x0103
         {
+          // Exclude U+015E/U+015F (Ş/ş): shared with Turkish, Azerbaijani, and Kurdish names, so
+          // classifying them as Romanian-only would mis-score non-Romanian contacts.
           hasRomanianSpecific = true
         }
       }

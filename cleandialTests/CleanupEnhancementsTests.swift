@@ -29751,6 +29751,24 @@ struct CleanupEnhancementsTests {
         == ["RO"]
     )
 
+    for romanianSample in ["Șerban", "ș", "Ț", "ț", "Ă", "ă", "Ţ", "ţ"] {
+      let card = CNMutableContact()
+      card.givenName = romanianSample
+      #expect(
+        AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: card) == ["RO"]
+      )
+    }
+
+    // U+015E/U+015F (Ş/ş) are standard Turkish letters and must not inject a Romanian-only hint.
+    for turkishSample in ["Ay\u{015F}e \u{015E}ahin", "\u{00C7}a\u{011F}da\u{015F} \u{0130}lker"] {
+      let turkishCard = CNMutableContact()
+      turkishCard.givenName = turkishSample
+      #expect(
+        AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: turkishCard)
+          .isEmpty
+      )
+    }
+
     // Partial-key contacts must never access unfetched keys.
     let recorder = PartialKeyViolationRecorder()
     let partialCard = PartialKeySpyMutableContact(
