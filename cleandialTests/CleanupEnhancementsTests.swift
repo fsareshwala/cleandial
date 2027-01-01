@@ -42194,4 +42194,58 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
     #expect(emailGroup.confidence == .high)
     #expect(emailGroup.reason == "Exact duplicate card")
   }
+
+  @Test
+  func comparePhoneListsRejectsDisjointCandidatesWhenBothLackE164Base() {
+    let recordWithoutExt = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:2079460958#ext:",
+      e164Base: nil,
+      candidateE164s: ["+442079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "",
+      hasExplicitPlus: false
+    )
+    let recordWithExt = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:2079460958#ext:101",
+      e164Base: nil,
+      candidateE164s: ["+12079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "101",
+      hasExplicitPlus: false
+    )
+
+    let extMismatchResult = DuplicateDetector.comparePhoneLists(
+      [recordWithoutExt],
+      [recordWithExt]
+    )
+    #expect(extMismatchResult == .none)
+
+    let recordSameExtDifferentPrefix = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "raw:2079460958#ext:",
+      e164Base: nil,
+      candidateE164s: ["+12079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "",
+      hasExplicitPlus: false
+    )
+    let sameExtResult = DuplicateDetector.comparePhoneLists(
+      [recordWithoutExt],
+      [recordSameExtDifferentPrefix]
+    )
+    #expect(sameExtResult == .none)
+
+    let overlappingWithExt = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:2079460958#ext:101",
+      e164Base: nil,
+      candidateE164s: ["+442079460958", "+612079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "101",
+      hasExplicitPlus: false
+    )
+    let overlappingResult = DuplicateDetector.comparePhoneLists(
+      [recordWithoutExt],
+      [overlappingWithExt]
+    )
+    #expect(overlappingResult == .extensionMismatch)
+  }
 }

@@ -1524,6 +1524,13 @@ enum DuplicateDetector {
           }
 
           if let nA = pA.nationalDigits, let nB = pB.nationalDigits, nA == nB {
+            if !pA.candidateE164s.isEmpty
+              && !pB.candidateE164s.isEmpty
+              && pA.candidateE164s.isDisjoint(with: pB.candidateE164s)
+            {
+              continue
+            }
+
             if let eA = pA.e164Base,
               !pB.candidateE164s.isEmpty,
               !pB.candidateE164s.contains(eA)
