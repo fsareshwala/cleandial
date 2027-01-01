@@ -2684,6 +2684,153 @@ struct CountryCodeInferenceTests {
       #expect(precomputedResult == unprecomputedResult)
     }
   }
+
+  @Test func swallowedExplicitRecognizedIDDProbeCacheMatchesUncached() {
+    let utility = PhoneNumberUtility()
+    let regions = ["US", "CA", "GB", "JE", "AU", "DE", "FR", "JP", "KE", "001", "ZZ"]
+
+    let testCases: [(raw: String, digits: String, groups: [Int], defaultRegion: String)] = [
+      (raw: "011 44 20 7946 0958", digits: "011442079460958", groups: [3, 2, 2, 4, 4], defaultRegion: "US"),
+      (raw: "010 44 20 7946 0958", digits: "010442079460958", groups: [3, 2, 2, 4, 4], defaultRegion: "JP"),
+      (raw: "010 81 3 5550 1234", digits: "01081355501234", groups: [3, 2, 1, 4, 4], defaultRegion: "JP"),
+      (raw: "810 44 20 7946 0958", digits: "810442079460958", groups: [3, 2, 2, 4, 4], defaultRegion: "RU"),
+      (raw: "0011 44 20 7946 0958", digits: "0011442079460958", groups: [4, 2, 2, 4, 4], defaultRegion: "AU"),
+      (raw: "000 44 20 7946 0958", digits: "000442079460958", groups: [3, 2, 2, 4, 4], defaultRegion: "KE"),
+      (raw: "011 1 415 555 0100", digits: "01114155550100", groups: [3, 1, 3, 3, 4], defaultRegion: "US"),
+      (raw: "011 1415 555 0100", digits: "01114155550100", groups: [3, 4, 3, 4], defaultRegion: "US"),
+      (raw: "810 442079460958", digits: "810442079460958", groups: [3, 12], defaultRegion: "US"),
+      (raw: "011 442079460958", digits: "011442079460958", groups: [3, 12], defaultRegion: "US"),
+    ]
+
+    for testCase in testCases {
+      let nonZeroZero = CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        minPostIDDDigits: 7,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let precomputed = CountryCodeResolver.buildSwallowedIDDPrefixCandidates(
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        hasLeadingBracketedGroup: false,
+        nonZeroZeroMatches: nonZeroZero
+      )
+
+      var probeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      for region in regions {
+        let parsed = try? utility.parse(testCase.raw, withRegion: region, ignoreType: false)
+        guard let parsed else {
+          continue
+        }
+
+        let uncached = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+          parsed,
+          regionCode: region,
+          rawInput: testCase.raw,
+          rawDigits: testCase.digits,
+          rawGroups: testCase.groups,
+          hasLeadingBracketedGroup: false,
+          defaultRegionCode: testCase.defaultRegion,
+          precomputedPrefixCandidates: precomputed,
+          phoneNumberUtility: utility
+        )
+        let cached = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+          parsed,
+          regionCode: region,
+          rawInput: testCase.raw,
+          rawDigits: testCase.digits,
+          rawGroups: testCase.groups,
+          hasLeadingBracketedGroup: false,
+          defaultRegionCode: testCase.defaultRegion,
+          precomputedPrefixCandidates: precomputed,
+          phoneNumberUtility: utility,
+          explicitPlusProbeCache: &probeCache
+        )
+        #expect(cached == uncached)
+      }
+    }
+
+    // Verify cache populates only for eligible cross-calling-code parses with internationalPrefix.
+    let ukViaUSRaw = "011 44 20 7946 0958"
+    let ukViaUSDigits = "011442079460958"
+    let ukViaUSGroups = [3, 2, 2, 4, 4]
+    let candidates = CountryCodeResolver.buildSwallowedIDDPrefixCandidates(
+      rawDigits: ukViaUSDigits,
+      rawGroups: ukViaUSGroups,
+      hasLeadingBracketedGroup: false,
+      nonZeroZeroMatches: CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+        rawDigits: ukViaUSDigits,
+        rawGroups: ukViaUSGroups,
+        minPostIDDDigits: 7,
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+    )
+
+    if let syntheticUS = try? utility.parse("415 555 0100", withRegion: "US", ignoreType: false) {
+      var crossCodeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "US",
+        rawInput: ukViaUSRaw,
+        rawDigits: ukViaUSDigits,
+        rawGroups: ukViaUSGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: candidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &crossCodeCache
+      )
+      #expect(crossCodeCache["011"]?.parsed.countryCode == 44)
+      #expect(crossCodeCache["011"]?.isValid == true)
+
+      var sameCodeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "GB",
+        rawInput: ukViaUSRaw,
+        rawDigits: ukViaUSDigits,
+        rawGroups: ukViaUSGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: candidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &sameCodeCache
+      )
+      #expect(sameCodeCache.isEmpty)
+
+      var missingPrefixCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "001",
+        rawInput: ukViaUSRaw,
+        rawDigits: ukViaUSDigits,
+        rawGroups: ukViaUSGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: candidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &missingPrefixCache
+      )
+      #expect(missingPrefixCache.isEmpty)
+
+      var unknownRegionCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "ZZ",
+        rawInput: ukViaUSRaw,
+        rawDigits: ukViaUSDigits,
+        rawGroups: ukViaUSGroups,
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: candidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &unknownRegionCache
+      )
+      #expect(unknownRegionCache.isEmpty)
+    }
+  }
 }
 
 // MARK: - Duplicate Contacts Detection & Merging Tests

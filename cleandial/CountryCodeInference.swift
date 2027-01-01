@@ -2293,6 +2293,7 @@ enum CountryCodeResolver {
       hasLeadingBracketedGroup: hasLeadingBracketedGroup,
       nonZeroZeroMatches: nonZeroZeroIDDPrefixCandidates
     )
+    var explicitPlusIDDProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
 
     // Step 1: Strict validation (`ignoreType: false`) across the Personal Candidate Pool.
     var poolCandidates = evaluateRegions(
@@ -2302,6 +2303,7 @@ enum CountryCodeResolver {
       rawGroups: rawGroups,
       hasLeadingBracketedGroup: hasLeadingBracketedGroup,
       swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
+      explicitPlusIDDProbeCache: &explicitPlusIDDProbeCache,
       expectedExtension: expectedExtension,
       contact: contact,
       defaultRegionCode: normalizedDefault,
@@ -2390,16 +2392,18 @@ enum CountryCodeResolver {
       let fallbackRegions = CountryCatalog.allOptions.map(\.regionCode).filter {
         !candidateRegionSet.contains($0)
       }
-      outOfPoolCandidates = evaluateOutOfPoolMobileRegions(
+      outOfPoolCandidates = evaluateOutOfPoolMobileRegionsImpl(
         fallbackRegions,
         sanitizedRaw: parseReadyInput,
         rawDigits: rawDigits,
         defaultRegionCode: normalizedDefault,
         phoneNumberUtility: phoneNumberUtility,
+        preFilterByMobileLength: true,
         rawGroups: rawGroups,
         hasLeadingBracketedGroup: hasLeadingBracketedGroup,
         expectedExtension: expectedExtension,
-        swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates
+        swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
+        explicitPlusIDDProbeCache: &explicitPlusIDDProbeCache
       )
     }
 
@@ -2668,6 +2672,7 @@ enum CountryCodeResolver {
     let rawDigits = prepared.rawDigits
     let rawGroups = prepared.rawGroups
     let hasLeadingBracketedGroup = prepared.hasLeadingBracketedGroup
+    var unusedProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
     if let strictResult = parseForTerritoryOrAlignedEmbeddedCC(
       parseInput: parseInput,
       rawDigits: rawDigits,
@@ -2676,6 +2681,8 @@ enum CountryCodeResolver {
       expectedExtension: expectedExtension,
       option: option,
       defaultRegionCode: defaultRegionCode,
+      useExplicitPlusProbeCache: false,
+      explicitPlusProbeCache: &unusedProbeCache,
       phoneNumberUtility: phoneNumberUtility
     ) {
       let strictParsed = strictResult.parsed
@@ -3019,6 +3026,7 @@ enum CountryCodeResolver {
     rawGroups precomputedRawGroups: [Int]? = nil,
     hasLeadingBracketedGroup: Bool,
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
+    explicitPlusIDDProbeCache: inout [String: ExplicitPlusIDDProbeResult],
     expectedExtension: String,
     contact: Contact,
     defaultRegionCode: String,
@@ -3060,6 +3068,8 @@ enum CountryCodeResolver {
           option: option,
           defaultRegionCode: defaultRegionCode,
           swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
+          useExplicitPlusProbeCache: true,
+          explicitPlusProbeCache: &explicitPlusIDDProbeCache,
           phoneNumberUtility: phoneNumberUtility
         )
       else {
@@ -3992,6 +4002,11 @@ enum CountryCodeResolver {
     return prefixCandidates
   }
 
+  struct ExplicitPlusIDDProbeResult {
+    let parsed: PhoneNumber
+    let isValid: Bool
+  }
+
   static func isSwallowedExplicitRecognizedIDD(
     _ parsed: PhoneNumber,
     regionCode: String,
@@ -4002,6 +4017,62 @@ enum CountryCodeResolver {
     defaultRegionCode: String? = nil,
     precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility
+  ) -> Bool {
+    var unusedCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    return checkSwallowedExplicitRecognizedIDD(
+      parsed,
+      regionCode: regionCode,
+      rawInput: rawInput,
+      rawDigits: rawDigits,
+      rawGroups: rawGroups,
+      hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      defaultRegionCode: defaultRegionCode,
+      precomputedPrefixCandidates: precomputedPrefixCandidates,
+      phoneNumberUtility: phoneNumberUtility,
+      useExplicitPlusProbeCache: false,
+      explicitPlusProbeCache: &unusedCache
+    )
+  }
+
+  static func isSwallowedExplicitRecognizedIDD(
+    _ parsed: PhoneNumber,
+    regionCode: String,
+    rawInput: String,
+    rawDigits: String,
+    rawGroups: [Int],
+    hasLeadingBracketedGroup: Bool? = nil,
+    defaultRegionCode: String? = nil,
+    precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
+    phoneNumberUtility: PhoneNumberUtility,
+    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
+  ) -> Bool {
+    return checkSwallowedExplicitRecognizedIDD(
+      parsed,
+      regionCode: regionCode,
+      rawInput: rawInput,
+      rawDigits: rawDigits,
+      rawGroups: rawGroups,
+      hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      defaultRegionCode: defaultRegionCode,
+      precomputedPrefixCandidates: precomputedPrefixCandidates,
+      phoneNumberUtility: phoneNumberUtility,
+      useExplicitPlusProbeCache: true,
+      explicitPlusProbeCache: &explicitPlusProbeCache
+    )
+  }
+
+  private static func checkSwallowedExplicitRecognizedIDD(
+    _ parsed: PhoneNumber,
+    regionCode: String,
+    rawInput: String,
+    rawDigits: String,
+    rawGroups: [Int],
+    hasLeadingBracketedGroup: Bool? = nil,
+    defaultRegionCode: String? = nil,
+    precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
+    phoneNumberUtility: PhoneNumberUtility,
+    useExplicitPlusProbeCache: Bool,
+    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
   ) -> Bool {
     let resolvedHasLeadingBracketedGroup: Bool
     if let hasLeadingBracketedGroup {
@@ -4056,24 +4127,81 @@ enum CountryCodeResolver {
       nationalFormatted: nationalFormatted
     )
 
+    // In ParseManager.parse("+" + afterIDD, withRegion: regionCode), the result is independent of
+    // regionCode when afterIDD.count > 2 (minLengthForNSN), region metadata defines an
+    // internationalPrefix, and the extracted calling code differs from the region's calling code.
+    let regionMetadata: MetadataTerritory?
+    if useExplicitPlusProbeCache {
+      regionMetadata = phoneNumberUtility.metadata(for: regionCode)
+    } else {
+      regionMetadata = nil
+    }
+
     for candidate in prefixCandidates {
+      if rawGroups.count >= 3 && (rawGroups[1] < 1 || rawGroups[1] > 3) {
+        continue
+      }
+
+      if !candidate.isKnownCarrierOrOwned && rawGroups.count < 3 {
+        continue
+      }
+
       let afterIDD = String(rawDigits.dropFirst(candidate.prefix.count))
       guard !afterIDD.hasPrefix("0") else {
         continue
       }
 
-      guard
-        let intlParsed = try? phoneNumberUtility.parse(
-          "+" + afterIDD,
-          withRegion: regionCode,
-          ignoreType: false
-        ),
-        isValidExplicitPlusParse(
-          intlParsed,
-          forSanitized: "+" + afterIDD,
+      let canCacheProbe: Bool
+      if useExplicitPlusProbeCache,
+        regionMetadata?.internationalPrefix != nil,
+        afterIDD.count > 2
+      {
+        canCacheProbe = true
+      } else {
+        canCacheProbe = false
+      }
+
+      let intlParsed: PhoneNumber
+      let isValid: Bool
+      if canCacheProbe,
+        let cached = explicitPlusProbeCache[candidate.prefix],
+        let regionCallingCode = regionMetadata?.countryCode,
+        regionCallingCode != cached.parsed.countryCode
+      {
+        intlParsed = cached.parsed
+        isValid = cached.isValid
+      } else {
+        let plusString = "+" + afterIDD
+        guard
+          let parsedCandidate = try? phoneNumberUtility.parse(
+            plusString,
+            withRegion: regionCode,
+            ignoreType: false
+          )
+        else {
+          continue
+        }
+
+        let validCandidate = isValidExplicitPlusParse(
+          parsedCandidate,
+          forSanitized: plusString,
           phoneNumberUtility: phoneNumberUtility
         )
-      else {
+        if canCacheProbe,
+          let regionCallingCode = regionMetadata?.countryCode,
+          regionCallingCode != parsedCandidate.countryCode
+        {
+          explicitPlusProbeCache[candidate.prefix] = ExplicitPlusIDDProbeResult(
+            parsed: parsedCandidate,
+            isValid: validCandidate
+          )
+        }
+
+        intlParsed = parsedCandidate
+        isValid = validCandidate
+      }
+
+      guard isValid else {
         continue
       }
 
@@ -4125,6 +4253,8 @@ enum CountryCodeResolver {
     option: CountryOption,
     defaultRegionCode: String? = nil,
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
+    useExplicitPlusProbeCache: Bool,
+    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
     phoneNumberUtility: PhoneNumberUtility,
     cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil
   ) -> TerritoryParseCandidate? {
@@ -4165,7 +4295,7 @@ enum CountryCodeResolver {
         hasLeadingBracketedGroup: resolvedHasLeadingBracketedGroup,
         phoneNumberUtility: phoneNumberUtility
       ),
-        !isSwallowedExplicitRecognizedIDD(
+        !checkSwallowedExplicitRecognizedIDD(
           direct,
           regionCode: option.regionCode,
           rawInput: parseInput,
@@ -4174,7 +4304,9 @@ enum CountryCodeResolver {
           hasLeadingBracketedGroup: resolvedHasLeadingBracketedGroup,
           defaultRegionCode: defaultRegionCode,
           precomputedPrefixCandidates: swallowedIDDPrefixCandidates,
-          phoneNumberUtility: phoneNumberUtility
+          phoneNumberUtility: phoneNumberUtility,
+          useExplicitPlusProbeCache: useExplicitPlusProbeCache,
+          explicitPlusProbeCache: &explicitPlusProbeCache
         )
       {
         if !passesCheapFilter {
@@ -4952,6 +5084,35 @@ enum CountryCodeResolver {
     expectedExtension precomputedExpectedExtension: String? = nil,
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil
   ) -> [CountryCodeCandidate] {
+    var explicitPlusIDDProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    return evaluateOutOfPoolMobileRegionsImpl(
+      regions,
+      sanitizedRaw: sanitizedRaw,
+      rawDigits: rawDigits,
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility,
+      preFilterByMobileLength: preFilterByMobileLength,
+      rawGroups: precomputedRawGroups,
+      hasLeadingBracketedGroup: precomputedHasLeadingBracketedGroup,
+      expectedExtension: precomputedExpectedExtension,
+      swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
+      explicitPlusIDDProbeCache: &explicitPlusIDDProbeCache
+    )
+  }
+
+  private static func evaluateOutOfPoolMobileRegionsImpl(
+    _ regions: [String],
+    sanitizedRaw: String,
+    rawDigits: String,
+    defaultRegionCode: String,
+    phoneNumberUtility: PhoneNumberUtility,
+    preFilterByMobileLength: Bool = true,
+    rawGroups precomputedRawGroups: [Int]? = nil,
+    hasLeadingBracketedGroup precomputedHasLeadingBracketedGroup: Bool? = nil,
+    expectedExtension precomputedExpectedExtension: String? = nil,
+    swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
+    explicitPlusIDDProbeCache: inout [String: ExplicitPlusIDDProbeResult]
+  ) -> [CountryCodeCandidate] {
     let expectedExtension: String
     if let precomputedExpectedExtension {
       expectedExtension = precomputedExpectedExtension
@@ -5022,6 +5183,8 @@ enum CountryCodeResolver {
           option: option,
           defaultRegionCode: defaultRegionCode,
           swallowedIDDPrefixCandidates: swallowedIDDPrefixCandidates,
+          useExplicitPlusProbeCache: true,
+          explicitPlusProbeCache: &explicitPlusIDDProbeCache,
           phoneNumberUtility: phoneNumberUtility,
           cheapDirectFilter: { candidate in
             if (candidate.numberExtension ?? "") != expectedExtension {
