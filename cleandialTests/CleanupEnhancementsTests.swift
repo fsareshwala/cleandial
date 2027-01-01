@@ -33214,6 +33214,144 @@ struct DeferredThumbnailFetchTests {
     #expect(backend.restoredGroupsByDepartment["B"] == ["grp-b"])
   }
 
+  @Test("recreateContacts clears deleted container identifiers before batched addContacts")
+  func recreateContactsClearsDeletedContainerIdentifiersBeforeBatchAdd() {
+    enum BatchAddError: Error {
+      case unknownContainer
+    }
+
+    final class ContainerValidatingBackend: UndoStoreBackend {
+      var validIDs: Set<String>
+      var validIDQueryCount = 0
+      var batchAddEntries: [(department: String, containerID: String?)] = []
+      var singleAddCount = 0
+      private var nextID = 0
+
+      init(validIDs: Set<String>) {
+        self.validIDs = validIDs
+      }
+
+      var supportsBatchedOperations: Bool {
+        return true
+      }
+
+      func fetchStoredContact(
+        withIdentifier identifier: String,
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> CNContact? {
+        return nil
+      }
+
+      func fetchStoredContacts(
+        withIdentifiers identifiers: [String],
+        keysToFetch: [any CNKeyDescriptor]
+      ) -> [String: CNContact] {
+        return [:]
+      }
+
+      func validContainerIdentifiers() -> Set<String> {
+        validIDQueryCount += 1
+        return validIDs
+      }
+
+      func addContact(
+        _ mutable: CNMutableContact,
+        toContainerWithIdentifier containerIdentifier: String?
+      ) throws -> String {
+        singleAddCount += 1
+        nextID += 1
+        return "single-\(nextID)"
+      }
+
+      func addContacts(
+        _ additions: [(mutable: CNMutableContact, containerIdentifier: String?)]
+      ) throws -> [String] {
+        var minted: [String] = []
+        for addition in additions {
+          batchAddEntries.append(
+            (department: addition.mutable.departmentName, containerID: addition.containerIdentifier)
+          )
+          if let cid = addition.containerIdentifier,
+            !validIDs.isEmpty && !validIDs.contains(cid)
+          {
+            throw BatchAddError.unknownContainer
+          }
+
+          nextID += 1
+          minted.append("batch-\(nextID)")
+        }
+
+        return minted
+      }
+
+      func updateContact(_ mutable: CNMutableContact) throws {}
+
+      func executeAtomicMergeRevert(
+        adding additions: [(mutable: CNMutableContact, containerIdentifier: String?)],
+        updating survivorMutable: CNMutableContact
+      ) throws -> [String] {
+        return []
+      }
+
+      func restoreGroupMemberships(
+        _ groupIdentifiers: [String],
+        forAddedContact mutable: CNMutableContact
+      ) {}
+
+      func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
+        return firstNewID
+      }
+
+      func removeDonatedGroupMemberships(
+        _ groupIdentifiers: [String],
+        fromSurvivor liveSurvivor: CNContact,
+        survivorIdentifier: String
+      ) {}
+    }
+
+    let validCard = (makeTestCNContact(givenName: "Valid", familyName: "Card").mutableCopy() as! CNMutableContact)
+    validCard.departmentName = "Valid"
+    let deletedContainerCard = (makeTestCNContact(givenName: "Orphan", familyName: "Card").mutableCopy() as! CNMutableContact)
+    deletedContainerCard.departmentName = "DeletedContainer"
+    let snapshots = [
+      DeletedContactUndoSnapshot(
+        contact: validCard,
+        imageData: nil,
+        containerIdentifier: "icloud",
+        groupIdentifiers: []
+      ),
+      DeletedContactUndoSnapshot(
+        contact: deletedContainerCard,
+        imageData: nil,
+        containerIdentifier: "deleted-container",
+        groupIdentifiers: []
+      ),
+    ]
+
+    let backend = ContainerValidatingBackend(validIDs: ["icloud"])
+    let result = ContactStoreService.recreateContacts(snapshots, in: backend, maxChunkSize: 10)
+    #expect(backend.validIDQueryCount == 1)
+    #expect(backend.singleAddCount == 0)
+    #expect(result.succeededCount == 2)
+    #expect(result.failedCount == 0)
+    #expect(backend.batchAddEntries.count == 2)
+    #expect(backend.batchAddEntries[0].department == "Valid")
+    #expect(backend.batchAddEntries[0].containerID == "icloud")
+    #expect(backend.batchAddEntries[1].department == "DeletedContainer")
+    #expect(backend.batchAddEntries[1].containerID == nil)
+
+    // Empty validIDs preserves containerIdentifier verbatim (matching revertMerges semantics).
+    let emptyBackend = ContainerValidatingBackend(validIDs: [])
+    let emptyResult = ContactStoreService.recreateContacts(
+      snapshots,
+      in: emptyBackend,
+      maxChunkSize: 10
+    )
+    #expect(emptyBackend.validIDQueryCount == 1)
+    #expect(emptyResult.succeededCount == 2)
+    #expect(emptyBackend.batchAddEntries[1].containerID == "deleted-container")
+  }
+
   @Test("buildDeletedSnapshots batches full-resolution photo fetches and guards missing keys")
   func buildDeletedSnapshotsBatchesPhotoFetches() {
     let photoAlreadyLoaded = Data([0xFF, 0xD8, 0xFF, 0x01])

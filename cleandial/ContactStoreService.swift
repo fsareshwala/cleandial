@@ -2426,6 +2426,7 @@ struct ContactStoreService: ContactStoreProviding {
 
   private static func addRecreatedItemWithFallback(
     _ item: DeletedContactUndoSnapshot,
+    targetContainerIdentifier: String?,
     fresh: CNMutableContact,
     in backend: any UndoStoreBackend,
     succeeded: inout Int,
@@ -2437,7 +2438,7 @@ struct ContactStoreService: ContactStoreProviding {
     do {
       let newIdentifier = try backend.addContact(
         fresh,
-        toContainerWithIdentifier: item.containerIdentifier
+        toContainerWithIdentifier: targetContainerIdentifier
       )
       succeeded += 1
       recordRecreatedIdentifier(
@@ -2499,6 +2500,7 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    let validContainers = backend.validContainerIdentifiers()
     let safeChunkSize = max(1, maxChunkSize)
     var succeeded = 0
     var failed = 0
@@ -2529,7 +2531,9 @@ struct ContactStoreService: ContactStoreProviding {
           withIdentifiers: existenceIDs,
           keysToFetch: idOnlyKeys
         )
-        var pendingAdditions: [(item: DeletedContactUndoSnapshot, fresh: CNMutableContact)] = []
+        var pendingAdditions: [
+          (item: DeletedContactUndoSnapshot, fresh: CNMutableContact, targetContainer: String?)
+        ] = []
         pendingAdditions.reserveCapacity(chunk.count)
 
         for item in chunk {
@@ -2551,7 +2555,18 @@ struct ContactStoreService: ContactStoreProviding {
             from: item.contact,
             explicitImageData: item.imageData
           )
-          pendingAdditions.append((item: item, fresh: fresh))
+          let targetContainer: String?
+          if let cid = item.containerIdentifier,
+            validContainers.isEmpty || validContainers.contains(cid)
+          {
+            targetContainer = cid
+          } else {
+            targetContainer = nil
+          }
+
+          pendingAdditions.append(
+            (item: item, fresh: fresh, targetContainer: targetContainer)
+          )
         }
 
         if pendingAdditions.isEmpty {
@@ -2563,7 +2578,7 @@ struct ContactStoreService: ContactStoreProviding {
             let batchInput = pendingAdditions.map { entry in
               return (
                 mutable: entry.fresh,
-                containerIdentifier: entry.item.containerIdentifier
+                containerIdentifier: entry.targetContainer
               )
             }
             let mintedIDs = try backend.addContacts(batchInput)
@@ -2618,6 +2633,7 @@ struct ContactStoreService: ContactStoreProviding {
 
             addRecreatedItemWithFallback(
               entry.item,
+              targetContainerIdentifier: entry.targetContainer,
               fresh: freshForItem,
               in: backend,
               succeeded: &succeeded,
