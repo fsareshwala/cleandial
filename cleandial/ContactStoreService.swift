@@ -3875,6 +3875,27 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
+    let secondaryReference: CNContact?
+    if survivorToAdd === operation.survivorMutableContact {
+      secondaryReference = nil
+    } else {
+      secondaryReference = operation.survivorMutableContact
+    }
+
+    var didLoadUnifiedSurvivor = false
+    var unifiedSurvivor: CNContact?
+    let fetchUnifiedSurvivor = { () -> CNContact? in
+      let queryIDs: [String]
+      if survivorToAdd.identifier == operation.survivorIdentifier {
+        queryIDs = [operation.survivorIdentifier]
+      } else {
+        queryIDs = [operation.survivorIdentifier, survivorToAdd.identifier]
+      }
+
+      let predicate = CNContact.predicateForContacts(withIdentifiers: queryIDs)
+      return try? store.unifiedContacts(matching: predicate, keysToFetch: idOnlyKeys).first
+    }
+
     for group in candidateGroups {
       let groupSave = CNSaveRequest()
       groupSave.addMember(survivorToAdd, to: group)
@@ -3897,11 +3918,15 @@ struct ContactStoreService: ContactStoreProviding {
         directIdentifier: operation.survivorIdentifier,
         in: store
       ) { candidateID in
-        if candidateID == operation.survivorIdentifier {
-          return true
-        }
-
-        return survivorToAdd.isUnifiedWithContact(withIdentifier: candidateID)
+        return matchesConstituentIdentifier(
+          candidateID,
+          survivorIdentifier: operation.survivorIdentifier,
+          primaryContact: survivorToAdd,
+          secondaryContact: secondaryReference,
+          didLoadUnifiedFallback: &didLoadUnifiedSurvivor,
+          unifiedFallbackContact: &unifiedSurvivor,
+          fetchUnifiedFallback: fetchUnifiedSurvivor
+        )
       }
 
       if let matchingConstituent {
@@ -3965,6 +3990,7 @@ struct ContactStoreService: ContactStoreProviding {
     _ candidateID: String,
     survivorIdentifier: String,
     primaryContact: CNContact,
+    secondaryContact: CNContact? = nil,
     didLoadUnifiedFallback: inout Bool,
     unifiedFallbackContact: inout CNContact?,
     fetchUnifiedFallback: () -> CNContact?
@@ -3974,6 +4000,10 @@ struct ContactStoreService: ContactStoreProviding {
     }
 
     if primaryContact.isUnifiedWithContact(withIdentifier: candidateID) {
+      return true
+    }
+
+    if let secondaryContact, secondaryContact.isUnifiedWithContact(withIdentifier: candidateID) {
       return true
     }
 

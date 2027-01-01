@@ -38067,4 +38067,35 @@ struct UnifiedSurvivorGroupFallbackTests {
     #expect(crossContainerMatch == true)
     #expect(fetchCount == 1)
   }
+
+  @Test func photoDonationRefetchPreservesUnifiedSecondaryMatchWithoutExtraFetch() {
+    // Simulate prepareSurvivorForSave refetching a non-unified constituent while the original
+    // operation.survivorMutableContact retains unified link metadata.
+    let refetchedNonUnified = UnifiedLinkSpyContact(
+      identifier: "constituent-icloud",
+      linkedIDs: []
+    )
+    let originalUnified = UnifiedLinkSpyContact(
+      identifier: "constituent-icloud",
+      linkedIDs: ["constituent-google"]
+    )
+    var didLoad = false
+    var cachedUnified: CNContact?
+    var fetchCount = 0
+
+    let matchedViaOriginal = ContactStoreService.matchesConstituentIdentifier(
+      "constituent-google",
+      survivorIdentifier: "constituent-icloud",
+      primaryContact: refetchedNonUnified,
+      secondaryContact: originalUnified,
+      didLoadUnifiedFallback: &didLoad,
+      unifiedFallbackContact: &cachedUnified,
+      fetchUnifiedFallback: {
+        fetchCount += 1
+        return nil
+      }
+    )
+    #expect(matchedViaOriginal == true)
+    #expect(fetchCount == 0)
+  }
 }
