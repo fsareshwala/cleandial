@@ -38117,3 +38117,46 @@ struct UnifiedSurvivorGroupFallbackTests {
     #expect(fetchCount == 0)
   }
 }
+
+@Suite("Non-Zero-Zero IDD Competing Candidates")
+struct NonZeroZeroIDDCompetingCandidatesTests {
+  @Test func keepsDifferentE164CandidateInSameRegionCode() throws {
+    let utility = PhoneNumberUtility()
+    let iddParsed = try utility.parse("+442079460958", withRegion: "GB", ignoreType: true)
+    let domesticParsed = try utility.parse("+441144960123", withRegion: "GB", ignoreType: true)
+
+    let iddCandidate = CountryCodeCandidate(
+      regionCode: "GB",
+      callingCode: 44,
+      parsedPhoneNumber: iddParsed,
+      e164: "+442079460958",
+      internationalPreview: "+44 20 7946 0958",
+      score: 100,
+      reason: "IDD match"
+    )
+    let duplicateE164 = CountryCodeCandidate(
+      regionCode: "GB",
+      callingCode: 44,
+      parsedPhoneNumber: iddParsed,
+      e164: "+442079460958",
+      internationalPreview: "+44 20 7946 0958",
+      score: 90,
+      reason: "Duplicate"
+    )
+    let differentE164SameRegion = CountryCodeCandidate(
+      regionCode: "GB",
+      callingCode: 44,
+      parsedPhoneNumber: domesticParsed,
+      e164: "+441144960123",
+      internationalPreview: "+44 114 496 0123",
+      score: 85,
+      reason: "Domestic"
+    )
+
+    let competing = CountryCodeResolver.filterCompetingIDDCandidates(
+      [duplicateE164, differentE164SameRegion],
+      excluding: iddCandidate
+    )
+    #expect(competing.map(\.e164) == ["+441144960123"])
+  }
+}

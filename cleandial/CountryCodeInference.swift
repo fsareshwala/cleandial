@@ -2438,17 +2438,10 @@ enum CountryCodeResolver {
           phoneNumberUtility: phoneNumberUtility
         )
       }
-      let competingCandidates = deduplicateCandidatesPreservingOrder(
-        genuinePoolCandidates + Array(outOfPoolCandidates.prefix(3))
-      ).filter { candidate in
-        if candidate.e164 == iddMatch.candidate.e164
-          || candidate.regionCode == iddMatch.candidate.regionCode
-        {
-          return false
-        } else {
-          return true
-        }
-      }
+      let competingCandidates = filterCompetingIDDCandidates(
+        genuinePoolCandidates + Array(outOfPoolCandidates.prefix(3)),
+        excluding: iddMatch.candidate
+      )
 
       if competingCandidates.isEmpty && iddMatch.isOwnedByDefaultRegion {
         return CountryCodeResolution(
@@ -3988,6 +3981,19 @@ enum CountryCodeResolver {
     }
 
     return nil
+  }
+
+  static func filterCompetingIDDCandidates(
+    _ candidates: [CountryCodeCandidate],
+    excluding iddCandidate: CountryCodeCandidate
+  ) -> [CountryCodeCandidate] {
+    return deduplicateCandidatesPreservingOrder(candidates).filter { candidate in
+      if candidate.e164 == iddCandidate.e164 {
+        return false
+      } else {
+        return true
+      }
+    }
   }
 
   private static func isGenuineDomesticCandidateCompetingWithIDD(
