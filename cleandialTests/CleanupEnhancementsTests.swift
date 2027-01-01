@@ -41378,9 +41378,59 @@ struct ContainerSwitchAtomicHealthSnapshotTests {
 
     store.authStatus = .denied
     await viewModel.getContacts()
+    #expect(viewModel.selectedContainerID == nil)
     #expect(viewModel.addressBookHealth.totalContacts == 0)
     #expect(viewModel.addressBookHealth.totalContactCards == 0)
     #expect(viewModel.countryProfile.detectedRegionsSorted.isEmpty)
+  }
+
+  @Test("Empty container list clears stale selectedContainerID and reloads unfiltered")
+  @MainActor
+  func emptyContainersClearStaleSelectedContainerID() async {
+    let cardA = makeTestCNContact(
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let contactA = Contact(
+      deviceContact: cardA,
+      devicePhoneNumber: cardA.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let containerA = ContactAccountContainer(
+      id: "container-a",
+      name: "iCloud",
+      type: .cardDAV,
+      contactCount: 1
+    )
+    let baseStore = EnhancementMockStore()
+    baseStore.containers = [containerA]
+    baseStore.allRecords = [.phoneEntry(contactA)]
+    baseStore.recordsByContainer = ["container-a": [.phoneEntry(contactA)]]
+
+    let viewModel = ContactListViewModel(
+      contactStore: baseStore,
+      preferences: CountryCodePreferences(userDefaults: makeIsolatedDefaults()),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: makeIsolatedDefaults()),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+    viewModel.setSelectedContainerID("container-a")
+    _ = await viewModel.awaitPendingEvaluations()
+    #expect(viewModel.selectedContainerID == "container-a")
+
+    // Containers disappear completely (empty list): stale selectedContainerID must reset to nil
+    // and trigger an unfiltered reload.
+    let fetchCountBefore = baseStore.requestedFetchContainerIDs.count
+    baseStore.containers = []
+    baseStore.recordsByContainer = [:]
+    await viewModel.reloadContactsAfterChange()
+    _ = await viewModel.awaitPendingEvaluations()
+    #expect(viewModel.selectedContainerID == nil)
+    #expect(viewModel.availableContainers.isEmpty)
+    #expect(baseStore.requestedFetchContainerIDs.count >= fetchCountBefore + 2)
+    #expect(baseStore.requestedFetchContainerIDs.last == .some(nil))
   }
 
   @Test("setSelectedContainerID is a no-op while undo or mutation is in flight")
@@ -41488,7 +41538,7 @@ struct ContainerSwitchAtomicHealthSnapshotTests {
         return true
       }
 
-      func fetchContainers() async -> [ContactAccountContainer] {
+      func fetchContainers() -> [ContactAccountContainer] {
         return containerList
       }
 

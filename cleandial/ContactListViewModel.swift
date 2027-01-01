@@ -3667,6 +3667,7 @@ final class ContactListViewModel {
     cardPolishItems = []
     incompleteCardItems = []
     availableContainers = []
+    selectedContainerID = nil
     activeIgnoredItems = []
     searchIndexes = .empty
     formatFilterCache = nil
@@ -4124,10 +4125,16 @@ final class ContactListViewModel {
 
     availableContainers = resolved.containers
     if let selectedID = selectedContainerID,
-      !resolved.containers.isEmpty,
-      !resolved.containers.contains(where: { $0.id == selectedID })
+      !resolved.containers.contains(where: { container in
+        if container.id == selectedID {
+          return true
+        } else {
+          return false
+        }
+      })
     {
       selectedContainerID = nil
+      invalidateCachedContactsForContainerSwitch()
       if streamProgressively {
         clearValidContacts()
       }
