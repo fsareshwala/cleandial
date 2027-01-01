@@ -37917,7 +37917,7 @@ struct OffThreadIgnoreDigestFilteringTests {
 @Suite("Disjoint National Phone Matching")
 struct DisjointNationalPhoneMatchingTests {
   @Test func disjointAndAmbiguousNationalCandidatesDoNotFalseMatchOrDropPhones() throws {
-    let utility = PhoneNumberUtility()
+    let utility = Contact.sharedPhoneNumberUtility
 
     // Disjoint candidateE164s sharing the same nat: dedupKey must neither emit a .matched edge
     // in comparePhoneLists nor collapse in findMatchingPhoneIndex.
@@ -38121,7 +38121,7 @@ struct UnifiedSurvivorGroupFallbackTests {
 @Suite("Non-Zero-Zero IDD Competing Candidates")
 struct NonZeroZeroIDDCompetingCandidatesTests {
   @Test func keepsDifferentE164CandidateInSameRegionCode() throws {
-    let utility = PhoneNumberUtility()
+    let utility = Contact.sharedPhoneNumberUtility
     let iddParsed = try utility.parse("+442079460958", withRegion: "GB", ignoreType: true)
     let domesticParsed = try utility.parse("+441144960123", withRegion: "GB", ignoreType: true)
 
@@ -38164,7 +38164,7 @@ struct NonZeroZeroIDDCompetingCandidatesTests {
 @Suite("Card Polish Change Signature Framing")
 struct CardPolishChangeSignatureFramingTests {
   @Test func framesFullChangeListAndDelimitersWithoutCollisions() throws {
-    let utility = PhoneNumberUtility()
+    let utility = Contact.sharedPhoneNumberUtility
 
     // 1. Duplicate emails with different values must produce distinct signatures and ignore digests.
     let dupEmailCardA = makeTestCNContact(
@@ -38295,7 +38295,7 @@ struct CardPolishChangeSignatureFramingTests {
 @Suite("Invalid Number Email Delimiter Rejection")
 struct InvalidNumberEmailDelimiterRejectionTests {
   @Test func rejectsQueryFragmentAndConsecutiveDotEmailsWhileKeepingValidOnes() {
-    let utility = PhoneNumberUtility()
+    let utility = Contact.sharedPhoneNumberUtility
     let rejectedInputs = [
       "mailto:alice@example.com?subject=hello",
       "alice@example.com#frag",
@@ -39076,5 +39076,70 @@ struct AmbiguousPartialFailureUndoTests {
     #expect(!viewModel.cardPolishItems.isEmpty)
     await viewModel.saveCardPolish()
     #expect(viewModel.undoStack.isEmpty)
+  }
+}
+
+@Suite("Prune Saved Selections Duplicate IDs")
+struct PruneSavedSelectionsDuplicateIDsTests {
+  @MainActor
+  @Test func handlesDuplicatePhoneAndCardIDsWithoutTrapping() async {
+    let validCard = makeTestCNContact(
+      givenName: "Jordan",
+      familyName: "Park",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550177")]
+    )
+    let nonExplicitCard = makeTestCNContact(
+      givenName: "Morgan",
+      familyName: "Chen",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "415-555-0188")]
+    )
+    let polishCard = makeTestCNContact(
+      givenName: "  Riley",
+      familyName: "Wu",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0199")]
+    )
+    let ghostCard = makeTestCNContact()
+
+    let validContact = Contact(
+      deviceContact: validCard,
+      devicePhoneNumber: validCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let nonExplicitContact = Contact(
+      deviceContact: nonExplicitCard,
+      devicePhoneNumber: nonExplicitCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let polishContact = Contact(
+      deviceContact: polishCard,
+      devicePhoneNumber: polishCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      .phoneEntry(validContact),
+      .phoneEntry(validContact),
+      .phoneEntry(nonExplicitContact),
+      .phoneEntry(nonExplicitContact),
+      .phoneEntry(polishContact),
+      .phoneEntry(polishContact),
+      .phonelessContact(ghostCard),
+      .phonelessContact(ghostCard),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    #expect(viewModel.hasCompletedInitialLoad)
   }
 }

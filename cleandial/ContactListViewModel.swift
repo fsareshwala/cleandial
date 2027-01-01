@@ -3994,7 +3994,10 @@ final class ContactListViewModel {
     isContainerFiltered: Bool
   ) {
     let validPhoneByID = Dictionary(
-      uniqueKeysWithValues: validContacts.map { ($0.id, $0.phoneNumber) }
+      validContacts.map { ($0.id, $0.phoneNumber) },
+      uniquingKeysWith: { first, _ in
+        return first
+      }
     )
     userFormatChecksByID = userFormatChecksByID.filter { id, saved in
       if let currentPhone = validPhoneByID[id] {
@@ -4005,7 +4008,10 @@ final class ContactListViewModel {
     }
 
     let nonExplicitPhoneByID = Dictionary(
-      uniqueKeysWithValues: nonExplicitContacts.map { ($0.id, $0.phoneNumber) }
+      nonExplicitContacts.map { ($0.id, $0.phoneNumber) },
+      uniquingKeysWith: { first, _ in
+        return first
+      }
     )
     userCountryChecksByID = userCountryChecksByID.filter { id, saved in
       if let currentPhone = nonExplicitPhoneByID[id] {
@@ -4033,7 +4039,10 @@ final class ContactListViewModel {
     }
 
     let polishSigByID = Dictionary(
-      uniqueKeysWithValues: polishItems.map { ($0.id, $0.changeSignature) }
+      polishItems.map { ($0.id, $0.changeSignature) },
+      uniquingKeysWith: { first, _ in
+        return first
+      }
     )
     userCardPolishChecksByID = userCardPolishChecksByID.filter { id, saved in
       if let currentSignature = polishSigByID[id] {
@@ -4044,7 +4053,10 @@ final class ContactListViewModel {
     }
 
     let incompleteSigByID = Dictionary(
-      uniqueKeysWithValues: incompleteItems.map { ($0.id, $0.stateSignature) }
+      incompleteItems.map { ($0.id, $0.stateSignature) },
+      uniquingKeysWith: { first, _ in
+        return first
+      }
     )
     userIncompleteChecksByID = userIncompleteChecksByID.filter { id, saved in
       if let currentSignature = incompleteSigByID[id] {
