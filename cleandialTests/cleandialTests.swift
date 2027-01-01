@@ -3114,6 +3114,144 @@ struct CountryCodeInferenceTests {
       #expect(stored == testCase.expectedValid)
     }
   }
+
+  @Test func compatibleOverrideRegionCodesCachesExistingIntlIDDProbesWithParity() {
+    let utility = Contact.sharedPhoneNumberUtility
+    let cases: [
+      (
+        raw: String,
+        defaultRegion: String,
+        expectedCacheKeys: [String],
+        expectedCallingCode: UInt64?
+      )
+    ] = [
+      // Plain 00... international dialing
+      (
+        raw: "00 44 20 7946 0958",
+        defaultRegion: "DE",
+        expectedCacheKeys: ["00"],
+        expectedCallingCode: 44
+      ),
+      // Plain 00... targeting shared calling code (+1)
+      (
+        raw: "00 1 800 555 0199",
+        defaultRegion: "GB",
+        expectedCacheKeys: ["00"],
+        expectedCallingCode: 1
+      ),
+      // Carrier-prefixed 00... (Australia 0011 -> +1 800 555 0199 and 0011 -> +44)
+      (
+        raw: "0011 1 800 555 0199",
+        defaultRegion: "AU",
+        expectedCacheKeys: ["0011"],
+        expectedCallingCode: 1
+      ),
+      (
+        raw: "0011 44 20 7946 0958",
+        defaultRegion: "AU",
+        expectedCacheKeys: ["0011"],
+        expectedCallingCode: 44
+      ),
+      // Carrier-prefixed 00... (Colombia 00444 5-digit carrier prefix)
+      (
+        raw: "00444 44 20 7946 0958",
+        defaultRegion: "CO",
+        expectedCacheKeys: ["00444"],
+        expectedCallingCode: 44
+      ),
+      // Carrier-prefixed 00... (AU 14110011 -> +44 via non-00 IDD)
+      (
+        raw: "14110011 44 20 7946 0958",
+        defaultRegion: "AU",
+        expectedCacheKeys: ["14110011"],
+        expectedCallingCode: 44
+      ),
+      // Non-00 IDD (NANP 011 -> +44)
+      (
+        raw: "011 44 20 7946 0958",
+        defaultRegion: "US",
+        expectedCacheKeys: ["011"],
+        expectedCallingCode: 44
+      ),
+      // Non-00 IDD (Russia 810 -> +44)
+      (
+        raw: "810 44 20 7946 0958",
+        defaultRegion: "RU",
+        expectedCacheKeys: ["810"],
+        expectedCallingCode: 44
+      ),
+      // Shared calling code (+7 RU/KZ via 00)
+      (
+        raw: "00 7 727 250 12 34",
+        defaultRegion: "DE",
+        expectedCacheKeys: ["00"],
+        expectedCallingCode: 7
+      ),
+      // Domestic number (no IDD probe cache entries expected)
+      (
+        raw: "415 555 0100",
+        defaultRegion: "US",
+        expectedCacheKeys: [],
+        expectedCallingCode: nil
+      ),
+      // Explicit plus number (skips IDD probing altogether)
+      (
+        raw: "+1 416 555 0199",
+        defaultRegion: "US",
+        expectedCacheKeys: [],
+        expectedCallingCode: nil
+      ),
+    ]
+
+    for testCase in cases {
+      let cnContact = makeCNContact(
+        givenName: "Probe",
+        familyName: "Test",
+        phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: testCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: cnContact,
+        devicePhoneNumber: cnContact.phoneNumbers[0],
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+
+      var uncachedUnused: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      let uncachedRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility,
+        useExplicitPlusProbeCache: false,
+        explicitPlusProbeCache: &uncachedUnused
+      )
+      #expect(uncachedUnused.isEmpty)
+
+      var probeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      let cachedRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility,
+        useExplicitPlusProbeCache: true,
+        explicitPlusProbeCache: &probeCache
+      )
+      #expect(cachedRegions == uncachedRegions)
+
+      let defaultRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: contact,
+        defaultRegionCode: testCase.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      #expect(defaultRegions == uncachedRegions)
+
+      for key in testCase.expectedCacheKeys {
+        #expect(probeCache[key] != nil)
+        if let expectedCallingCode = testCase.expectedCallingCode {
+          #expect(probeCache[key]?.parsed.countryCode == expectedCallingCode)
+          #expect(probeCache[key]?.isValid == true)
+        }
+      }
+    }
+  }
 }
 
 // MARK: - Duplicate Contacts Detection & Merging Tests

@@ -2632,18 +2632,92 @@ enum CountryCodeResolver {
       return nil
     }
 
+    var unusedProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
     return makeOverrideCandidate(
       using: prepared,
       option: option,
       defaultRegionCode: defaultRegionCode,
+      useExplicitPlusProbeCache: false,
+      explicitPlusProbeCache: &unusedProbeCache,
       phoneNumberUtility: phoneNumberUtility
     )
+  }
+
+  private static func parseAndValidateExistingIntlIDDProbe(
+    prefix: String,
+    afterIDD: String,
+    regionCode: String,
+    regionMetadata: MetadataTerritory?,
+    useExplicitPlusProbeCache: Bool,
+    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
+    phoneNumberUtility: PhoneNumberUtility
+  ) -> PhoneNumber? {
+    // In ParseManager.parse("+" + afterIDD, withRegion: regionCode, ignoreType: true), the result
+    // is independent of regionCode when afterIDD.count > 2 (minLengthForNSN), region metadata
+    // defines an internationalPrefix, and the extracted calling code differs from the region's
+    // calling code.
+    let canCacheProbe: Bool
+    if useExplicitPlusProbeCache,
+      regionMetadata?.internationalPrefix != nil,
+      afterIDD.count > 2,
+      !afterIDD.hasPrefix("0")
+    {
+      canCacheProbe = true
+    } else {
+      canCacheProbe = false
+    }
+
+    if canCacheProbe,
+      let cached = explicitPlusProbeCache[prefix],
+      let regionCallingCode = regionMetadata?.countryCode,
+      regionCallingCode != cached.parsed.countryCode
+    {
+      if cached.isValid {
+        return cached.parsed
+      } else {
+        return nil
+      }
+    }
+
+    let plusString = "+" + afterIDD
+    guard
+      let parsed = try? phoneNumberUtility.parse(
+        plusString,
+        withRegion: regionCode,
+        ignoreType: true
+      )
+    else {
+      return nil
+    }
+
+    let isValid = isValidExplicitPlusParse(
+      parsed,
+      forSanitized: plusString,
+      phoneNumberUtility: phoneNumberUtility
+    )
+    if canCacheProbe,
+      let regionCallingCode = regionMetadata?.countryCode,
+      regionCallingCode != parsed.countryCode
+    {
+      explicitPlusProbeCache[prefix] = ExplicitPlusIDDProbeResult(
+        parsed: parsed,
+        isValid: isValid
+      )
+    }
+
+    if isValid {
+      return parsed
+    } else {
+      return nil
+    }
   }
 
   private static func makeOverrideCandidate(
     using prepared: PreparedOverrideInput,
     option: CountryOption,
     defaultRegionCode: String?,
+    useExplicitPlusProbeCache: Bool,
+    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
     phoneNumberUtility: PhoneNumberUtility
   ) -> CountryCodeCandidate? {
     let upper = option.regionCode
@@ -2775,6 +2849,13 @@ enum CountryCodeResolver {
       && !rawDigits.hasPrefix("000")
       && rawDigits.count > 4
     {
+      let regionMetadata: MetadataTerritory?
+      if useExplicitPlusProbeCache {
+        regionMetadata = phoneNumberUtility.metadata(for: upper)
+      } else {
+        regionMetadata = nil
+      }
+
       for prefixLen in [3, 4, 5] {
         guard rawDigits.count - prefixLen >= 7 && rawDigits.count - prefixLen <= 15 else {
           continue
@@ -2794,17 +2875,15 @@ enum CountryCodeResolver {
           continue
         }
 
-        if let existingIntl = try? phoneNumberUtility.parse(
-          "+" + withoutCarrierIDD,
-          withRegion: upper,
-          ignoreType: true
-        ),
-          isValidExplicitPlusParse(
-            existingIntl,
-            forSanitized: "+" + withoutCarrierIDD,
-            phoneNumberUtility: phoneNumberUtility
-          )
-        {
+        if let existingIntl = parseAndValidateExistingIntlIDDProbe(
+          prefix: carrierPrefix,
+          afterIDD: withoutCarrierIDD,
+          regionCode: upper,
+          regionMetadata: regionMetadata,
+          useExplicitPlusProbeCache: useExplicitPlusProbeCache,
+          explicitPlusProbeCache: &explicitPlusProbeCache,
+          phoneNumberUtility: phoneNumberUtility
+        ) {
           let ccLength = String(existingIntl.countryCode).count
           let isCCGroupAligned = (rawGroups.count <= 2 || rawGroups[1] == ccLength)
           if isCCGroupAligned {
@@ -2821,14 +2900,13 @@ enum CountryCodeResolver {
 
       let without00 = String(rawDigits.dropFirst(2))
       if without00.count >= 7 && without00.count <= 15 && !without00.hasPrefix("0"),
-        let existingIntl = try? phoneNumberUtility.parse(
-          "+" + without00,
-          withRegion: upper,
-          ignoreType: true
-        ),
-        isValidExplicitPlusParse(
-          existingIntl,
-          forSanitized: "+" + without00,
+        let existingIntl = parseAndValidateExistingIntlIDDProbe(
+          prefix: "00",
+          afterIDD: without00,
+          regionCode: upper,
+          regionMetadata: regionMetadata,
+          useExplicitPlusProbeCache: useExplicitPlusProbeCache,
+          explicitPlusProbeCache: &explicitPlusProbeCache,
           phoneNumberUtility: phoneNumberUtility
         )
       {
@@ -2844,23 +2922,28 @@ enum CountryCodeResolver {
         }
       }
     } else if !hasLeadingBracketedGroup && rawDigits.count >= 9 {
+      let regionMetadata: MetadataTerritory?
+      if useExplicitPlusProbeCache {
+        regionMetadata = phoneNumberUtility.metadata(for: upper)
+      } else {
+        regionMetadata = nil
+      }
+
       for iddCandidate in prepared.nonZeroZeroIDDCandidates {
         let withoutIDD = String(rawDigits.dropFirst(iddCandidate.prefix.count))
         guard withoutIDD.count >= 7 && withoutIDD.count <= 15 && !withoutIDD.hasPrefix("0") else {
           continue
         }
 
-        if let existingIntl = try? phoneNumberUtility.parse(
-          "+" + withoutIDD,
-          withRegion: upper,
-          ignoreType: true
-        ),
-          isValidExplicitPlusParse(
-            existingIntl,
-            forSanitized: "+" + withoutIDD,
-            phoneNumberUtility: phoneNumberUtility
-          )
-        {
+        if let existingIntl = parseAndValidateExistingIntlIDDProbe(
+          prefix: iddCandidate.prefix,
+          afterIDD: withoutIDD,
+          regionCode: upper,
+          regionMetadata: regionMetadata,
+          useExplicitPlusProbeCache: useExplicitPlusProbeCache,
+          explicitPlusProbeCache: &explicitPlusProbeCache,
+          phoneNumberUtility: phoneNumberUtility
+        ) {
           let ccLength = String(existingIntl.countryCode).count
           let isCCGroupAligned: Bool
           if iddCandidate.isOwnedByDefaultRegion {
@@ -2942,6 +3025,23 @@ enum CountryCodeResolver {
     defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Set<String> {
+    var probeCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    return compatibleOverrideRegionCodes(
+      for: contact,
+      defaultRegionCode: defaultRegionCode,
+      phoneNumberUtility: phoneNumberUtility,
+      useExplicitPlusProbeCache: true,
+      explicitPlusProbeCache: &probeCache
+    )
+  }
+
+  static func compatibleOverrideRegionCodes(
+    for contact: Contact,
+    defaultRegionCode: String? = nil,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    useExplicitPlusProbeCache: Bool,
+    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
+  ) -> Set<String> {
     guard
       let prepared = prepareOverrideInput(
         for: contact,
@@ -2962,6 +3062,8 @@ enum CountryCodeResolver {
         using: prepared,
         option: option,
         defaultRegionCode: defaultRegionCode,
+        useExplicitPlusProbeCache: useExplicitPlusProbeCache,
+        explicitPlusProbeCache: &explicitPlusProbeCache,
         phoneNumberUtility: phoneNumberUtility
       ) != nil {
         compatible.insert(option.regionCode)
