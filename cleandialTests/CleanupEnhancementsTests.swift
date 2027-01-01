@@ -40346,3 +40346,49 @@ struct SingleFieldNameQualifierGuardTests {
     #expect(normalItem.isChecked == true)
   }
 }
+
+@Suite("Format Contact Ignore Check Reset")
+struct FormatContactIgnoreCheckResetTests {
+  @MainActor
+  @Test func ignoringAndRestoringFormatContactResetsIsCheckedToTrue() async throws {
+    let card = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Format",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550100")]
+    )
+    let contact = Contact(
+      deviceContact: card,
+      devicePhoneNumber: card.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let store = EnhancementMockStore()
+    store.allRecords = [.phoneEntry(contact)]
+
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let initialItem = try #require(viewModel.contactsNeedingFormatting.first)
+    #expect(initialItem.isChecked == true)
+
+    viewModel.toggleSelection(for: initialItem.id)
+    #expect(viewModel.contactsNeedingFormatting.first?.isChecked == false)
+
+    viewModel.ignoreFormatContact(initialItem)
+    #expect(viewModel.contactsNeedingFormatting.isEmpty)
+    #expect(viewModel.validContacts.first?.isChecked == true)
+
+    // Restore synchronously checks the immediately re-surfaced item even before the reload finishes.
+    let digest = try #require(viewModel.activeIgnoredItems.first?.digest)
+    store.streamDelayNanoseconds = 50_000_000
+    viewModel.restoreIgnoredSuggestion(digest: digest)
+    #expect(viewModel.contactsNeedingFormatting.first?.id == initialItem.id)
+    #expect(viewModel.contactsNeedingFormatting.first?.isChecked == true)
+  }
+}

@@ -1473,6 +1473,20 @@ final class ContactListViewModel {
       signature: contact.phoneNumber
     )
     userFormatChecksByID.removeValue(forKey: contact.id)
+    if let validIndex = validContacts.firstIndex(where: { candidate in
+      return candidate.id == contact.id
+    }), !validContacts[validIndex].isChecked {
+      isUpdatingValidContactsInternally = true
+      validContacts[validIndex].isChecked = true
+      isUpdatingValidContactsInternally = false
+    }
+
+    if let cacheIndex = allValidContactsCache.firstIndex(where: { candidate in
+      return candidate.id == contact.id
+    }), !allValidContactsCache[cacheIndex].isChecked {
+      allValidContactsCache[cacheIndex].isChecked = true
+    }
+
     isUpdatingSearchIndexesInternally = true
     contactsNeedingFormatting.removeAll { $0.id == contact.id }
     isUpdatingSearchIndexesInternally = false
@@ -4577,6 +4591,8 @@ final class ContactListViewModel {
         saved.rawPhoneNumber == contacts[index].phoneNumber
       {
         contacts[index].isChecked = saved.isChecked
+      } else {
+        contacts[index].isChecked = true
       }
     }
   }
