@@ -195,14 +195,18 @@ struct ContactListView: View {
       .fileExporter(
         isPresented: $showingBackupExporter,
         document: backupDocumentToExport,
-        contentType: .vCard,
-        defaultFilename: VCardBackupExporter.defaultFilename()
-      ) { result in
-        backupDocumentToExport = nil
-        if case .failure = result {
-          viewModel.operationErrorMessage = "Could not save the exported vCard backup file."
+        contentTypes: [.vCard],
+        defaultFilename: VCardBackupExporter.defaultFilename(),
+        onCompletion: { result in
+          backupDocumentToExport = nil
+          if case .failure = result {
+            viewModel.operationErrorMessage = "Could not save the exported vCard backup file."
+          }
+        },
+        onCancellation: {
+          backupDocumentToExport = nil
         }
-      }
+      )
       .alert(
         "Notice",
         isPresented: operationErrorBinding
