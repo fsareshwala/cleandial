@@ -11734,6 +11734,59 @@ struct CleanupEnhancementsTests {
     )
   }
 
+  @Test("remappingIdentifiers never overwrites a remapped activeContactIdentifier via stale contact.identifier")
+  func remappingIdentifiersIgnoresStaleContactIdentifierFallback() {
+    let originalContact = makeTestCNContact(givenName: "Stale", familyName: "Fallback")
+    let alreadyRemappedActiveID = "remapped-active-id"
+    let snapshot = DeletedContactUndoSnapshot(
+      contact: originalContact,
+      activeContactIdentifier: alreadyRemappedActiveID,
+      imageData: nil,
+      containerIdentifier: "icloud",
+      groupIdentifiers: [],
+      sourceTargetIdentifier: "source-id"
+    )
+    let staleMapping: [String: String] = [
+      originalContact.identifier: "stale-overwrite-id",
+    ]
+
+    let recreateOp = ContactUndoOperation.recreateDeletedContacts([snapshot])
+    let remappedRecreate = recreateOp.remappingIdentifiers(staleMapping)
+    if case .recreateDeletedContacts(let items) = remappedRecreate {
+      #expect(items.count == 1)
+      #expect(items[0].activeContactIdentifier == alreadyRemappedActiveID)
+    } else {
+      Issue.record("Expected recreateDeletedContacts")
+    }
+
+    let survivor = makeTestCNContact(givenName: "Survivor", familyName: "Card")
+    let mergeSnapshot = MergeGroupUndoSnapshot(
+      originalSurvivor: survivor,
+      survivorOriginallyHadPhoto: false,
+      photoWasDonated: false,
+      absorbedSnapshots: [snapshot]
+    )
+    let mergeOp = ContactUndoOperation.revertDuplicateMerges([mergeSnapshot])
+    let remappedMerge = mergeOp.remappingIdentifiers(staleMapping)
+    if case .revertDuplicateMerges(let merges) = remappedMerge {
+      #expect(merges.count == 1)
+      #expect(merges[0].absorbedSnapshots[0].activeContactIdentifier == alreadyRemappedActiveID)
+    } else {
+      Issue.record("Expected revertDuplicateMerges")
+    }
+
+    // Active lookup key still remaps when present.
+    let activeMapping: [String: String] = [
+      alreadyRemappedActiveID: "next-active-id",
+      originalContact.identifier: "stale-overwrite-id",
+    ]
+    if case .recreateDeletedContacts(let items) = recreateOp.remappingIdentifiers(activeMapping) {
+      #expect(items[0].activeContactIdentifier == "next-active-id")
+    } else {
+      Issue.record("Expected recreateDeletedContacts")
+    }
+  }
+
   @Test
   func revertMergesPreservesSurvivorPhotoWhenOriginalImageDataIsNil() {
     final class PhotoUndoBackend: UndoStoreBackend {

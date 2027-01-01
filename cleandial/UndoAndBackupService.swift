@@ -118,9 +118,7 @@ enum ContactUndoOperation: @unchecked Sendable {
     case .recreateDeletedContacts(let snapshots):
       let updated = snapshots.map { item -> DeletedContactUndoSnapshot in
         var copy = item
-        if let replacementActiveID =
-          mapping[copy.activeContactIdentifier] ?? mapping[copy.contact.identifier]
-        {
+        if let replacementActiveID = mapping[copy.activeContactIdentifier] {
           copy.activeContactIdentifier = replacementActiveID
         }
 
@@ -142,10 +140,7 @@ enum ContactUndoOperation: @unchecked Sendable {
         copy.absorbedSnapshots = copy.absorbedSnapshots.map {
           absorbed -> DeletedContactUndoSnapshot in
           var updatedAbsorbed = absorbed
-          if let replacementActiveID =
-            mapping[updatedAbsorbed.activeContactIdentifier]
-            ?? mapping[updatedAbsorbed.contact.identifier]
-          {
+          if let replacementActiveID = mapping[updatedAbsorbed.activeContactIdentifier] {
             updatedAbsorbed.activeContactIdentifier = replacementActiveID
           }
 
