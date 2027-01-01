@@ -1594,6 +1594,10 @@ struct ContactListView: View {
 
   private func executeBatchDuplicateMerge() {
     guard !isOperationInProgress && !viewModel.isBusy else {
+      if !isOperationInProgress {
+        viewModel.cancelBatchDuplicateMergeConfirmation()
+      }
+
       return
     }
 
@@ -1607,7 +1611,10 @@ struct ContactListView: View {
 
   private func executeConfirmedSingleGroupMerge() {
     guard !isOperationInProgress && !viewModel.isBusy else {
-      viewModel.cancelSingleDuplicateMergeConfirmation()
+      if !isOperationInProgress {
+        viewModel.cancelSingleDuplicateMergeConfirmation()
+      }
+
       return
     }
 
@@ -1621,6 +1628,10 @@ struct ContactListView: View {
 
   private func executeBatchIncompleteRemoval() {
     guard !isOperationInProgress && !viewModel.isBusy else {
+      if !isOperationInProgress {
+        viewModel.cancelBatchIncompleteRemovalConfirmation()
+      }
+
       return
     }
 

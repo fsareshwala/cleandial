@@ -4121,6 +4121,71 @@ struct CleanupEnhancementsTests {
 
   @MainActor
   @Test
+  func batchConfirmationCancellationsClearPendingTargetsIdempotently() async throws {
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let ignoreStore = IgnoredSuggestionsStore(userDefaults: defaults)
+    let store = EnhancementMockStore()
+
+    let ghost = makeTestCNContact()
+    let dup1 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Walker",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0101")]
+    )
+    let dup2 = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Walker",
+      phones: [(label: CNLabelHome, value: "(415) 555-0101")]
+    )
+
+    store.allRecords =
+      [.phonelessContact(ghost)]
+      + makePhoneContacts(from: dup1).map(StreamedContactRecord.phoneEntry)
+      + makePhoneContacts(from: dup2).map(StreamedContactRecord.phoneEntry)
+
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: prefs,
+      ignoredStore: ignoreStore,
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let mergeSnapshot = viewModel.prepareBatchDuplicateMergeConfirmation()
+    #expect(mergeSnapshot.count == 1)
+    #expect(viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingMergeConfirmationCount == 1)
+
+    viewModel.cancelBatchDuplicateMergeConfirmation()
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingBatchMergeTargets.isEmpty)
+    // Repeated cancellation is idempotent.
+    viewModel.cancelBatchDuplicateMergeConfirmation()
+    #expect(!viewModel.hasPendingBatchMergeConfirmation)
+    #expect(viewModel.pendingBatchMergeTargets.isEmpty)
+    await viewModel.confirmPendingBatchDuplicateMerge()
+    #expect(store.mergedBatches.isEmpty)
+
+    let incompleteSnapshot = viewModel.prepareBatchIncompleteRemovalConfirmation()
+    #expect(incompleteSnapshot.count == 1)
+    #expect(viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingIncompleteRemovalConfirmationCount == 1)
+
+    viewModel.cancelBatchIncompleteRemovalConfirmation()
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingBatchIncompleteTargets.isEmpty)
+    // Repeated cancellation is idempotent.
+    viewModel.cancelBatchIncompleteRemovalConfirmation()
+    #expect(!viewModel.hasPendingBatchIncompleteRemovalConfirmation)
+    #expect(viewModel.pendingBatchIncompleteTargets.isEmpty)
+    await viewModel.confirmPendingBatchIncompleteRemoval()
+    #expect(store.deletedBatches.isEmpty)
+  }
+
+  @MainActor
+  @Test
   func liveSearchExtensionQueriesMatchNonTrailingExtensionsInMultiNumberInvalidItems() async {
     let commaMultiCard = makeTestCNContact(
       givenName: "Comma",
