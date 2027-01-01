@@ -41265,3 +41265,162 @@ struct IncrementalFormatFilterCacheStreamingTests {
     #expect(viewModel.formatFilterCacheRebuildCount == 2)
   }
 }
+
+@Suite("In-Place Filter Cache Selection Updates")
+struct InPlaceFilterCacheSelectionTests {
+  @MainActor
+  @Test func toggleAndBulkSelectionWhileSearchingPreserveCacheHitsAndUpdateState() async throws {
+    let formatCard = makeTestCNContact(
+      givenName: "FilterTarget",
+      familyName: "Format",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550100")]
+    )
+    let formatOther = makeTestCNContact(
+      givenName: "Unrelated",
+      familyName: "Format",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550101")]
+    )
+    let countryCard = makeTestCNContact(
+      givenName: "FilterTarget",
+      familyName: "Country",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "4155550102")]
+    )
+    let dupCardA = makeTestCNContact(
+      givenName: "FilterTarget",
+      familyName: "Duplicate",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550103")]
+    )
+    let dupCardB = makeTestCNContact(
+      givenName: "FilterTarget",
+      familyName: "Duplicate",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550103")]
+    )
+    let polishCard = makeTestCNContact(
+      givenName: "filtertarget",
+      familyName: "polish",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550104")]
+    )
+    let incompleteCard = makeTestCNContact(
+      givenName: "FilterTarget",
+      familyName: "Incomplete"
+    )
+
+    let formatContact = Contact(
+      deviceContact: formatCard,
+      devicePhoneNumber: formatCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let formatOtherContact = Contact(
+      deviceContact: formatOther,
+      devicePhoneNumber: formatOther.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let countryContact = Contact(
+      deviceContact: countryCard,
+      devicePhoneNumber: countryCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let dupContactA = Contact(
+      deviceContact: dupCardA,
+      devicePhoneNumber: dupCardA.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let dupContactB = Contact(
+      deviceContact: dupCardB,
+      devicePhoneNumber: dupCardB.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let polishContact = Contact(
+      deviceContact: polishCard,
+      devicePhoneNumber: polishCard.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+
+    let store = EnhancementMockStore()
+    store.allRecords = [
+      .phoneEntry(formatContact),
+      .phoneEntry(formatOtherContact),
+      .phoneEntry(countryContact),
+      .phoneEntry(dupContactA),
+      .phoneEntry(dupContactB),
+      .phoneEntry(polishContact),
+      .phonelessContact(incompleteCard),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    viewModel.searchText = "filtertarget"
+
+    // Format Numbers
+    let formatItem = try #require(viewModel.filteredContactsNeedingFormatting.first)
+    #expect(viewModel.formatFilterCacheRebuildCount == 1)
+    #expect(formatItem.isChecked == true)
+    viewModel.toggleSelection(for: formatItem.id)
+    #expect(viewModel.filteredContactsNeedingFormatting.first?.isChecked == false)
+    #expect(viewModel.formatFilterCacheRebuildCount == 1)
+    viewModel.setAllPendingContactsChecked(true)
+    #expect(viewModel.filteredContactsNeedingFormatting.first?.isChecked == true)
+    #expect(viewModel.formatFilterCacheRebuildCount == 1)
+    viewModel.setAllPendingContactsChecked(false)
+    #expect(viewModel.filteredContactsNeedingFormatting.first?.isChecked == false)
+    #expect(viewModel.formatFilterCacheRebuildCount == 1)
+
+    // Country Codes
+    let countryItem = try #require(viewModel.filteredReadyCountryCodeItems.first)
+    #expect(viewModel.countryFilterCacheRebuildCount == 1)
+    viewModel.toggleCountryCodeSelection(for: countryItem.id)
+    #expect(viewModel.filteredReadyCountryCodeItems.first?.isChecked == false)
+    #expect(viewModel.countryFilterCacheRebuildCount == 1)
+    viewModel.setAllReadyCountryCodesChecked(true)
+    #expect(viewModel.filteredReadyCountryCodeItems.first?.isChecked == true)
+    #expect(viewModel.countryFilterCacheRebuildCount == 1)
+    viewModel.setAllReadyCountryCodesChecked(false)
+    #expect(viewModel.filteredReadyCountryCodeItems.first?.isChecked == false)
+    #expect(viewModel.countryFilterCacheRebuildCount == 1)
+
+    // Duplicates
+    let dupGroup = try #require(viewModel.filteredReadyDuplicateGroups.first)
+    #expect(viewModel.duplicateFilterCacheRebuildCount == 1)
+    viewModel.toggleDuplicateGroupSelection(for: dupGroup.id)
+    #expect(viewModel.filteredReadyDuplicateGroups.first?.isChecked == false)
+    #expect(viewModel.duplicateFilterCacheRebuildCount == 1)
+    viewModel.setAllReadyDuplicateGroupsChecked(true)
+    #expect(viewModel.filteredReadyDuplicateGroups.first?.isChecked == true)
+    #expect(viewModel.duplicateFilterCacheRebuildCount == 1)
+
+    // Card Polish
+    let polishItem = try #require(viewModel.filteredReadyCardPolishItems.first)
+    #expect(viewModel.polishFilterCacheRebuildCount == 1)
+    viewModel.toggleCardPolishSelection(for: polishItem.id)
+    #expect(viewModel.filteredReadyCardPolishItems.first?.isChecked == false)
+    #expect(viewModel.polishFilterCacheRebuildCount == 1)
+    viewModel.setAllReadyCardPolishChecked(true)
+    #expect(viewModel.filteredReadyCardPolishItems.first?.isChecked == true)
+    #expect(viewModel.polishFilterCacheRebuildCount == 1)
+
+    // Incomplete Cards (review-only by default, toggle on then bulk uncheck)
+    let incompleteItem = try #require(viewModel.filteredNeedsReviewIncompleteCardItems.first)
+    #expect(viewModel.incompleteFilterCacheRebuildCount == 1)
+    viewModel.toggleIncompleteCardSelection(for: incompleteItem.id)
+    #expect(viewModel.filteredNeedsReviewIncompleteCardItems.first?.isChecked == true)
+    #expect(viewModel.incompleteFilterCacheRebuildCount == 1)
+    viewModel.setAllReadyIncompleteCardsChecked(false)
+    #expect(viewModel.filteredNeedsReviewIncompleteCardItems.first?.isChecked == false)
+    #expect(viewModel.incompleteFilterCacheRebuildCount == 1)
+  }
+}

@@ -323,13 +323,21 @@ final class ContactListViewModel {
   @ObservationIgnored
   private var countryFilterCache: PartitionedSliceCache<CountryCodeItem>?
   @ObservationIgnored
+  private(set) var countryFilterCacheRebuildCount = 0
+  @ObservationIgnored
   private var duplicateFilterCache: PartitionedSliceCache<DuplicateGroup>?
+  @ObservationIgnored
+  private(set) var duplicateFilterCacheRebuildCount = 0
   @ObservationIgnored
   private var invalidFilterCache: FilteredSliceCache<InvalidNumberItem>?
   @ObservationIgnored
   private var polishFilterCache: PartitionedSliceCache<CardPolishItem>?
   @ObservationIgnored
+  private(set) var polishFilterCacheRebuildCount = 0
+  @ObservationIgnored
   private var incompleteFilterCache: PartitionedSliceCache<IncompleteCardItem>?
+  @ObservationIgnored
+  private(set) var incompleteFilterCacheRebuildCount = 0
 
   struct PreparedSearchQuery: Equatable, Sendable {
     let rawTrimmedLowercased: String
@@ -518,10 +526,10 @@ final class ContactListViewModel {
 
   private struct PartitionedSliceCache<Item> {
     let query: String
-    let version: Int
-    let all: [Item]?
-    let ready: [Item]
-    let needsReview: [Item]
+    var version: Int
+    var all: [Item]?
+    var ready: [Item]
+    var needsReview: [Item]
   }
 
   private var hasStartedInitialLoad = false
@@ -881,6 +889,7 @@ final class ContactListViewModel {
       ready: ready,
       needsReview: needsReview
     )
+    countryFilterCacheRebuildCount &+= 1
     countryFilterCache = built
     return built
   }
@@ -989,6 +998,7 @@ final class ContactListViewModel {
       ready: ready,
       needsReview: needsReview
     )
+    duplicateFilterCacheRebuildCount &+= 1
     duplicateFilterCache = built
     return built
   }
@@ -1150,6 +1160,7 @@ final class ContactListViewModel {
       ready: ready,
       needsReview: needsReview
     )
+    polishFilterCacheRebuildCount &+= 1
     polishFilterCache = built
     return built
   }
@@ -1264,6 +1275,7 @@ final class ContactListViewModel {
       ready: ready,
       needsReview: needsReview
     )
+    incompleteFilterCacheRebuildCount &+= 1
     incompleteFilterCache = built
     return built
   }
@@ -1862,6 +1874,149 @@ final class ContactListViewModel {
     return unique
   }
 
+  // MARK: - Selection Cache Synchronization Helpers
+
+  private func updateFormatFilterCacheSelection(
+    priorVersion: Int,
+    contactID: String,
+    isChecked: Bool
+  ) {
+    let currentQuery = searchText
+    guard let cache = formatFilterCache,
+      cache.query == currentQuery,
+      cache.version == priorVersion
+    else {
+      return
+    }
+
+    var updatedCache = cache
+    formatFilterCache = nil
+    if let cachedIndex = updatedCache.items.firstIndex(where: { $0.id == contactID }) {
+      updatedCache.items[cachedIndex].isChecked = isChecked
+    }
+
+    updatedCache.version = formatListVersion
+    formatFilterCache = updatedCache
+  }
+
+  private func updateFormatFilterCacheSelections(
+    priorVersion: Int,
+    activeIDs: Set<String>,
+    isChecked: Bool
+  ) {
+    let currentQuery = searchText
+    guard let cache = formatFilterCache,
+      cache.query == currentQuery,
+      cache.version == priorVersion
+    else {
+      return
+    }
+
+    var updatedCache = cache
+    formatFilterCache = nil
+    for index in updatedCache.items.indices {
+      if activeIDs.contains(updatedCache.items[index].id) {
+        updatedCache.items[index].isChecked = isChecked
+      }
+    }
+
+    updatedCache.version = formatListVersion
+    formatFilterCache = updatedCache
+  }
+
+  private func updatePartitionedFilterCacheSelection<Item: Identifiable>(
+    _ cacheSlot: inout PartitionedSliceCache<Item>?,
+    priorVersion: Int,
+    newVersion: Int,
+    itemID: Item.ID,
+    isChecked: Bool,
+    isCheckedKeyPath: WritableKeyPath<Item, Bool>
+  ) {
+    let currentQuery = searchText
+    guard let cache = cacheSlot,
+      cache.query == currentQuery,
+      cache.version == priorVersion
+    else {
+      return
+    }
+
+    var updatedCache = cache
+    cacheSlot = nil
+    if var allItems = updatedCache.all {
+      updatedCache.all = nil
+      if let allIndex = allItems.firstIndex(where: { $0.id == itemID }) {
+        allItems[allIndex][keyPath: isCheckedKeyPath] = isChecked
+      }
+
+      updatedCache.all = allItems
+    }
+
+    if let readyIndex = updatedCache.ready.firstIndex(where: { $0.id == itemID }) {
+      updatedCache.ready[readyIndex][keyPath: isCheckedKeyPath] = isChecked
+    } else if let reviewIndex = updatedCache.needsReview.firstIndex(where: { $0.id == itemID }) {
+      updatedCache.needsReview[reviewIndex][keyPath: isCheckedKeyPath] = isChecked
+    }
+
+    updatedCache.version = newVersion
+    cacheSlot = updatedCache
+  }
+
+  private func updatePartitionedFilterCacheSelections<Item: Identifiable>(
+    _ cacheSlot: inout PartitionedSliceCache<Item>?,
+    priorVersion: Int,
+    newVersion: Int,
+    visibleIDs: Set<Item.ID>,
+    isChecked: Bool,
+    isCheckedKeyPath: WritableKeyPath<Item, Bool>,
+    isReady: (Item) -> Bool
+  ) {
+    let currentQuery = searchText
+    guard let cache = cacheSlot,
+      cache.query == currentQuery,
+      cache.version == priorVersion
+    else {
+      return
+    }
+
+    var updatedCache = cache
+    cacheSlot = nil
+    if var allItems = updatedCache.all {
+      updatedCache.all = nil
+      for index in allItems.indices {
+        guard visibleIDs.contains(allItems[index].id) else {
+          continue
+        }
+
+        if isReady(allItems[index]) {
+          allItems[index][keyPath: isCheckedKeyPath] = isChecked
+        } else if !isChecked && allItems[index][keyPath: isCheckedKeyPath] {
+          allItems[index][keyPath: isCheckedKeyPath] = false
+        }
+      }
+
+      updatedCache.all = allItems
+    }
+
+    for index in updatedCache.ready.indices {
+      if visibleIDs.contains(updatedCache.ready[index].id) {
+        updatedCache.ready[index][keyPath: isCheckedKeyPath] = isChecked
+      }
+    }
+
+    if !isChecked {
+      for index in updatedCache.needsReview.indices {
+        if visibleIDs.contains(updatedCache.needsReview[index].id)
+          && updatedCache.needsReview[index][keyPath: isCheckedKeyPath]
+        {
+          updatedCache.needsReview[index][keyPath: isCheckedKeyPath] = false
+        }
+      }
+    }
+
+    updatedCache.version = newVersion
+    cacheSlot = updatedCache
+  }
+
   // MARK: - Formatting Selection Actions
 
   func toggleSelection(for contactID: String) {
@@ -1874,9 +2029,15 @@ final class ContactListViewModel {
     validContacts[index].isChecked = updatedState
     isUpdatingValidContactsInternally = false
     if let formattingIndex = contactsNeedingFormatting.firstIndex(where: { $0.id == contactID }) {
+      let priorVersion = formatListVersion
       isUpdatingSearchIndexesInternally = true
       contactsNeedingFormatting[formattingIndex].isChecked = updatedState
       isUpdatingSearchIndexesInternally = false
+      updateFormatFilterCacheSelection(
+        priorVersion: priorVersion,
+        contactID: contactID,
+        isChecked: updatedState
+      )
     }
 
     userFormatChecksByID[contactID] = SavedPhoneCheck(
@@ -1926,9 +2087,15 @@ final class ContactListViewModel {
     }
 
     if didChangeFormatting {
+      let priorVersion = formatListVersion
       isUpdatingSearchIndexesInternally = true
       contactsNeedingFormatting = updatedFormatting
       isUpdatingSearchIndexesInternally = false
+      updateFormatFilterCacheSelections(
+        priorVersion: priorVersion,
+        activeIDs: activeIDs,
+        isChecked: isChecked
+      )
     }
   }
 
@@ -1944,10 +2111,19 @@ final class ContactListViewModel {
       return
     }
 
+    let priorVersion = countryListVersion
     isUpdatingSearchIndexesInternally = true
     countryCodeItems[index].isChecked.toggle()
     isUpdatingSearchIndexesInternally = false
     let newState = countryCodeItems[index].isChecked
+    updatePartitionedFilterCacheSelection(
+      &countryFilterCache,
+      priorVersion: priorVersion,
+      newVersion: countryListVersion,
+      itemID: itemID,
+      isChecked: newState,
+      isCheckedKeyPath: \.isChecked
+    )
     let rawPhone = countryCodeItems[index].contact.phoneNumber
     userCountryChecksByID[itemID] = SavedPhoneCheck(
       rawPhoneNumber: rawPhone,
@@ -2005,9 +2181,19 @@ final class ContactListViewModel {
     }
 
     if didChange {
+      let priorVersion = countryListVersion
       isUpdatingSearchIndexesInternally = true
       countryCodeItems = updatedItems
       isUpdatingSearchIndexesInternally = false
+      updatePartitionedFilterCacheSelections(
+        &countryFilterCache,
+        priorVersion: priorVersion,
+        newVersion: countryListVersion,
+        visibleIDs: visibleIDs,
+        isChecked: isChecked,
+        isCheckedKeyPath: \.isChecked,
+        isReady: \.isReadyToApply
+      )
     }
   }
 
@@ -2114,11 +2300,21 @@ final class ContactListViewModel {
       return
     }
 
+    let priorVersion = duplicateGroupsRevision
     isUpdatingSearchIndexesInternally = true
     duplicateGroups[index].isChecked.toggle()
     isUpdatingSearchIndexesInternally = false
+    let newState = duplicateGroups[index].isChecked
+    updatePartitionedFilterCacheSelection(
+      &duplicateFilterCache,
+      priorVersion: priorVersion,
+      newVersion: duplicateGroupsRevision,
+      itemID: groupID,
+      isChecked: newState,
+      isCheckedKeyPath: \.isChecked
+    )
     userDuplicateChecksByID[groupID] = SavedDuplicateCheck(
-      isChecked: duplicateGroups[index].isChecked,
+      isChecked: newState,
       wasNeedsReview: duplicateGroups[index].needsReview
     )
     reconcilePendingBatchConfirmations()
@@ -2159,9 +2355,19 @@ final class ContactListViewModel {
     }
 
     if didChange {
+      let priorVersion = duplicateGroupsRevision
       isUpdatingSearchIndexesInternally = true
       duplicateGroups = updatedGroups
       isUpdatingSearchIndexesInternally = false
+      updatePartitionedFilterCacheSelections(
+        &duplicateFilterCache,
+        priorVersion: priorVersion,
+        newVersion: duplicateGroupsRevision,
+        visibleIDs: visibleIDs,
+        isChecked: isChecked,
+        isCheckedKeyPath: \.isChecked,
+        isReady: \.isReadyToMerge
+      )
     }
 
     reconcilePendingBatchConfirmations()
@@ -2648,12 +2854,22 @@ final class ContactListViewModel {
       return
     }
 
+    let priorVersion = polishListVersion
     isUpdatingSearchIndexesInternally = true
     cardPolishItems[index].isChecked.toggle()
     isUpdatingSearchIndexesInternally = false
+    let newState = cardPolishItems[index].isChecked
+    updatePartitionedFilterCacheSelection(
+      &polishFilterCache,
+      priorVersion: priorVersion,
+      newVersion: polishListVersion,
+      itemID: itemID,
+      isChecked: newState,
+      isCheckedKeyPath: \.isChecked
+    )
     userCardPolishChecksByID[itemID] = SavedCardCheck(
       signature: cardPolishItems[index].changeSignature,
-      isChecked: cardPolishItems[index].isChecked,
+      isChecked: newState,
       wasNeedsReview: cardPolishItems[index].needsReview
     )
   }
@@ -2695,9 +2911,19 @@ final class ContactListViewModel {
     }
 
     if didChange {
+      let priorVersion = polishListVersion
       isUpdatingSearchIndexesInternally = true
       cardPolishItems = updatedItems
       isUpdatingSearchIndexesInternally = false
+      updatePartitionedFilterCacheSelections(
+        &polishFilterCache,
+        priorVersion: priorVersion,
+        newVersion: polishListVersion,
+        visibleIDs: visibleIDs,
+        isChecked: isChecked,
+        isCheckedKeyPath: \.isChecked,
+        isReady: \.isReadyToApply
+      )
     }
   }
 
@@ -2774,12 +3000,22 @@ final class ContactListViewModel {
       return
     }
 
+    let priorVersion = incompleteListVersion
     isUpdatingSearchIndexesInternally = true
     incompleteCardItems[index].isChecked.toggle()
     isUpdatingSearchIndexesInternally = false
+    let newState = incompleteCardItems[index].isChecked
+    updatePartitionedFilterCacheSelection(
+      &incompleteFilterCache,
+      priorVersion: priorVersion,
+      newVersion: incompleteListVersion,
+      itemID: itemID,
+      isChecked: newState,
+      isCheckedKeyPath: \.isChecked
+    )
     userIncompleteChecksByID[itemID] = SavedCardCheck(
       signature: incompleteCardItems[index].stateSignature,
-      isChecked: incompleteCardItems[index].isChecked,
+      isChecked: newState,
       wasNeedsReview: !incompleteCardItems[index].kind.isReadyToRemoveByDefault
     )
     reconcilePendingBatchConfirmations()
@@ -2822,9 +3058,21 @@ final class ContactListViewModel {
     }
 
     if didChange {
+      let priorVersion = incompleteListVersion
       isUpdatingSearchIndexesInternally = true
       incompleteCardItems = updatedItems
       isUpdatingSearchIndexesInternally = false
+      updatePartitionedFilterCacheSelections(
+        &incompleteFilterCache,
+        priorVersion: priorVersion,
+        newVersion: incompleteListVersion,
+        visibleIDs: visibleIDs,
+        isChecked: isChecked,
+        isCheckedKeyPath: \.isChecked,
+        isReady: { item in
+          return item.kind.isReadyToRemoveByDefault
+        }
+      )
     }
 
     reconcilePendingBatchConfirmations()
