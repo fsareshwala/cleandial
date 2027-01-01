@@ -298,9 +298,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
     conflicting rep); `isKeyAvailable(_:)` checks non-empty component keys + `CNContactTypeKey` or
     `.organization` so partial overrides never drop/shadow/wipe fields. Nickname `.person`
     overrides clear structured person + stale Furigana, keeping `contactType = .person`, empty-slot
-    Furigana, and org fields (adopts non-empty `nameSource` `organizationName`, else backfills);
-    structured `.person` overrides backfill empty `organizationName`/`phoneticOrganizationName`
-    (winner→donors). `previousFamilyName`-only/phonetic-only winners clear conflicting fields;
+    Furigana, and org fields (adopts non-empty `nameSource` `organizationName`, else backfills
+    org-compatible `topOrgDonor`); structured `.person` overrides backfill empty org-compatible
+    `organizationName`/`phoneticOrganizationName` (winner→donors). `previousFamilyName`-only/phonetic-only winners clear conflicting fields;
     `nickname`/`previousFamilyName` reset pre-backfill; nameless (or verified phonetic `.person`)
     survivors anchor `winningPersonNameCard`/`winningOrgNameCard`; primary/
     `phoneticOrganizationName` `.organization` cards keep/backfill `phoneticOrganizationName` + rep

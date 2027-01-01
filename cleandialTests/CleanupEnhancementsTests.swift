@@ -42415,4 +42415,127 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
     let isoCodesXXUS = Set(mergedXXUS.postalAddresses.map { $0.value.isoCountryCode })
     #expect(isoCodesXXUS == ["XX", "US"])
   }
+
+  @Test
+  func topOrgDonorSkipsIncompatiblePhoneticOrgInThreeCardGroup() throws {
+    let sharedPhone = "+81312345678"
+
+    let card0 = CNMutableContact()
+    card0.contactType = .person
+    card0.givenName = "Taro"
+    card0.familyName = "Yamada"
+    card0.phoneticOrganizationName = "ニホンバシテン"
+    card0.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+
+    let card1 = CNMutableContact()
+    card1.contactType = .organization
+    card1.organizationName = "日本橋店"
+    card1.phoneticOrganizationName = "ニッポンバシテン"
+    card1.jobTitle = "Branch"
+    card1.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+
+    let card2 = CNMutableContact()
+    card2.contactType = .organization
+    card2.organizationName = "日本橋店"
+    card2.phoneticOrganizationName = "ニホンバシテン"
+    card2.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+
+    let contact0 = card0.copy() as! CNContact
+    let contact1 = card1.copy() as! CNContact
+    let contact2 = card2.copy() as! CNContact
+
+    let group = ContactMerger.makeDuplicateGroup(
+      from: [contact0, contact1, contact2],
+      reason: "Same phone number",
+      confidence: .needsReview,
+      defaultRegionCode: "JP",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+
+    var pickPerson = DuplicateMergeCustomization()
+    pickPerson.preferredSurvivorID = contact0.identifier
+    pickPerson.preferredNameSourceID = contact0.identifier
+    let rebuilt = ContactMerger.rebuildDuplicateGroup(
+      group,
+      with: pickPerson,
+      defaultRegionCode: "JP"
+    )
+    let mergedPerson = rebuilt.mergeOperation.survivorMutableContact
+    #expect(mergedPerson.organizationName == "日本橋店")
+    #expect(mergedPerson.phoneticOrganizationName == "ニホンバシテン")
+
+    let orgCard0 = CNMutableContact()
+    orgCard0.contactType = .organization
+    orgCard0.phoneticOrganizationName = "ニホンバシテン"
+    orgCard0.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+
+    let orgContact0 = orgCard0.copy() as! CNContact
+    let orgGroup = ContactMerger.makeDuplicateGroup(
+      from: [orgContact0, contact1, contact2],
+      reason: "Same phone number",
+      confidence: .needsReview,
+      defaultRegionCode: "JP",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    var pickOrg0 = DuplicateMergeCustomization()
+    pickOrg0.preferredSurvivorID = orgContact0.identifier
+    let rebuiltOrg = ContactMerger.rebuildDuplicateGroup(
+      orgGroup,
+      with: pickOrg0,
+      defaultRegionCode: "JP"
+    )
+    let mergedOrg = rebuiltOrg.mergeOperation.survivorMutableContact
+    #expect(mergedOrg.organizationName == "日本橋店")
+    #expect(mergedOrg.phoneticOrganizationName == "ニホンバシテン")
+
+    let nickCard = CNMutableContact()
+    nickCard.contactType = .person
+    nickCard.nickname = "TaroNick"
+    nickCard.phoneticOrganizationName = "ニホンバシテン"
+    nickCard.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMain,
+        value: CNPhoneNumber(stringValue: sharedPhone)
+      )
+    ]
+    let nickContact = nickCard.copy() as! CNContact
+    let nickGroup = ContactMerger.makeDuplicateGroup(
+      from: [orgContact0, contact1, contact2, nickContact],
+      reason: "Same phone number",
+      confidence: .needsReview,
+      defaultRegionCode: "JP",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    var pickNick = DuplicateMergeCustomization()
+    pickNick.preferredSurvivorID = orgContact0.identifier
+    pickNick.preferredNameSourceID = nickContact.identifier
+    let rebuiltNick = ContactMerger.rebuildDuplicateGroup(
+      nickGroup,
+      with: pickNick,
+      defaultRegionCode: "JP"
+    )
+    let mergedNick = rebuiltNick.mergeOperation.survivorMutableContact
+    #expect(mergedNick.organizationName == "日本橋店")
+    #expect(mergedNick.phoneticOrganizationName == "ニホンバシテン")
+  }
 }

@@ -6353,6 +6353,44 @@ enum ContactMerger {
       }
     }
 
+    func isOrgDonorCompatibleWithAnchor(
+      _ card: CNContact,
+      anchor: CNContact
+    ) -> Bool {
+      let donorOrg = safeString(card, key: CNContactOrganizationNameKey) {
+        $0.organizationName
+      }
+      guard !donorOrg.isEmpty else {
+        return false
+      }
+
+      if cardHasOrganizationIdentity(anchor) && cardHasOrganizationIdentity(card) {
+        return areOrganizationCardsCompatible(anchor, card)
+      }
+
+      let anchorOrg = safeString(anchor, key: CNContactOrganizationNameKey) {
+        $0.organizationName
+      }
+      if !anchorOrg.isEmpty && !nameComponentsMatch(anchorOrg, donorOrg) {
+        return false
+      }
+
+      let anchorPhoneticOrg = safeString(anchor, key: CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
+      let donorPhoneticOrg = safeString(card, key: CNContactPhoneticOrganizationNameKey) {
+        $0.phoneticOrganizationName
+      }
+      if !anchorPhoneticOrg.isEmpty
+        && !donorPhoneticOrg.isEmpty
+        && foldPhoneticToken(anchorPhoneticOrg) != foldPhoneticToken(donorPhoneticOrg)
+      {
+        return false
+      }
+
+      return true
+    }
+
     var winningPersonNameCard = survivor
     var winningOrgNameCard = survivor
 
@@ -6364,12 +6402,19 @@ enum ContactMerger {
       }
       if !mergedOrg.isEmpty,
         let topOrgDonor = absorbed.first(where: { card in
-          let dOrg = safeString(card, key: CNContactOrganizationNameKey) { $0.organizationName }
-          if dOrg.isEmpty {
-            return false
+          let anchor: CNContact
+          if let orgAnchor = organizationIdentityAnchorCard {
+            anchor = orgAnchor
           } else {
-            return true
+            anchor = survivor
           }
+
+          guard isOrgDonorCompatibleWithAnchor(card, anchor: anchor) else {
+            return false
+          }
+
+          let dOrg = safeString(card, key: CNContactOrganizationNameKey) { $0.organizationName }
+          return nameComponentsMatch(mergedOrg, dOrg)
         })
       {
         winningOrgNameCard = topOrgDonor
@@ -6915,14 +6960,7 @@ enum ContactMerger {
               newlyAddedFieldCount += 1
             } else if canWriteMergedKey(CNContactOrganizationNameKey),
               let topOrgDonor = allGroupCards.first(where: { card in
-                let donorOrg = safeString(card, key: CNContactOrganizationNameKey) {
-                  $0.organizationName
-                }
-                if donorOrg.isEmpty {
-                  return false
-                } else {
-                  return true
-                }
+                return isOrgDonorCompatibleWithAnchor(card, anchor: nameSource)
               })
             {
               merged.organizationName = safeString(
@@ -7038,14 +7076,7 @@ enum ContactMerger {
           ).isEmpty {
             if canWriteMergedKey(CNContactOrganizationNameKey),
               let topOrgDonor = allGroupCards.first(where: { card in
-                let donorOrg = safeString(card, key: CNContactOrganizationNameKey) {
-                  $0.organizationName
-                }
-                if donorOrg.isEmpty {
-                  return false
-                } else {
-                  return true
-                }
+                return isOrgDonorCompatibleWithAnchor(card, anchor: nameSource)
               })
             {
               merged.organizationName = safeString(
