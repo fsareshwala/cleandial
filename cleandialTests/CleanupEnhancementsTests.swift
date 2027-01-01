@@ -37792,10 +37792,19 @@ struct DeferredThumbnailFetchTests {
     )
     #expect(viewModel.incompleteCardItems[0].stateSignature == expectedNameless.stateSignature)
 
-    #expect(viewModel.cachedScanThumbnailsByID["prune-steady-1"] == steadyPhoto)
-    #expect(viewModel.cachedScanThumbnailsByID["prune-ignored-1"] == ignoredDupPhoto)
-    #expect(viewModel.cachedScanThumbnailsByID["prune-gb-bare"] == droppedPhoto)
-    #expect(viewModel.cachedScanThumbnailsByID["prune-nameless-solo"] == nil)
+    #expect(
+      viewModel.cachedScanThumbnailDigestsByID["prune-steady-1"]
+        == DuplicateGroup.makeThumbnailDigest(for: steadyPhoto)
+    )
+    #expect(
+      viewModel.cachedScanThumbnailDigestsByID["prune-ignored-1"]
+        == DuplicateGroup.makeThumbnailDigest(for: ignoredDupPhoto)
+    )
+    #expect(
+      viewModel.cachedScanThumbnailDigestsByID["prune-gb-bare"]
+        == DuplicateGroup.makeThumbnailDigest(for: droppedPhoto)
+    )
+    #expect(viewModel.cachedScanThumbnailDigestsByID["prune-nameless-solo"] == nil)
     #expect(
       viewModel.cachedQueriedThumbnailIDs == Set([
         "prune-steady-1",
@@ -37816,10 +37825,16 @@ struct DeferredThumbnailFetchTests {
     #expect(store.thumbnailFetchRequests.isEmpty)
     #expect(viewModel.duplicateGroups.count == 1)
 
-    #expect(viewModel.cachedScanThumbnailsByID["prune-steady-1"] == steadyPhoto)
-    #expect(viewModel.cachedScanThumbnailsByID["prune-ignored-1"] == ignoredDupPhoto)
-    #expect(viewModel.cachedScanThumbnailsByID["prune-gb-bare"] == nil)
-    #expect(viewModel.cachedScanThumbnailsByID["prune-nameless-solo"] == nil)
+    #expect(
+      viewModel.cachedScanThumbnailDigestsByID["prune-steady-1"]
+        == DuplicateGroup.makeThumbnailDigest(for: steadyPhoto)
+    )
+    #expect(
+      viewModel.cachedScanThumbnailDigestsByID["prune-ignored-1"]
+        == DuplicateGroup.makeThumbnailDigest(for: ignoredDupPhoto)
+    )
+    #expect(viewModel.cachedScanThumbnailDigestsByID["prune-gb-bare"] == nil)
+    #expect(viewModel.cachedScanThumbnailDigestsByID["prune-nameless-solo"] == nil)
     #expect(
       viewModel.cachedQueriedThumbnailIDs == Set([
         "prune-steady-1",
@@ -37835,7 +37850,10 @@ struct DeferredThumbnailFetchTests {
     let didFinishGBAgain = await viewModel.awaitPendingEvaluations()
     #expect(didFinishGBAgain == true)
     #expect(store.thumbnailFetchRequests == [Set(["prune-gb-bare", "prune-gb-explicit"])])
-    #expect(viewModel.cachedScanThumbnailsByID["prune-gb-bare"] == droppedPhoto)
+    #expect(
+      viewModel.cachedScanThumbnailDigestsByID["prune-gb-bare"]
+        == DuplicateGroup.makeThumbnailDigest(for: droppedPhoto)
+    )
 
     #expect(steadyDup1.recorder.violations.isEmpty)
     #expect(steadyDup2.recorder.violations.isEmpty)
@@ -37844,6 +37862,97 @@ struct DeferredThumbnailFetchTests {
     #expect(gbBareDup.recorder.violations.isEmpty)
     #expect(gbExplicitDup.recorder.violations.isEmpty)
     #expect(namelessSolo.recorder.violations.isEmpty)
+  }
+
+  @Test func thumbnailDigestProviderMatchesRawDataProviderSignatures() throws {
+    let dupPhoto = Data([0xFF, 0xD8, 0xFF, 0xA1, 0xB2])
+    let namelessPhoto = Data([0xFF, 0xD8, 0xFF, 0xC3, 0xD4])
+    let dup1 = Self.makeSpyContact(
+      id: "parity-dup-1",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0101",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let dup2 = Self.makeSpyContact(
+      id: "parity-dup-2",
+      givenName: "Ada",
+      familyName: "Lovelace",
+      phone: "+1 415-555-0101",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+    let nameless = Self.makeSpyContact(
+      id: "parity-nameless-1",
+      givenName: "",
+      familyName: "",
+      phone: "+1 415-555-0102",
+      imageDataAvailable: true,
+      includeThumbnailKey: false
+    )
+
+    let rawGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [dup1.contact, dup2.contact],
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        thumbnailDataProvider: { identifiers in
+          if identifiers.contains("parity-dup-1") {
+            return ["parity-dup-1": dupPhoto, "parity-dup-2": Data()]
+          }
+
+          return [:]
+        }
+      ).first
+    )
+    let digestGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [dup1.contact, dup2.contact],
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        thumbnailDigestProvider: { identifiers in
+          if identifiers.contains("parity-dup-1") {
+            return ["parity-dup-1": DuplicateGroup.makeThumbnailDigest(for: dupPhoto)]
+          }
+
+          return [:]
+        }
+      ).first
+    )
+    #expect(digestGroup.confirmationSignature == rawGroup.confirmationSignature)
+
+    let rawIncomplete = try #require(
+      IncompleteCardsEngine.detectItems(
+        from: [nameless.contact],
+        thumbnailDataProvider: { identifiers in
+          if identifiers.contains("parity-nameless-1") {
+            return ["parity-nameless-1": namelessPhoto]
+          }
+
+          return [:]
+        }
+      ).first
+    )
+    let digestIncomplete = try #require(
+      IncompleteCardsEngine.detectItems(
+        from: [nameless.contact],
+        thumbnailDigestProvider: { identifiers in
+          if identifiers.contains("parity-nameless-1") {
+            return ["parity-nameless-1": DuplicateGroup.makeThumbnailDigest(for: namelessPhoto)]
+          }
+
+          return [:]
+        }
+      ).first
+    )
+    #expect(digestIncomplete.stateSignature == rawIncomplete.stateSignature)
+
+    #expect(dup1.recorder.violations.isEmpty)
+    #expect(dup2.recorder.violations.isEmpty)
+    #expect(nameless.recorder.violations.isEmpty)
   }
 }
 

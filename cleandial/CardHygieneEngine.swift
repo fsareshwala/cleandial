@@ -2111,7 +2111,8 @@ enum CardPolishEngine {
 enum IncompleteCardsEngine {
   static func detectItems(
     from contacts: [CNContact],
-    thumbnailDataProvider: ((Set<String>) -> [String: Data])? = nil
+    thumbnailDataProvider: ((Set<String>) -> [String: Data])? = nil,
+    thumbnailDigestProvider: ((Set<String>) -> [String: String])? = nil
   ) -> [IncompleteCardItem] {
     var items: [IncompleteCardItem] = []
 
@@ -2121,7 +2122,7 @@ enum IncompleteCardsEngine {
       }
     }
 
-    if let thumbnailDataProvider {
+    if thumbnailDigestProvider != nil || thumbnailDataProvider != nil {
       var neededIDs: Set<String> = []
       for item in items where item.kind == .namelessContact {
         if ContactStoreService.needsThumbnailFetch(for: item.contact) {
@@ -2130,14 +2131,23 @@ enum IncompleteCardsEngine {
       }
 
       if !neededIDs.isEmpty {
-        let hydratedThumbnails = thumbnailDataProvider(neededIDs)
+        let hydratedThumbnailDigests: [String: String]
+        if let thumbnailDigestProvider {
+          hydratedThumbnailDigests = thumbnailDigestProvider(neededIDs)
+        } else if let thumbnailDataProvider {
+          let hydratedThumbnails = thumbnailDataProvider(neededIDs)
+          hydratedThumbnailDigests = DuplicateGroup.makeThumbnailDigests(from: hydratedThumbnails)
+        } else {
+          hydratedThumbnailDigests = [:]
+        }
+
         for index in items.indices where items[index].kind == .namelessContact {
           let item = items[index]
-          if let thumbData = hydratedThumbnails[item.id], !thumbData.isEmpty {
+          if let thumbDigest = hydratedThumbnailDigests[item.id], !thumbDigest.isEmpty {
             let signature = makeNamelessStateSignature(
               for: item.contact,
               primaryPoint: item.displayTitle,
-              hydratedThumbnailData: thumbData
+              hydratedThumbnailDigest: thumbDigest
             )
             items[index] = IncompleteCardItem(
               id: item.id,
@@ -2331,7 +2341,7 @@ enum IncompleteCardsEngine {
   private static func makeNamelessStateSignature(
     for contact: CNContact,
     primaryPoint: String,
-    hydratedThumbnailData: Data? = nil
+    hydratedThumbnailDigest: String? = nil
   ) -> String {
     var tokens: [String] = ["nameless", encodeSignatureAtom(primaryPoint)]
     if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
@@ -2525,20 +2535,20 @@ enum IncompleteCardsEngine {
       tokens.append("imgAvail=1")
     }
 
-    let resolvedThumbnailData: Data?
+    let resolvedThumbnailDigest: String?
     if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
       let thumbnailData = contact.thumbnailImageData,
       !thumbnailData.isEmpty
     {
-      resolvedThumbnailData = thumbnailData
-    } else if let hydratedThumbnailData, !hydratedThumbnailData.isEmpty {
-      resolvedThumbnailData = hydratedThumbnailData
+      resolvedThumbnailDigest = DuplicateGroup.makeThumbnailDigest(for: thumbnailData)
+    } else if let hydratedThumbnailDigest, !hydratedThumbnailDigest.isEmpty {
+      resolvedThumbnailDigest = hydratedThumbnailDigest
     } else {
-      resolvedThumbnailData = nil
+      resolvedThumbnailDigest = nil
     }
 
-    if let resolvedThumbnailData {
-      tokens.append("thumb=\(resolvedThumbnailData.count):\(sha256Hex(for: resolvedThumbnailData))")
+    if let resolvedThumbnailDigest {
+      tokens.append("thumb=\(resolvedThumbnailDigest)")
     }
 
     if contact.isKeyAvailable(CNContactImageDataKey),

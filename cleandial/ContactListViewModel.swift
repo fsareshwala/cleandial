@@ -101,63 +101,65 @@ private final class FetchLoopSession: @unchecked Sendable {
 /// from value-type snapshots carried across cached country-code re-evaluations.
 private final class ScanThumbnailMemo {
   private let provider: (Set<String>) -> [String: Data]
-  private var cachedThumbnailsByID: [String: Data]
+  private var cachedDigestsByID: [String: String]
   private var queriedThumbnailIDs: Set<String>
 
   init(
-    initialThumbnailsByID: [String: Data] = [:],
+    initialDigestsByID: [String: String] = [:],
     initialQueriedIDs: Set<String> = [],
     provider: @escaping (Set<String>) -> [String: Data]
   ) {
-    self.cachedThumbnailsByID = initialThumbnailsByID
+    self.cachedDigestsByID = initialDigestsByID
     self.queriedThumbnailIDs = initialQueriedIDs
     self.provider = provider
   }
 
-  func thumbnails(for identifiers: Set<String>) -> [String: Data] {
+  func thumbnailDigests(for identifiers: Set<String>) -> [String: String] {
     let unqueriedIDs = identifiers.subtracting(queriedThumbnailIDs)
     if !unqueriedIDs.isEmpty {
-      let fetched = provider(unqueriedIDs)
-      queriedThumbnailIDs.formUnion(unqueriedIDs)
-      for (identifier, data) in fetched {
-        cachedThumbnailsByID[identifier] = data
+      autoreleasepool {
+        let fetched = provider(unqueriedIDs)
+        queriedThumbnailIDs.formUnion(unqueriedIDs)
+        for (identifier, data) in fetched where !data.isEmpty {
+          cachedDigestsByID[identifier] = DuplicateGroup.makeThumbnailDigest(for: data)
+        }
       }
     }
 
-    var result: [String: Data] = [:]
+    var result: [String: String] = [:]
     for identifier in identifiers {
-      if let data = cachedThumbnailsByID[identifier] {
-        result[identifier] = data
+      if let digest = cachedDigestsByID[identifier] {
+        result[identifier] = digest
       }
     }
 
     return result
   }
 
-  func snapshot() -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
-    return (cachedThumbnailsByID, queriedThumbnailIDs)
+  func snapshot() -> (digestsByID: [String: String], queriedIDs: Set<String>) {
+    return (cachedDigestsByID, queriedThumbnailIDs)
   }
 
-  /// Returns thumbnail bytes and queried IDs pruned to identifiers in `duplicateGroups` so
-  /// nameless-only thumbnails (whose signatures are cached in `allIncompleteItemsCache`) and
-  /// cards that dropped out of `duplicateGroups` are released immediately.
+  /// Returns thumbnail digests and queried IDs pruned to identifiers in `duplicateGroups` so
+  /// nameless-only thumbnail digests (whose signatures are cached in `allIncompleteItemsCache`)
+  /// and cards that dropped out of `duplicateGroups` are released immediately.
   func snapshot(
     keepingDuplicateGroups duplicateGroups: [DuplicateGroup]
-  ) -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
+  ) -> (digestsByID: [String: String], queriedIDs: Set<String>) {
     return Self.prune(
-      thumbnailsByID: cachedThumbnailsByID,
+      digestsByID: cachedDigestsByID,
       queriedIDs: queriedThumbnailIDs,
       keepingDuplicateGroups: duplicateGroups
     )
   }
 
-  /// Prunes thumbnail bytes and queried IDs to identifiers present in `duplicateGroups`.
+  /// Prunes thumbnail digests and queried IDs to identifiers present in `duplicateGroups`.
   static func prune(
-    thumbnailsByID: [String: Data],
+    digestsByID: [String: String],
     queriedIDs: Set<String>,
     keepingDuplicateGroups duplicateGroups: [DuplicateGroup]
-  ) -> (thumbnailsByID: [String: Data], queriedIDs: Set<String>) {
-    guard !thumbnailsByID.isEmpty || !queriedIDs.isEmpty else {
+  ) -> (digestsByID: [String: String], queriedIDs: Set<String>) {
+    guard !digestsByID.isEmpty || !queriedIDs.isEmpty else {
       return ([:], [])
     }
 
@@ -173,22 +175,22 @@ private final class ScanThumbnailMemo {
     }
 
     let hasStaleQueriedID = !queriedIDs.isSubset(of: retainedIDs)
-    let hasStaleThumbnailKey = thumbnailsByID.keys.contains { identifier in
+    let hasStaleDigestKey = digestsByID.keys.contains { identifier in
       if retainedIDs.contains(identifier) {
         return false
       } else {
         return true
       }
     }
-    guard hasStaleQueriedID || hasStaleThumbnailKey else {
-      return (thumbnailsByID, queriedIDs)
+    guard hasStaleQueriedID || hasStaleDigestKey else {
+      return (digestsByID, queriedIDs)
     }
 
-    let prunedThumbnails = thumbnailsByID.filter { entry in
+    let prunedDigests = digestsByID.filter { entry in
       return retainedIDs.contains(entry.key)
     }
     let prunedQueriedIDs = queriedIDs.intersection(retainedIDs)
-    return (prunedThumbnails, prunedQueriedIDs)
+    return (prunedDigests, prunedQueriedIDs)
   }
 }
 
@@ -537,7 +539,7 @@ final class ContactListViewModel {
   @ObservationIgnored
   private var allIncompleteItemsCache: [IncompleteCardItem]?
   @ObservationIgnored
-  private(set) var cachedScanThumbnailsByID: [String: Data] = [:]
+  private(set) var cachedScanThumbnailDigestsByID: [String: String] = [:]
   @ObservationIgnored
   private(set) var cachedQueriedThumbnailIDs: Set<String> = []
   @ObservationIgnored
@@ -3193,7 +3195,7 @@ final class ContactListViewModel {
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
     allIncompleteItemsCache = nil
-    cachedScanThumbnailsByID = [:]
+    cachedScanThumbnailDigestsByID = [:]
     cachedQueriedThumbnailIDs = []
     streamedTotalPhoneCount = 0
     countryProfile = .empty
@@ -3386,7 +3388,7 @@ final class ContactListViewModel {
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
     allIncompleteItemsCache = nil
-    cachedScanThumbnailsByID = [:]
+    cachedScanThumbnailDigestsByID = [:]
     cachedQueriedThumbnailIDs = []
     countryProfile = .empty
     userFormatChecksByID = [:]
@@ -3440,13 +3442,13 @@ final class ContactListViewModel {
     let containers: [ContactAccountContainer]
     let searchIndexes: SearchIndexes
     let filteredResults: FilteredIgnoreResults
-    let scanThumbnailsByID: [String: Data]
+    let scanThumbnailDigestsByID: [String: String]
     let queriedThumbnailIDs: Set<String>
   }
 
   private func fetchContacts() async {
     allIncompleteItemsCache = nil
-    cachedScanThumbnailsByID = [:]
+    cachedScanThumbnailDigestsByID = [:]
     cachedQueriedThumbnailIDs = []
     let streamProgressively = !hasCompletedInitialLoad
     if streamProgressively {
@@ -3547,7 +3549,7 @@ final class ContactListViewModel {
     var cachedContainers: [ContactAccountContainer]?
     var cachedProfile: AddressBookCountryProfile?
     var cachedRawIncomplete: [IncompleteCardItem]?
-    var scanThumbnailsByID: [String: Data] = [:]
+    var scanThumbnailDigestsByID: [String: String] = [:]
     var scanQueriedThumbnailIDs: Set<String> = []
 
     while true {
@@ -3564,7 +3566,7 @@ final class ContactListViewModel {
       let priorContainers = cachedContainers
       let priorProfile = cachedProfile
       let priorRawIncomplete = cachedRawIncomplete
-      let priorThumbnailsByID = scanThumbnailsByID
+      let priorThumbnailDigestsByID = scanThumbnailDigestsByID
       let priorQueriedThumbnailIDs = scanQueriedThumbnailIDs
 
       let resolutionTask = Task.detached(priority: .userInitiated) {
@@ -3617,7 +3619,7 @@ final class ContactListViewModel {
         }
 
         let thumbnailMemo = ScanThumbnailMemo(
-          initialThumbnailsByID: priorThumbnailsByID,
+          initialDigestsByID: priorThumbnailDigestsByID,
           initialQueriedIDs: priorQueriedThumbnailIDs
         ) { identifiers in
           return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
@@ -3628,8 +3630,8 @@ final class ContactListViewModel {
           pinnedRegionCodes: pinnedRegions,
           countryProfile: builtProfile,
           scanCache: scanCache,
-          thumbnailDataProvider: { identifiers in
-            return thumbnailMemo.thumbnails(for: identifiers)
+          thumbnailDigestProvider: { identifiers in
+            return thumbnailMemo.thumbnailDigests(for: identifiers)
           }
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
@@ -3660,8 +3662,8 @@ final class ContactListViewModel {
         } else {
           rawIncomplete = IncompleteCardsEngine.detectItems(
             from: uniqueDeviceContacts,
-            thumbnailDataProvider: { identifiers in
-              return thumbnailMemo.thumbnails(for: identifiers)
+            thumbnailDigestProvider: { identifiers in
+              return thumbnailMemo.thumbnailDigests(for: identifiers)
             }
           )
         }
@@ -3730,7 +3732,7 @@ final class ContactListViewModel {
           containers: containers,
           searchIndexes: builtSearchIndexes,
           filteredResults: filteredResults,
-          scanThumbnailsByID: thumbnailSnapshot.thumbnailsByID,
+          scanThumbnailDigestsByID: thumbnailSnapshot.digestsByID,
           queriedThumbnailIDs: thumbnailSnapshot.queriedIDs
         )
       }
@@ -3753,7 +3755,7 @@ final class ContactListViewModel {
         cachedContainers = unwrapped.containers
         cachedProfile = unwrapped.profile
         cachedRawIncomplete = unwrapped.rawIncompleteItems
-        scanThumbnailsByID = unwrapped.scanThumbnailsByID
+        scanThumbnailDigestsByID = unwrapped.scanThumbnailDigestsByID
         scanQueriedThumbnailIDs = unwrapped.queriedThumbnailIDs
         continue
       }
@@ -3831,11 +3833,11 @@ final class ContactListViewModel {
     allUniqueDeviceContactsCache = uniqueDeviceContacts
     allIncompleteItemsCache = resolved.rawIncompleteItems
     let prunedThumbnails = ScanThumbnailMemo.prune(
-      thumbnailsByID: resolved.scanThumbnailsByID,
+      digestsByID: resolved.scanThumbnailDigestsByID,
       queriedIDs: resolved.queriedThumbnailIDs,
       keepingDuplicateGroups: resolved.duplicateGroups
     )
-    cachedScanThumbnailsByID = prunedThumbnails.thumbnailsByID
+    cachedScanThumbnailDigestsByID = prunedThumbnails.digestsByID
     cachedQueriedThumbnailIDs = prunedThumbnails.queriedIDs
     streamedTotalPhoneCount = allStreamedPhoneContacts.count
     countryProfile = resolved.profile
@@ -4248,7 +4250,7 @@ final class ContactListViewModel {
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
     let cachedIncomplete = allIncompleteItemsCache
-    let initialThumbnailsByID = cachedScanThumbnailsByID
+    let initialThumbnailDigestsByID = cachedScanThumbnailDigestsByID
     let initialQueriedThumbnailIDs = cachedQueriedThumbnailIDs
     guard !cachedNonExplicit.isEmpty || !cachedDeviceContacts.isEmpty else {
       if hasCompletedInitialLoad {
@@ -4299,7 +4301,7 @@ final class ContactListViewModel {
           [IncompleteCardItem],
           SearchIndexes,
           FilteredIgnoreResults,
-          [String: Data],
+          [String: String],
           Set<String>
         )? in
         if Task.isCancelled {
@@ -4332,7 +4334,7 @@ final class ContactListViewModel {
         }
 
         let thumbnailMemo = ScanThumbnailMemo(
-          initialThumbnailsByID: initialThumbnailsByID,
+          initialDigestsByID: initialThumbnailDigestsByID,
           initialQueriedIDs: initialQueriedThumbnailIDs
         ) { identifiers in
           return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
@@ -4343,8 +4345,8 @@ final class ContactListViewModel {
           pinnedRegionCodes: pinnedRegions,
           countryProfile: profile,
           scanCache: scanCache,
-          thumbnailDataProvider: { identifiers in
-            return thumbnailMemo.thumbnails(for: identifiers)
+          thumbnailDigestProvider: { identifiers in
+            return thumbnailMemo.thumbnailDigests(for: identifiers)
           }
         )
         Self.applySavedDuplicateCustomizationsAndChecks(
@@ -4371,8 +4373,8 @@ final class ContactListViewModel {
         } else {
           rawIncomplete = IncompleteCardsEngine.detectItems(
             from: cachedDeviceContacts,
-            thumbnailDataProvider: { identifiers in
-              return thumbnailMemo.thumbnails(for: identifiers)
+            thumbnailDigestProvider: { identifiers in
+              return thumbnailMemo.thumbnailDigests(for: identifiers)
             }
           )
         }
@@ -4434,7 +4436,7 @@ final class ContactListViewModel {
           rawIncomplete,
           builtSearchIndexes,
           filteredResults,
-          thumbnailSnapshot.thumbnailsByID,
+          thumbnailSnapshot.digestsByID,
           thumbnailSnapshot.queriedIDs
         )
       }
@@ -4459,14 +4461,14 @@ final class ContactListViewModel {
           rawIncomplete,
           builtSearchIndexes,
           filteredResults,
-          refreshedThumbnailsByID,
+          refreshedThumbnailDigestsByID,
           refreshedQueriedThumbnailIDs
         ) = outcome
       else {
         return
       }
 
-      cachedScanThumbnailsByID = refreshedThumbnailsByID
+      cachedScanThumbnailDigestsByID = refreshedThumbnailDigestsByID
       cachedQueriedThumbnailIDs = refreshedQueriedThumbnailIDs
 
       var refreshedValid = cachedValid

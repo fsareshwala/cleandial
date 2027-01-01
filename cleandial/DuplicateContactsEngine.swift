@@ -674,7 +674,8 @@ enum DuplicateDetector {
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
     scanCache: ContactScanCache? = nil,
-    thumbnailDataProvider: ((Set<String>) -> [String: Data])? = nil
+    thumbnailDataProvider: ((Set<String>) -> [String: Data])? = nil,
+    thumbnailDigestProvider: ((Set<String>) -> [String: String])? = nil
   ) -> [DuplicateGroup] {
     // 1. Deduplicate CNContact references by identifier (since multi-number contacts stream N rows).
     var uniqueContacts: [CNContact] = []
@@ -876,7 +877,7 @@ enum DuplicateDetector {
     // 5. Lazily fetch thumbnails only for detected duplicate source cards that need them and
     // precompute compact digests so raw thumbnail Data is never retained on DuplicateGroups.
     var hydratedThumbnailDigests: [String: String] = [:]
-    if let thumbnailDataProvider {
+    if thumbnailDigestProvider != nil || thumbnailDataProvider != nil {
       var neededIDs: Set<String> = []
       for (_, memberIndices) in membersByRoot where memberIndices.count >= 2 {
         for memberIndex in memberIndices {
@@ -888,8 +889,12 @@ enum DuplicateDetector {
       }
 
       if !neededIDs.isEmpty {
-        let hydratedThumbnails = thumbnailDataProvider(neededIDs)
-        hydratedThumbnailDigests = DuplicateGroup.makeThumbnailDigests(from: hydratedThumbnails)
+        if let thumbnailDigestProvider {
+          hydratedThumbnailDigests = thumbnailDigestProvider(neededIDs)
+        } else if let thumbnailDataProvider {
+          let hydratedThumbnails = thumbnailDataProvider(neededIDs)
+          hydratedThumbnailDigests = DuplicateGroup.makeThumbnailDigests(from: hydratedThumbnails)
+        }
       }
     }
 
