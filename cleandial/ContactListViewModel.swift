@@ -517,7 +517,7 @@ final class ContactListViewModel {
   private struct PartitionedSliceCache<Item> {
     let query: String
     let version: Int
-    let all: [Item]
+    let all: [Item]?
     let ready: [Item]
     let needsReview: [Item]
   }
@@ -533,7 +533,6 @@ final class ContactListViewModel {
   private var lastPublishedCountryConfiguration: EvaluatedCountryConfiguration?
   private var needsCachedCountryReevaluation = false
   private let batchSize: Int
-  private var allValidContactsCache: [Contact] = []
   private var explicitInvalidContactsCache: [Contact] = []
   private var nonExplicitContactsCache: [Contact] = []
   private var allUniqueDeviceContactsCache: [CNContact] = []
@@ -761,6 +760,12 @@ final class ContactListViewModel {
     let currentQuery = searchText
     let currentVersion = formatListVersion
     let base = contactsNeedingFormatting
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    if prepared.isEmpty {
+      formatFilterCache = nil
+      return base
+    }
+
     if let cache = formatFilterCache,
       cache.query == currentQuery,
       cache.version == currentVersion
@@ -768,23 +773,17 @@ final class ContactListViewModel {
       return cache.items
     }
 
-    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
-    let result: [Contact]
-    if prepared.isEmpty {
-      result = base
-    } else {
-      result = base.filter { contact in
-        let document: PreparedSearchDocument
-        if let cached = searchIndexes.format[contact.id] {
-          document = cached
-        } else {
-          let built = Self.makeFormatSearchDocument(for: contact)
-          searchIndexes.format[contact.id] = built
-          document = built
-        }
-
-        return document.matches(prepared)
+    let result = base.filter { contact in
+      let document: PreparedSearchDocument
+      if let cached = searchIndexes.format[contact.id] {
+        document = cached
+      } else {
+        let built = Self.makeFormatSearchDocument(for: contact)
+        searchIndexes.format[contact.id] = built
+        document = built
       }
+
+      return document.matches(prepared)
     }
 
     formatFilterCache = FilteredSliceCache(
@@ -841,10 +840,12 @@ final class ContactListViewModel {
 
     let prepared = PreparedSearchQuery(rawQuery: currentQuery)
     let visible: [CountryCodeItem]
+    let cachedAll: [CountryCodeItem]?
     if prepared.isEmpty {
       visible = countryCodeItems
+      cachedAll = nil
     } else {
-      visible = countryCodeItems.filter { item in
+      let filtered = countryCodeItems.filter { item in
         let document: PreparedSearchDocument
         if let cached = searchIndexes.country[item.id] {
           document = cached
@@ -856,6 +857,8 @@ final class ContactListViewModel {
 
         return document.matches(prepared)
       }
+      visible = filtered
+      cachedAll = filtered
     }
 
     var ready: [CountryCodeItem] = []
@@ -871,7 +874,7 @@ final class ContactListViewModel {
     let built = PartitionedSliceCache(
       query: currentQuery,
       version: currentVersion,
-      all: visible,
+      all: cachedAll,
       ready: ready,
       needsReview: needsReview
     )
@@ -888,7 +891,11 @@ final class ContactListViewModel {
   }
 
   private var visibleCountryCodeItems: [CountryCodeItem] {
-    return memoizedCountrySlices().all
+    if let cachedAll = memoizedCountrySlices().all {
+      return cachedAll
+    } else {
+      return countryCodeItems
+    }
   }
 
   var selectedCountryCodeCount: Int {
@@ -941,10 +948,12 @@ final class ContactListViewModel {
 
     let prepared = PreparedSearchQuery(rawQuery: currentQuery)
     let visible: [DuplicateGroup]
+    let cachedAll: [DuplicateGroup]?
     if prepared.isEmpty {
       visible = duplicateGroups
+      cachedAll = nil
     } else {
-      visible = duplicateGroups.filter { group in
+      let filtered = duplicateGroups.filter { group in
         let document: PreparedSearchDocument
         if let cached = searchIndexes.duplicate[group.id] {
           document = cached
@@ -956,6 +965,8 @@ final class ContactListViewModel {
 
         return document.matches(prepared)
       }
+      visible = filtered
+      cachedAll = filtered
     }
 
     var ready: [DuplicateGroup] = []
@@ -971,7 +982,7 @@ final class ContactListViewModel {
     let built = PartitionedSliceCache(
       query: currentQuery,
       version: currentVersion,
-      all: visible,
+      all: cachedAll,
       ready: ready,
       needsReview: needsReview
     )
@@ -988,7 +999,11 @@ final class ContactListViewModel {
   }
 
   private var visibleDuplicateGroups: [DuplicateGroup] {
-    return memoizedDuplicateSlices().all
+    if let cachedAll = memoizedDuplicateSlices().all {
+      return cachedAll
+    } else {
+      return duplicateGroups
+    }
   }
 
   var selectedDuplicateGroupCount: Int {
@@ -1037,6 +1052,12 @@ final class ContactListViewModel {
   var filteredInvalidNumberItems: [InvalidNumberItem] {
     let currentQuery = searchText
     let currentVersion = invalidListVersion
+    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+    if prepared.isEmpty {
+      invalidFilterCache = nil
+      return invalidNumberItems
+    }
+
     if let cache = invalidFilterCache,
       cache.query == currentQuery,
       cache.version == currentVersion
@@ -1045,23 +1066,17 @@ final class ContactListViewModel {
     }
 
     let base = invalidNumberItems
-    let prepared = PreparedSearchQuery(rawQuery: currentQuery)
-    let result: [InvalidNumberItem]
-    if prepared.isEmpty {
-      result = base
-    } else {
-      result = base.filter { item in
-        let document: PreparedSearchDocument
-        if let cached = searchIndexes.invalid[item.id] {
-          document = cached
-        } else {
-          let built = Self.makeInvalidSearchDocument(for: item)
-          searchIndexes.invalid[item.id] = built
-          document = built
-        }
-
-        return document.matches(prepared)
+    let result = base.filter { item in
+      let document: PreparedSearchDocument
+      if let cached = searchIndexes.invalid[item.id] {
+        document = cached
+      } else {
+        let built = Self.makeInvalidSearchDocument(for: item)
+        searchIndexes.invalid[item.id] = built
+        document = built
       }
+
+      return document.matches(prepared)
     }
 
     invalidFilterCache = FilteredSliceCache(
@@ -1094,10 +1109,12 @@ final class ContactListViewModel {
 
     let prepared = PreparedSearchQuery(rawQuery: currentQuery)
     let visible: [CardPolishItem]
+    let cachedAll: [CardPolishItem]?
     if prepared.isEmpty {
       visible = cardPolishItems
+      cachedAll = nil
     } else {
-      visible = cardPolishItems.filter { item in
+      let filtered = cardPolishItems.filter { item in
         let document: PreparedSearchDocument
         if let cached = searchIndexes.polish[item.id] {
           document = cached
@@ -1109,6 +1126,8 @@ final class ContactListViewModel {
 
         return document.matches(prepared)
       }
+      visible = filtered
+      cachedAll = filtered
     }
 
     var ready: [CardPolishItem] = []
@@ -1124,7 +1143,7 @@ final class ContactListViewModel {
     let built = PartitionedSliceCache(
       query: currentQuery,
       version: currentVersion,
-      all: visible,
+      all: cachedAll,
       ready: ready,
       needsReview: needsReview
     )
@@ -1141,7 +1160,11 @@ final class ContactListViewModel {
   }
 
   private var visibleCardPolishItems: [CardPolishItem] {
-    return memoizedPolishSlices().all
+    if let cachedAll = memoizedPolishSlices().all {
+      return cachedAll
+    } else {
+      return cardPolishItems
+    }
   }
 
   var selectedCardPolishCount: Int {
@@ -1200,10 +1223,12 @@ final class ContactListViewModel {
 
     let prepared = PreparedSearchQuery(rawQuery: currentQuery)
     let visible: [IncompleteCardItem]
+    let cachedAll: [IncompleteCardItem]?
     if prepared.isEmpty {
       visible = incompleteCardItems
+      cachedAll = nil
     } else {
-      visible = incompleteCardItems.filter { item in
+      let filtered = incompleteCardItems.filter { item in
         let document: PreparedSearchDocument
         if let cached = searchIndexes.incomplete[item.id] {
           document = cached
@@ -1215,6 +1240,8 @@ final class ContactListViewModel {
 
         return document.matches(prepared)
       }
+      visible = filtered
+      cachedAll = filtered
     }
 
     var ready: [IncompleteCardItem] = []
@@ -1230,7 +1257,7 @@ final class ContactListViewModel {
     let built = PartitionedSliceCache(
       query: currentQuery,
       version: currentVersion,
-      all: visible,
+      all: cachedAll,
       ready: ready,
       needsReview: needsReview
     )
@@ -1247,7 +1274,11 @@ final class ContactListViewModel {
   }
 
   private var visibleIncompleteCardItems: [IncompleteCardItem] {
-    return memoizedIncompleteSlices().all
+    if let cachedAll = memoizedIncompleteSlices().all {
+      return cachedAll
+    } else {
+      return incompleteCardItems
+    }
   }
 
   var selectedIncompleteCardCount: Int {
@@ -1484,12 +1515,6 @@ final class ContactListViewModel {
       isUpdatingValidContactsInternally = true
       validContacts[validIndex].isChecked = true
       isUpdatingValidContactsInternally = false
-    }
-
-    if let cacheIndex = allValidContactsCache.firstIndex(where: { candidate in
-      return candidate.id == contact.id
-    }), !allValidContactsCache[cacheIndex].isChecked {
-      allValidContactsCache[cacheIndex].isChecked = true
     }
 
     isUpdatingSearchIndexesInternally = true
@@ -3209,7 +3234,6 @@ final class ContactListViewModel {
   }
 
   private func invalidateCachedContactsForContainerSwitch() {
-    allValidContactsCache = []
     explicitInvalidContactsCache = []
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
@@ -3403,7 +3427,6 @@ final class ContactListViewModel {
     precomputedInvalidItemsByID = [:]
     displayedTotalPhoneCount = 0
     displayedTotalContactCards = 0
-    allValidContactsCache = []
     explicitInvalidContactsCache = []
     nonExplicitContactsCache = []
     allUniqueDeviceContactsCache = []
@@ -3850,7 +3873,6 @@ final class ContactListViewModel {
       return
     }
 
-    allValidContactsCache = sortedValid
     explicitInvalidContactsCache = explicitInvalidContacts
     nonExplicitContactsCache = pendingNonExplicit
     allUniqueDeviceContactsCache = uniqueDeviceContacts
@@ -4269,7 +4291,7 @@ final class ContactListViewModel {
       return
     }
 
-    let cachedValid = allValidContactsCache
+    let cachedValid = validContacts
     let cachedExplicitInvalids = explicitInvalidContactsCache
     let cachedNonExplicit = nonExplicitContactsCache
     let cachedDeviceContacts = allUniqueDeviceContactsCache
@@ -4497,7 +4519,6 @@ final class ContactListViewModel {
 
       var refreshedValid = cachedValid
       applyLiveFormatChecks(to: &refreshedValid)
-      allValidContactsCache = refreshedValid
 
       var newItems = rawNewItems
       var unresolvedInvalids = rawUnresolvedInvalids
