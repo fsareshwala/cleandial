@@ -2640,7 +2640,7 @@ final class ContactListViewModel {
           userCardPolishChecksByID.removeValue(forKey: item.id)
         }
       } else {
-        recordedOriginals = originalContacts
+        recordedOriginals = []
       }
 
       let cardWord: String
@@ -2921,7 +2921,7 @@ final class ContactListViewModel {
           userFormatChecksByID.removeValue(forKey: contact.id)
         }
       } else {
-        recordedOriginals = originals
+        recordedOriginals = []
       }
 
       let numWord: String
@@ -2999,7 +2999,7 @@ final class ContactListViewModel {
           userCountryChecksByID.removeValue(forKey: item.id)
         }
       } else {
-        recordedOriginals = originals
+        recordedOriginals = []
       }
 
       let numWord: String

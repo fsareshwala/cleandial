@@ -38889,3 +38889,192 @@ struct MutationBusyReentrancyGuardTests {
     #expect(!viewModel.isBusy)
   }
 }
+
+@Suite("Ambiguous Partial Failure Undo Snapshot")
+struct AmbiguousPartialFailureUndoTests {
+  @MainActor
+  @Test func recordsEmptyUndoOnAmbiguousPartialFailure() async {
+    final class AmbiguousPartialFailureStore: ContactStoreProviding, @unchecked Sendable {
+      var records: [StreamedContactRecord] = []
+
+      func authorizationStatus() -> CNAuthorizationStatus {
+        return .authorized
+      }
+
+      func requestAccess() async throws -> Bool {
+        return true
+      }
+
+      func fetchContacts() -> AsyncStream<Contact> {
+        return AsyncStream { continuation in
+          continuation.finish()
+        }
+      }
+
+      func fetchContactRecords(
+        inContainer containerIdentifier: String?
+      ) -> AsyncStream<StreamedContactRecord> {
+        let snapshot = records
+        return AsyncStream { continuation in
+          for record in snapshot {
+            continuation.yield(record)
+          }
+
+          continuation.finish()
+        }
+      }
+
+      func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+        return SaveOperationResult(succeededCount: 1, failedCount: 1, succeededIdentifiers: [])
+      }
+
+      func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+        return SaveOperationResult(succeededCount: 1, failedCount: 1, succeededIdentifiers: [])
+      }
+
+      func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+        return SaveOperationResult(succeededCount: 1, failedCount: 1, succeededIdentifiers: [])
+      }
+
+      func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func mergeDuplicateGroups(
+        _ operations: [DuplicateMergeOperation]
+      ) async -> SaveOperationResult {
+        return .empty
+      }
+
+      func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
+        return nil
+      }
+
+      func captureDeletedSnapshots(for contacts: [CNContact]) async -> [DeletedContactUndoSnapshot] {
+        return []
+      }
+
+      func fetchGroupIdentifiers(
+        forContactIdentifiers identifiers: Set<String>
+      ) async -> [String: Set<String>] {
+        return [:]
+      }
+
+      func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+        return nil
+      }
+
+      func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+        return [:]
+      }
+
+      func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+        return .empty
+      }
+    }
+
+    let formatCardA = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "One",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550101")]
+    )
+    let formatCardB = makeTestCNContact(
+      givenName: "Blake",
+      familyName: "Two",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550102")]
+    )
+    let countryCardA = makeTestCNContact(
+      givenName: "Casey",
+      familyName: "Three",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "415-555-0103")]
+    )
+    let countryCardB = makeTestCNContact(
+      givenName: "Devon",
+      familyName: "Four",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "415-555-0104")]
+    )
+    let polishCardA = makeTestCNContact(
+      givenName: "  Ellis",
+      familyName: "Five",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0105")]
+    )
+    let polishCardB = makeTestCNContact(
+      givenName: "  Finley",
+      familyName: "Six",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0106")]
+    )
+
+    let store = AmbiguousPartialFailureStore()
+    store.records = [
+      .phoneEntry(
+        Contact(
+          deviceContact: formatCardA,
+          devicePhoneNumber: formatCardA.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: formatCardB,
+          devicePhoneNumber: formatCardB.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: countryCardA,
+          devicePhoneNumber: countryCardA.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: countryCardB,
+          devicePhoneNumber: countryCardB.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: polishCardA,
+          devicePhoneNumber: polishCardA.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+      .phoneEntry(
+        Contact(
+          deviceContact: polishCardB,
+          devicePhoneNumber: polishCardB.phoneNumbers[0],
+          defaultRegionCode: "US",
+          phoneNumberUtility: Contact.sharedPhoneNumberUtility
+        )
+      ),
+    ]
+
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    #expect(!viewModel.filteredContactsNeedingFormatting.isEmpty)
+    await viewModel.saveContacts()
+    #expect(viewModel.undoStack.isEmpty)
+
+    #expect(!viewModel.countryCodeItems.isEmpty)
+    await viewModel.saveCountryCodes()
+    #expect(viewModel.undoStack.isEmpty)
+
+    #expect(!viewModel.cardPolishItems.isEmpty)
+    await viewModel.saveCardPolish()
+    #expect(viewModel.undoStack.isEmpty)
+  }
+}
