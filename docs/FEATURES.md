@@ -272,7 +272,9 @@ and `CountryCatalog.swift`; section **Files** list additions.
     names (matching `previousFamilyName`-only `.person`, verified primary+phonetic pairs,
     phonetic-only or `.organization`-with-rep + nameless cards), no conflicts.
   - **Needs Review (unchecked):** name-only (decomposed unstructured, phonetic-only, or
-    `previousFamilyName`+`phoneticOrganizationName` `.person`), ambiguous bare digits, main vs.
+    `previousFamilyName`+`phoneticOrganizationName` `.person`), ambiguous bare digits (incl.
+    matching `isLocalMissingAreaCode` and multi-candidate `nat:` records matching `ContactMerger`),
+    main vs.
     extension (precedes shared email), org+person (primary/phonetic/nameless `.organization`,
     org-with-rep vs. `.person`, and `nickname`/`middleName`/`previousFamilyName`/`namePrefix`/
     `nameSuffix`-only person cards), given vs. surname mismatches, unverified primary vs.

@@ -1499,6 +1499,15 @@ enum DuplicateDetector {
             continue
           }
 
+          if pA.isLocalMissingAreaCode
+            || pB.isLocalMissingAreaCode
+            || pA.candidateE164s.count > 1
+            || pB.candidateE164s.count > 1
+          {
+            sawAmbiguousNationalMatch = true
+            continue
+          }
+
           return .matched
         }
 

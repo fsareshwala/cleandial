@@ -42248,4 +42248,87 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
     )
     #expect(overlappingResult == .extensionMismatch)
   }
+
+  @Test
+  func comparePhoneListsTreatsLocalOnlyAndMultiCandidateMatchesAsAmbiguous() {
+    let localA = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "raw:5550100#ext:",
+      e164Base: nil,
+      candidateE164s: [],
+      nationalDigits: nil,
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: true
+    )
+    let localB = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "raw:5550100#ext:",
+      e164Base: nil,
+      candidateE164s: [],
+      nationalDigits: nil,
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: true
+    )
+    #expect(DuplicateDetector.comparePhoneLists([localA], [localB]) == .ambiguousNationalMatch)
+
+    let multiA = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:2079460958#ext:",
+      e164Base: nil,
+      candidateE164s: ["+442079460958", "+12079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: false
+    )
+    let multiB = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:2079460958#ext:",
+      e164Base: nil,
+      candidateE164s: ["+442079460958", "+12079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: false
+    )
+    #expect(DuplicateDetector.comparePhoneLists([multiA], [multiB]) == .ambiguousNationalMatch)
+
+    let matchedA = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "+14155550100#ext:",
+      e164Base: "+14155550100",
+      candidateE164s: ["+14155550100"],
+      nationalDigits: "4155550100",
+      extensionDigits: "",
+      hasExplicitPlus: true
+    )
+    let matchedB = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "+14155550100#ext:",
+      e164Base: "+14155550100",
+      candidateE164s: ["+14155550100"],
+      nationalDigits: "4155550100",
+      extensionDigits: "",
+      hasExplicitPlus: true
+    )
+    #expect(DuplicateDetector.comparePhoneLists([localA, matchedA], [localB, matchedB]) == .matched)
+
+    let cardLocalA = CNMutableContact()
+    cardLocalA.givenName = "Alex"
+    cardLocalA.familyName = "Rivera"
+    cardLocalA.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "9123 4567"))
+    ]
+    let cardLocalB = CNMutableContact()
+    cardLocalB.givenName = "Alex"
+    cardLocalB.familyName = "Rivera"
+    cardLocalB.phoneNumbers = [
+      CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "9123 4567"))
+    ]
+    let localGroups = DuplicateDetector.detectGroups(
+      from: [cardLocalA.copy() as! CNContact, cardLocalB.copy() as! CNContact],
+      defaultRegionCode: "AU",
+      pinnedRegionCodes: ["SG"],
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    if let localGroup = localGroups.first {
+      #expect(localGroup.confidence == .needsReview)
+    }
+  }
 }
