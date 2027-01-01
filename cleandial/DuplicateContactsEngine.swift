@@ -3306,7 +3306,13 @@ enum ContactMerger {
       return stripped
         .split(whereSeparator: { $0.isWhitespace })
         .map { CountryCodeResolver.trimInvisibleAndWhitespace(String($0)) }
-        .filter { !$0.isEmpty }
+        .filter { token in
+          if token.isEmpty {
+            return false
+          } else {
+            return true
+          }
+        }
         .joined(separator: " ")
     }
 
