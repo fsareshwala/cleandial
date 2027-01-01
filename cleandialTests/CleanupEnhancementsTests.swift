@@ -42605,4 +42605,40 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
       #expect(unwrappedFormatted.contains("123"))
     }
   }
+
+  @Test
+  func rawGroupingMatchesParenthesizedAndBracketedTrunkZeroPrefix() {
+    // Trunk-zero stripped input matches parenthesized/bracketed national format.
+    #expect(
+      CountryCodeResolver.rawGroupingMatchesNationalFormat(
+        rawGroups: [2, 4, 4],
+        nationalFormatted: "(020) 7946 0958"
+      )
+    )
+    #expect(
+      CountryCodeResolver.rawGroupingMatchesNationalFormat(
+        rawGroups: [2, 4, 4],
+        nationalFormatted: "[020] 7946 0958"
+      )
+    )
+    #expect(
+      CountryCodeResolver.rawGroupingMatchesNationalFormat(
+        rawGroups: [3, 4, 4],
+        nationalFormatted: "(020) 7946 0958"
+      )
+    )
+    // Non-trunk parenthesized format must not loosen the leading-digit length check.
+    #expect(
+      !CountryCodeResolver.rawGroupingMatchesNationalFormat(
+        rawGroups: [2, 3, 4],
+        nationalFormatted: "(202) 555-0100"
+      )
+    )
+    #expect(
+      !CountryCodeResolver.rawGroupingMatchesNationalFormat(
+        rawGroups: [2, 4, 3],
+        nationalFormatted: "(020) 7946 0958"
+      )
+    )
+  }
 }

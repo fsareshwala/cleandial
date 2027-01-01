@@ -6362,7 +6362,7 @@ enum CountryCodeResolver {
     return nil
   }
 
-  private static func rawGroupingMatchesNationalFormat(
+  static func rawGroupingMatchesNationalFormat(
     rawGroups: [Int],
     nationalFormatted: String
   ) -> Bool {
@@ -6372,9 +6372,27 @@ enum CountryCodeResolver {
     }
 
     // Handle national formats that prepend a trunk '0' to the first group (e.g., IN "097270 72587"
-    // groups [6, 5] vs user-typed "97270 72587" groups [5, 5]) or a separate leading '0'/'1' group.
+    // groups [6, 5] vs user-typed "97270 72587" groups [5, 5], or "(020) 7946 0958" groups
+    // [3, 4, 4] vs "20 7946 0958" groups [2, 4, 4]) or a separate leading '0'/'1' group.
     let trimmedNational = nationalFormatted.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmedNational.hasPrefix("0"), nationalGroups.count == rawGroups.count,
+    let hasLeadingTrunkZero: Bool
+    if let firstNonBracket = trimmedNational.first(where: { char in
+      if char == "(" || char == "[" || char.isWhitespace {
+        return false
+      } else {
+        return true
+      }
+    }) {
+      if firstNonBracket == "0" {
+        hasLeadingTrunkZero = true
+      } else {
+        hasLeadingTrunkZero = false
+      }
+    } else {
+      hasLeadingTrunkZero = false
+    }
+
+    if hasLeadingTrunkZero, nationalGroups.count == rawGroups.count,
       let firstNat = nationalGroups.first, let firstRaw = rawGroups.first,
       firstNat == firstRaw + 1
     {
