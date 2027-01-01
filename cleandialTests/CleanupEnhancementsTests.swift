@@ -28606,6 +28606,45 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  func splitNumbersClearsEmptyAndWhitespaceLabelsToNilWhilePreservingValidLabel() throws {
+    let cases: [(inputLabel: String?, expectedLabel: String?)] = [
+      (inputLabel: "", expectedLabel: nil),
+      (inputLabel: "   ", expectedLabel: nil),
+      (inputLabel: nil, expectedLabel: nil),
+      (inputLabel: CNLabelPhoneNumberMobile, expectedLabel: CNLabelPhoneNumberMobile),
+    ]
+
+    for testCase in cases {
+      let card = makeTestCNContact(
+        givenName: "Ada",
+        familyName: "Lovelace",
+        phones: [
+          (label: testCase.inputLabel, value: "+14155550111 / +14155550122"),
+        ]
+      )
+      let contact = try #require(makePhoneContacts(from: card).first)
+      let item = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty
+      )
+      guard case .splitNumbers(let splitNumbers) = item.repairAction else {
+        Issue.record("Expected splitNumbers repair action")
+        return
+      }
+
+      #expect(splitNumbers == ["+1 415-555-0111", "+1 415-555-0122"])
+      let repaired = try #require(
+        InvalidNumberAnalyzer.makeRepairedContact(for: item, defaultRegionCode: "US")
+      )
+      #expect(repaired.phoneNumbers.count == 2)
+      #expect(repaired.phoneNumbers[0].label == testCase.expectedLabel)
+      #expect(repaired.phoneNumbers[1].label == testCase.expectedLabel)
+    }
+  }
+
+  @Test
   func contactScanCacheRequiresMatchingRegionForExplicitPlusParses() throws {
     let sharedCC = "+1 310-1234"
     let cardA = makeTestCNContact(

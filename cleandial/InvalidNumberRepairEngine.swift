@@ -224,7 +224,7 @@ enum InvalidNumberAnalyzer {
       }
 
       let splitLabel: String?
-      if let rawLabel = originalLabeled.label, !rawLabel.isEmpty {
+      if let rawLabel = originalLabeled.label {
         let cleaned = CountryCodeResolver.cleanEmailOrURLString(rawLabel)
         if cleaned.isEmpty {
           splitLabel = nil
@@ -232,7 +232,7 @@ enum InvalidNumberAnalyzer {
           splitLabel = cleaned
         }
       } else {
-        splitLabel = originalLabeled.label
+        splitLabel = nil
       }
 
       mutable.phoneNumbers[targetIndex] = originalLabeled.settingLabel(
