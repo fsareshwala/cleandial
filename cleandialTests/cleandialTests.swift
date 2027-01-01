@@ -3385,6 +3385,23 @@ struct CountryCodeInferenceTests {
     #expect(mixedCache.count == 3)
   }
 
+  @Test func isSimpleLiteralIDDPrefixAcceptsOnlyPlainDigitPrefixes() {
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("00"))
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("011"))
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("0011"))
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("810"))
+
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("0") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("00|011") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("01[2-9]") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("(00)?") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("00\\d") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("8~10") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("00+") == false)
+    #expect(CountryCodeResolver.isSimpleLiteralIDDPrefix("00*") == false)
+  }
+
   @Test func compatibleOverrideRegionCodesCachesExistingIntlIDDProbesWithParity() {
     let utility = Contact.sharedPhoneNumberUtility
     let cases: [

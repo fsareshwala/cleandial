@@ -205,18 +205,18 @@ struct AddressBookCountryProfile: Sendable {
     return Set(extractEmailTLDByRegion(from: deviceContact).keys)
   }
 
+  // Generic / repurposed ccTLDs that do not reliably indicate geographic residence.
+  private static let genericEmailCCs: Set<String> = [
+    "AI", "CC", "CO", "FM", "GG", "IO", "LA", "LY", "ME", "MS",
+    "NU", "PW", "SC", "SH", "SO", "TK", "TO", "TV", "VC", "WS",
+  ]
+
   /// Maps each inferred ISO 3166-1 alpha-2 region from non-generic email ccTLDs on `deviceContact`
   /// to the actual lowercase TLD suffix matched (preserving `.uk` for `GB` instead of `.gb`).
   static func extractEmailTLDByRegion(from deviceContact: CNContact) -> [String: String] {
     guard deviceContact.isKeyAvailable(CNContactEmailAddressesKey) else {
       return [:]
     }
-
-    // Generic / repurposed ccTLDs that do not reliably indicate geographic residence.
-    let genericCCs: Set<String> = [
-      "AI", "CC", "CO", "FM", "GG", "IO", "LA", "LY", "ME", "MS",
-      "NU", "PW", "SC", "SH", "SO", "TK", "TO", "TV", "VC", "WS",
-    ]
 
     var tldByRegion: [String: String] = [:]
     for labeledEmail in deviceContact.emailAddresses {
@@ -233,7 +233,9 @@ struct AddressBookCountryProfile: Sendable {
       let tld = String(domain[domain.index(after: dotIndex)...]).uppercased()
       if tld == "UK" {
         tldByRegion["GB"] = "uk"
-      } else if tld.count == 2 && !genericCCs.contains(tld) && CountryCatalog.option(for: tld) != nil
+      } else if tld.count == 2
+        && !Self.genericEmailCCs.contains(tld)
+        && CountryCatalog.option(for: tld) != nil
       {
         if tldByRegion[tld] == nil {
           tldByRegion[tld] = tld.lowercased()
@@ -1180,6 +1182,12 @@ enum CountryCodeResolver {
     return trimInvisibleAndWhitespace(stripNonJoinerInvisibleFormatScalars(raw))
   }
 
+  private static let slashAndSpaceSet: CharacterSet = {
+    var set = CharacterSet.whitespacesAndNewlines
+    set.insert(charactersIn: "/")
+    return set
+  }()
+
   /// Returns a lowercased, slash-trimmed canonical URL key when `raw` contains at least one
   /// visible non-slash character after stripping non-joiner invisible format scalars, or `nil`
   /// when `raw` is empty, whitespace/invisible-only, or slash-only (e.g. `"/"`, `"/\u{200E}/"`).
@@ -1189,8 +1197,6 @@ enum CountryCodeResolver {
       return nil
     }
 
-    var slashAndSpaceSet = CharacterSet.whitespacesAndNewlines
-    slashAndSpaceSet.insert(charactersIn: "/")
     let key = cleanEmailOrURLString(
       cleaned.lowercased().trimmingCharacters(in: slashAndSpaceSet)
     )
@@ -1885,6 +1891,25 @@ enum CountryCodeResolver {
             let pattern = phoneNumberUtility.metadata(for: iddRegion)?.internationalPrefix,
             !pattern.isEmpty
           else {
+            continue
+          }
+
+          if isSimpleLiteralIDDPrefix(pattern) {
+            if pattern.count <= maxIDDLength && rawBodyDigits.hasPrefix(pattern) {
+              let afterIDD = String(rawBodyDigits.dropFirst(pattern.count))
+              if !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) {
+                let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
+                if let subscriber = resolvePostTrunkSubscriberDigits(
+                  from: postCCDigits,
+                  for: parsed,
+                  targetRegions: targetRegions,
+                  phoneNumberUtility: phoneNumberUtility
+                ) {
+                  return subscriber
+                }
+              }
+            }
+
             continue
           }
 
@@ -5221,6 +5246,22 @@ enum CountryCodeResolver {
     )
   }
 
+  /// Returns `true` when `pattern` consists solely of at least 2 ASCII decimal digits (e.g.,
+  /// `"00"`, `"011"`, `"0011"`, `"810"`), allowing direct prefix checks without querying a regex.
+  static func isSimpleLiteralIDDPrefix(_ pattern: String) -> Bool {
+    guard pattern.utf8.count >= 2 else {
+      return false
+    }
+
+    for byte in pattern.utf8 {
+      if byte < 48 || byte > 57 {
+        return false
+      }
+    }
+
+    return true
+  }
+
   private static func strippedIDDPrefix(
     from rawDigits: String,
     ccDigits: String,
@@ -5239,39 +5280,57 @@ enum CountryCodeResolver {
       let pattern = phoneNumberUtility.metadata(for: regionCode)?.internationalPrefix,
       !pattern.isEmpty
     {
-      let shouldCheckIDDPrefixes: Bool
-      if let anchoredRegex = cachedRegex(pattern: "^(?:\(pattern))") {
-        let nsRange = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
-        if anchoredRegex.firstMatch(in: rawDigits, options: [], range: nsRange) == nil {
-          shouldCheckIDDPrefixes = false
+      if isSimpleLiteralIDDPrefix(pattern) {
+        if pattern.count <= maxIDDLength && rawDigits.hasPrefix(pattern) {
+          let afterIDD = String(rawDigits.dropFirst(pattern.count))
+          if !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) {
+            let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
+            if matchesNationalDigitsAfterOptionalTrunkPrefix(
+              postCCDigits,
+              nationalDigits: nationalDigits,
+              callingCode: callingCode,
+              regionCode: regionCode,
+              phoneNumberUtility: phoneNumberUtility
+            ) {
+              return pattern
+            }
+          }
+        }
+      } else {
+        let shouldCheckIDDPrefixes: Bool
+        if let anchoredRegex = cachedRegex(pattern: "^(?:\(pattern))") {
+          let nsRange = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
+          if anchoredRegex.firstMatch(in: rawDigits, options: [], range: nsRange) == nil {
+            shouldCheckIDDPrefixes = false
+          } else {
+            shouldCheckIDDPrefixes = true
+          }
         } else {
           shouldCheckIDDPrefixes = true
         }
-      } else {
-        shouldCheckIDDPrefixes = true
-      }
 
-      if shouldCheckIDDPrefixes {
-        for iddLen in 2...maxIDDLength {
-          let prefix = String(rawDigits.prefix(iddLen))
-          guard matchesEntirePattern(pattern, in: prefix) else {
-            continue
-          }
+        if shouldCheckIDDPrefixes {
+          for iddLen in 2...maxIDDLength {
+            let prefix = String(rawDigits.prefix(iddLen))
+            guard matchesEntirePattern(pattern, in: prefix) else {
+              continue
+            }
 
-          let afterIDD = String(rawDigits.dropFirst(iddLen))
-          guard !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) else {
-            continue
-          }
+            let afterIDD = String(rawDigits.dropFirst(iddLen))
+            guard !afterIDD.hasPrefix("0") && afterIDD.hasPrefix(ccDigits) else {
+              continue
+            }
 
-          let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
-          if matchesNationalDigitsAfterOptionalTrunkPrefix(
-            postCCDigits,
-            nationalDigits: nationalDigits,
-            callingCode: callingCode,
-            regionCode: regionCode,
-            phoneNumberUtility: phoneNumberUtility
-          ) {
-            return prefix
+            let postCCDigits = String(afterIDD.dropFirst(ccDigits.count))
+            if matchesNationalDigitsAfterOptionalTrunkPrefix(
+              postCCDigits,
+              nationalDigits: nationalDigits,
+              callingCode: callingCode,
+              regionCode: regionCode,
+              phoneNumberUtility: phoneNumberUtility
+            ) {
+              return prefix
+            }
           }
         }
       }
