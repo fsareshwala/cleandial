@@ -2686,7 +2686,7 @@ struct CountryCodeInferenceTests {
   }
 
   @Test func swallowedExplicitRecognizedIDDProbeCacheMatchesUncached() {
-    let utility = PhoneNumberUtility()
+    let utility = Contact.sharedPhoneNumberUtility
     let regions = ["US", "CA", "GB", "JE", "AU", "DE", "FR", "JP", "KE", "001", "ZZ"]
 
     let testCases: [(raw: String, digits: String, groups: [Int], defaultRegion: String)] = [
@@ -2829,6 +2829,99 @@ struct CountryCodeInferenceTests {
         explicitPlusProbeCache: &unknownRegionCache
       )
       #expect(unknownRegionCache.isEmpty)
+    }
+  }
+
+  @Test func evaluateStrictOverrideParseGroupAlignmentMatchesPrecomputedStrippedIDD() {
+    let utility = Contact.sharedPhoneNumberUtility
+
+    let parityCases: [
+      (
+        raw: String,
+        digits: String,
+        groups: [Int],
+        region: String,
+        precomputed: CountryCodeResolver.StrippedIDDPrefixOutcome
+      )
+    ] = [
+      (
+        raw: "011 44 20 7946 0958",
+        digits: "011442079460958",
+        groups: [3, 2, 2, 4, 4],
+        region: "GB",
+        precomputed: .stripped("011")
+      ),
+      (
+        raw: "00 44 20 7946 0958",
+        digits: "00442079460958",
+        groups: [2, 2, 2, 4, 4],
+        region: "GB",
+        precomputed: .stripped("00")
+      ),
+      (
+        raw: "0011 44 20 7946 0958",
+        digits: "0011442079460958",
+        groups: [4, 2, 2, 4, 4],
+        region: "GB",
+        precomputed: .stripped("0011")
+      ),
+      (
+        raw: "810 44 20 7946 0958",
+        digits: "810442079460958",
+        groups: [3, 2, 2, 4, 4],
+        region: "GB",
+        precomputed: .stripped("810")
+      ),
+      (
+        raw: "415 555 0100",
+        digits: "4155550100",
+        groups: [3, 3, 4],
+        region: "US",
+        precomputed: .none
+      ),
+      (
+        raw: "020 7946 0958",
+        digits: "02079460958",
+        groups: [3, 4, 4],
+        region: "GB",
+        precomputed: .none
+      ),
+    ]
+
+    for testCase in parityCases {
+      guard
+        let option = CountryCatalog.option(for: testCase.region),
+        let parsed = try? utility.parse(
+          testCase.raw,
+          withRegion: testCase.region,
+          ignoreType: false
+        )
+      else {
+        continue
+      }
+
+      let unprecomputed = CountryCodeResolver.evaluateStrictOverrideParseGroupAlignment(
+        parsed,
+        option: option,
+        rawInput: testCase.raw,
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        hasLeadingBracketedGroup: false,
+        phoneNumberUtility: utility
+      )
+      let precomputed = CountryCodeResolver.evaluateStrictOverrideParseGroupAlignment(
+        parsed,
+        option: option,
+        rawInput: testCase.raw,
+        rawDigits: testCase.digits,
+        rawGroups: testCase.groups,
+        hasLeadingBracketedGroup: false,
+        precomputedStrippedIDD: testCase.precomputed,
+        phoneNumberUtility: utility
+      )
+      #expect(precomputed.isAligned == unprecomputed.isAligned)
+      #expect(precomputed.didStripIDD == unprecomputed.didStripIDD)
+      #expect(precomputed.didStripEmbeddedCC == unprecomputed.didStripEmbeddedCC)
     }
   }
 }

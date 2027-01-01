@@ -2699,6 +2699,7 @@ enum CountryCodeResolver {
           rawDigits: rawDigits,
           rawGroups: rawGroups,
           hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+          precomputedStrippedIDD: strictResult.strippedIDDOutcome,
           phoneNumberUtility: phoneNumberUtility
         )
       {
@@ -3126,6 +3127,7 @@ enum CountryCodeResolver {
         rawDigits: rawDigits,
         rawGroups: rawGroups,
         hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+        precomputedStrippedIDD: parseResult.strippedIDDOutcome,
         phoneNumberUtility: phoneNumberUtility
       )
       guard alignment.isAligned else {
@@ -4002,6 +4004,12 @@ enum CountryCodeResolver {
     return prefixCandidates
   }
 
+  enum StrippedIDDPrefixOutcome: Equatable {
+    case notComputed
+    case none
+    case stripped(String)
+  }
+
   struct ExplicitPlusIDDProbeResult {
     let parsed: PhoneNumber
     let isValid: Bool
@@ -4019,6 +4027,7 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility
   ) -> Bool {
     var unusedCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    var unusedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed
     return checkSwallowedExplicitRecognizedIDD(
       parsed,
       regionCode: regionCode,
@@ -4030,7 +4039,8 @@ enum CountryCodeResolver {
       precomputedPrefixCandidates: precomputedPrefixCandidates,
       phoneNumberUtility: phoneNumberUtility,
       useExplicitPlusProbeCache: false,
-      explicitPlusProbeCache: &unusedCache
+      explicitPlusProbeCache: &unusedCache,
+      strippedIDDOutcome: &unusedStrippedIDD
     )
   }
 
@@ -4046,6 +4056,7 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility,
     explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
   ) -> Bool {
+    var unusedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed
     return checkSwallowedExplicitRecognizedIDD(
       parsed,
       regionCode: regionCode,
@@ -4057,7 +4068,8 @@ enum CountryCodeResolver {
       precomputedPrefixCandidates: precomputedPrefixCandidates,
       phoneNumberUtility: phoneNumberUtility,
       useExplicitPlusProbeCache: true,
-      explicitPlusProbeCache: &explicitPlusProbeCache
+      explicitPlusProbeCache: &explicitPlusProbeCache,
+      strippedIDDOutcome: &unusedStrippedIDD
     )
   }
 
@@ -4072,7 +4084,8 @@ enum CountryCodeResolver {
     precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility,
     useExplicitPlusProbeCache: Bool,
-    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
+    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
+    strippedIDDOutcome: inout StrippedIDDPrefixOutcome
   ) -> Bool {
     let resolvedHasLeadingBracketedGroup: Bool
     if let hasLeadingBracketedGroup {
@@ -4110,15 +4123,18 @@ enum CountryCodeResolver {
 
     let ccDigits = String(parsed.countryCode)
     let nationalDigits = parsed.adjustedNationalNumber()
-    if strippedIDDPrefix(
+    if let matchedIDDPrefix = strippedIDDPrefix(
       from: rawDigits,
       ccDigits: ccDigits,
       nationalDigits: nationalDigits,
       callingCode: parsed.countryCode,
       regionCode: regionCode,
       phoneNumberUtility: phoneNumberUtility
-    ) != nil {
+    ) {
+      strippedIDDOutcome = .stripped(matchedIDDPrefix)
       return false
+    } else {
+      strippedIDDOutcome = .none
     }
 
     let nationalFormatted = phoneNumberUtility.format(parsed, toType: .national)
@@ -4232,6 +4248,7 @@ enum CountryCodeResolver {
     let parsed: PhoneNumber
     let subscriberDigits: String?
     let didStripEmbeddedCC: Bool?
+    let strippedIDDOutcome: StrippedIDDPrefixOutcome
   }
 
   private struct EvaluatedTerritoryEntry {
@@ -4287,6 +4304,7 @@ enum CountryCodeResolver {
         return nil
       }
 
+      var strippedIDDOutcome: StrippedIDDPrefixOutcome = .notComputed
       if let subscriberDigits = resolveUnfabricatedNonPlusSubscriberDigits(
         from: rawDigits,
         for: direct,
@@ -4306,17 +4324,28 @@ enum CountryCodeResolver {
           precomputedPrefixCandidates: swallowedIDDPrefixCandidates,
           phoneNumberUtility: phoneNumberUtility,
           useExplicitPlusProbeCache: useExplicitPlusProbeCache,
-          explicitPlusProbeCache: &explicitPlusProbeCache
+          explicitPlusProbeCache: &explicitPlusProbeCache,
+          strippedIDDOutcome: &strippedIDDOutcome
         )
       {
         if !passesCheapFilter {
           return nil
         }
 
+        // Only reuse strippedIDDOutcome downstream when direct.countryCode matches
+        // option.callingCode so all five strippedIDDPrefix arguments are identical.
+        let reusableStrippedIDD: StrippedIDDPrefixOutcome
+        if direct.countryCode == option.callingCode {
+          reusableStrippedIDD = strippedIDDOutcome
+        } else {
+          reusableStrippedIDD = .notComputed
+        }
+
         return TerritoryParseCandidate(
           parsed: direct,
           subscriberDigits: subscriberDigits,
-          didStripEmbeddedCC: nil
+          didStripEmbeddedCC: nil,
+          strippedIDDOutcome: reusableStrippedIDD
         )
       }
     }
@@ -4369,7 +4398,8 @@ enum CountryCodeResolver {
     return TerritoryParseCandidate(
       parsed: embeddedParsed,
       subscriberDigits: nil,
-      didStripEmbeddedCC: true
+      didStripEmbeddedCC: true,
+      strippedIDDOutcome: .notComputed
     )
   }
 
@@ -4604,13 +4634,14 @@ enum CountryCodeResolver {
     return nil
   }
 
-  private static func evaluateStrictOverrideParseGroupAlignment(
+  static func evaluateStrictOverrideParseGroupAlignment(
     _ parsed: PhoneNumber,
     option: CountryOption,
     rawInput: String,
     rawDigits: String,
     rawGroups: [Int],
     hasLeadingBracketedGroup: Bool? = nil,
+    precomputedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> (isAligned: Bool, didStripIDD: Bool, didStripEmbeddedCC: Bool?) {
     let ccDigits = String(option.callingCode)
@@ -4622,14 +4653,24 @@ enum CountryCodeResolver {
       resolvedHasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(rawInput)
     }
 
-    if let iddPrefix = strippedIDDPrefix(
-      from: rawDigits,
-      ccDigits: ccDigits,
-      nationalDigits: nationalDigits,
-      callingCode: option.callingCode,
-      regionCode: option.regionCode,
-      phoneNumberUtility: phoneNumberUtility
-    ) {
+    let iddPrefix: String?
+    switch precomputedStrippedIDD {
+    case .notComputed:
+      iddPrefix = strippedIDDPrefix(
+        from: rawDigits,
+        ccDigits: ccDigits,
+        nationalDigits: nationalDigits,
+        callingCode: option.callingCode,
+        regionCode: option.regionCode,
+        phoneNumberUtility: phoneNumberUtility
+      )
+    case .none:
+      iddPrefix = nil
+    case .stripped(let prefix):
+      iddPrefix = prefix
+    }
+
+    if let iddPrefix {
       if resolvedHasLeadingBracketedGroup {
         return (isAligned: false, didStripIDD: true, didStripEmbeddedCC: nil)
       }
@@ -4688,6 +4729,7 @@ enum CountryCodeResolver {
     rawDigits: String,
     rawGroups: [Int],
     hasLeadingBracketedGroup: Bool? = nil,
+    precomputedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Bool {
     return evaluateStrictOverrideParseGroupAlignment(
@@ -4697,6 +4739,7 @@ enum CountryCodeResolver {
       rawDigits: rawDigits,
       rawGroups: rawGroups,
       hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      precomputedStrippedIDD: precomputedStrippedIDD,
       phoneNumberUtility: phoneNumberUtility
     ).isAligned
   }
@@ -5224,6 +5267,7 @@ enum CountryCodeResolver {
           rawDigits: rawDigits,
           rawGroups: rawGroups,
           hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+          precomputedStrippedIDD: parseResult.strippedIDDOutcome,
           phoneNumberUtility: phoneNumberUtility
         )
       else {
