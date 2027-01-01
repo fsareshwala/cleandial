@@ -40021,3 +40021,101 @@ struct PruneSavedSelectionsDuplicateIDsTests {
     #expect(viewModel.hasCompletedInitialLoad)
   }
 }
+
+@Suite("Unified Fallback Constituent Isolation")
+struct UnifiedFallbackConstituentIsolationTests {
+  private final class FakeUnifiedContact: CNContact {
+    private let customID: String
+    private let customGivenName: String
+    private let linkedIDs: Set<String>
+    private let customThumbnail: Data?
+
+    init(
+      identifier: String,
+      givenName: String,
+      linkedIDs: Set<String> = [],
+      thumbnailData: Data? = nil
+    ) {
+      self.customID = identifier
+      self.customGivenName = givenName
+      self.linkedIDs = linkedIDs
+      self.customThumbnail = thumbnailData
+      super.init()
+    }
+
+    required init?(coder: NSCoder) {
+      fatalError("init(coder:) has not been implemented")
+    }
+
+    override var identifier: String {
+      return customID
+    }
+
+    override var givenName: String {
+      return customGivenName
+    }
+
+    override var thumbnailImageData: Data? {
+      return customThumbnail
+    }
+
+    override func isKeyAvailable(_ key: String) -> Bool {
+      if key == CNContactThumbnailImageDataKey {
+        return true
+      }
+
+      if key == CNContactGivenNameKey || key == CNContactIdentifierKey {
+        return true
+      }
+
+      return false
+    }
+
+    override func isUnifiedWithContact(withIdentifier contactIdentifier: String) -> Bool {
+      return linkedIDs.contains(contactIdentifier)
+    }
+  }
+
+  @Test func fetchStoredContactsWithProvenancePreservesNonUnifiedConstituent() {
+    let constituentC1 = FakeUnifiedContact(
+      identifier: "C1",
+      givenName: "Constituent"
+    )
+    let unifiedU = FakeUnifiedContact(
+      identifier: "C1",
+      givenName: "UnifiedCard",
+      linkedIDs: ["U"]
+    )
+
+    let singleRemaining = ContactStoreService.fetchStoredContactsWithProvenance(
+      withIdentifiers: ["C1", "U"],
+      keysToFetch: [CNContactIdentifierKey as any CNKeyDescriptor],
+      fetchNonUnified: { _, _ in
+        return [constituentC1]
+      },
+      fetchUnified: { _, _ in
+        return [unifiedU]
+      }
+    )
+    #expect(singleRemaining.contactsByID["C1"]?.givenName == "Constituent")
+    #expect(singleRemaining.contactsByID["U"]?.givenName == "UnifiedCard")
+    #expect(singleRemaining.potentiallyUnifiedIDs?.contains("C1") == false)
+    #expect(singleRemaining.potentiallyUnifiedIDs?.contains("U") == true)
+
+    let multiRemaining = ContactStoreService.fetchStoredContactsWithProvenance(
+      withIdentifiers: ["C1", "U", "MISSING"],
+      keysToFetch: [CNContactIdentifierKey as any CNKeyDescriptor],
+      fetchNonUnified: { _, _ in
+        return [constituentC1]
+      },
+      fetchUnified: { _, _ in
+        return [unifiedU]
+      }
+    )
+    #expect(multiRemaining.contactsByID["C1"]?.givenName == "Constituent")
+    #expect(multiRemaining.contactsByID["U"]?.givenName == "UnifiedCard")
+    #expect(multiRemaining.contactsByID["MISSING"] == nil)
+    #expect(multiRemaining.potentiallyUnifiedIDs?.contains("C1") == false)
+    #expect(multiRemaining.potentiallyUnifiedIDs?.contains("U") == true)
+  }
+}

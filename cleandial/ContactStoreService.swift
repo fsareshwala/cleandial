@@ -3624,10 +3624,13 @@ struct ContactStoreService: ContactStoreProviding {
         }
 
         if !remainingIDs.isEmpty {
+          let remainingIDSet = Set(remainingIDs)
           let unifiedContacts = fetchUnified(remainingIDs, keysToFetch)
           for contact in unifiedContacts {
-            results[contact.identifier] = contact
-            potentiallyUnifiedIDs.insert(contact.identifier)
+            if results[contact.identifier] == nil && remainingIDSet.contains(contact.identifier) {
+              results[contact.identifier] = contact
+              potentiallyUnifiedIDs.insert(contact.identifier)
+            }
           }
 
           if remainingIDs.count == 1 && unifiedContacts.count == 1 {
