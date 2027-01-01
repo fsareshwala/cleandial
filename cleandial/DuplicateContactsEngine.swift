@@ -4117,9 +4117,59 @@ enum ContactMerger {
     )
     typealias FoldedDonorPhoneticFields = (given: String, middle: String, family: String)
 
+    struct FoldedMergedPersonFields {
+      let rawGiven: String
+      let rawMiddle: String
+      let rawFamily: String
+      let prefix: String
+      let given: String
+      let middle: String
+      let family: String
+      let suffix: String
+      let prevFamily: String
+      let nickname: String
+    }
+
     var donorPersonFieldsCache: [String: FoldedDonorPersonFields] = [:]
     var donorPhoneticFieldsCache: [String: FoldedDonorPhoneticFields] = [:]
     var donorPhoneticOrgCache: [String: String] = [:]
+    var cachedMergedPersonFields: FoldedMergedPersonFields?
+
+    func invalidateMergedPersonFieldsCache() {
+      cachedMergedPersonFields = nil
+    }
+
+    func foldedMergedPersonFields() -> FoldedMergedPersonFields {
+      if let cached = cachedMergedPersonFields {
+        return cached
+      }
+
+      let rawGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
+      let rawMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
+      let rawFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
+      let computed = FoldedMergedPersonFields(
+        rawGiven: rawGiven,
+        rawMiddle: rawMiddle,
+        rawFamily: rawFamily,
+        prefix: foldPersonComparisonToken(
+          mergedPersonString(key: CNContactNamePrefixKey) { $0.namePrefix }
+        ),
+        given: foldPersonComparisonToken(rawGiven),
+        middle: foldPersonComparisonToken(rawMiddle),
+        family: foldPersonComparisonToken(rawFamily),
+        suffix: foldPersonComparisonToken(
+          mergedPersonString(key: CNContactNameSuffixKey) { $0.nameSuffix }
+        ),
+        prevFamily: foldPersonComparisonToken(
+          mergedPersonString(key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
+        ),
+        nickname: foldPersonComparisonToken(
+          mergedPersonString(key: CNContactNicknameKey) { $0.nickname }
+        )
+      )
+      cachedMergedPersonFields = computed
+      return computed
+    }
 
     func foldedDonorPersonFields(for donor: CNContact) -> FoldedDonorPersonFields {
       if let cached = donorPersonFieldsCache[donor.identifier] {
@@ -4247,24 +4297,17 @@ enum ContactMerger {
         return true
       }
 
-      let rawTGiven = mergedPersonString(key: CNContactGivenNameKey) { $0.givenName }
-      let rawTMiddle = mergedPersonString(key: CNContactMiddleNameKey) { $0.middleName }
-      let rawTFamily = mergedPersonString(key: CNContactFamilyNameKey) { $0.familyName }
-      let tPrefix = foldPersonComparisonToken(
-        mergedPersonString(key: CNContactNamePrefixKey) { $0.namePrefix }
-      )
-      let tGiven = foldPersonComparisonToken(rawTGiven)
-      let tMiddle = foldPersonComparisonToken(rawTMiddle)
-      let tFamily = foldPersonComparisonToken(rawTFamily)
-      let tSuffix = foldPersonComparisonToken(
-        mergedPersonString(key: CNContactNameSuffixKey) { $0.nameSuffix }
-      )
-      let tPrevFamily = foldPersonComparisonToken(
-        mergedPersonString(key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
-      )
-      let tNickname = foldPersonComparisonToken(
-        mergedPersonString(key: CNContactNicknameKey) { $0.nickname }
-      )
+      let tFields = foldedMergedPersonFields()
+      let rawTGiven = tFields.rawGiven
+      let rawTMiddle = tFields.rawMiddle
+      let rawTFamily = tFields.rawFamily
+      let tPrefix = tFields.prefix
+      let tGiven = tFields.given
+      let tMiddle = tFields.middle
+      let tFamily = tFields.family
+      let tSuffix = tFields.suffix
+      let tPrevFamily = tFields.prevFamily
+      let tNickname = tFields.nickname
 
       let dFields = foldedDonorPersonFields(for: donor)
       let rawDGiven = dFields.rawGiven
@@ -4807,12 +4850,14 @@ enum ContactMerger {
 
       if !current.isEmpty {
         setter(merged, "")
+        invalidateMergedPersonFieldsCache()
       }
 
       for donor in donors where donor.isKeyAvailable(key) && isDonorPersonNameCompatible(donor) {
         let candidate = CountryCodeResolver.trimInvisibleAndWhitespace(getter(donor))
         if !candidate.isEmpty {
           setter(merged, candidate)
+          invalidateMergedPersonFieldsCache()
           recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           return
@@ -4881,6 +4926,7 @@ enum ContactMerger {
       && !merged.givenName.isEmpty
     {
       merged.givenName = ""
+      invalidateMergedPersonFieldsCache()
     }
 
     if survivor.isKeyAvailable(CNContactMiddleNameKey)
@@ -4889,6 +4935,7 @@ enum ContactMerger {
       && !merged.middleName.isEmpty
     {
       merged.middleName = ""
+      invalidateMergedPersonFieldsCache()
     }
 
     if survivor.isKeyAvailable(CNContactFamilyNameKey)
@@ -4897,6 +4944,7 @@ enum ContactMerger {
       && !merged.familyName.isEmpty
     {
       merged.familyName = ""
+      invalidateMergedPersonFieldsCache()
     }
 
     if phoneticPersonAnchorCard != nil {
@@ -4987,6 +5035,7 @@ enum ContactMerger {
           }
 
           setter(merged, candidate)
+          invalidateMergedPersonFieldsCache()
           newlyAddedFieldCount += 1
           return true
         }
@@ -5110,6 +5159,7 @@ enum ContactMerger {
             merged.givenName = donorGiven
             merged.middleName = donorMiddle
             merged.familyName = donorFamily
+            invalidateMergedPersonFieldsCache()
             recordAcceptedPersonDonor(donor)
             break
           }
@@ -5316,6 +5366,7 @@ enum ContactMerger {
       }
 
       merged.middleName = ""
+      invalidateMergedPersonFieldsCache()
       didSubsumeMiddleName = true
       let donorPhoneticMiddle = safeString(
         donor,
@@ -5362,6 +5413,7 @@ enum ContactMerger {
           .map(String.init)
         if !candidateTokens.isEmpty && !existingTokens.starts(with: candidateTokens) {
           merged.givenName = candidate
+          invalidateMergedPersonFieldsCache()
           recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           if safeString(donor, key: CNContactMiddleNameKey, extractor: { $0.middleName }).isEmpty
@@ -5415,6 +5467,7 @@ enum ContactMerger {
           && Array(existingTokens.suffix(candidateTokens.count)) != candidateTokens
         {
           merged.familyName = candidate
+          invalidateMergedPersonFieldsCache()
           recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           if safeString(donor, key: CNContactMiddleNameKey, extractor: { $0.middleName }).isEmpty
@@ -5498,6 +5551,7 @@ enum ContactMerger {
           && !subsumedByCompoundBoundary
         {
           merged.middleName = candidate
+          invalidateMergedPersonFieldsCache()
           recordAcceptedPersonDonor(donor)
           newlyAddedFieldCount += 1
           break
@@ -5568,12 +5622,14 @@ enum ContactMerger {
               clearSubsumedMergedMiddleName(from: donor)
             }
 
+            invalidateMergedPersonFieldsCache()
             break
           } else if cleanedGivenFolded == currentGivenFolded,
             let upgradedMiddleFromGiven,
             canUpgradeMiddle
           {
             merged.middleName = upgradedMiddleFromGiven
+            invalidateMergedPersonFieldsCache()
             recordAcceptedPersonDonor(donor)
             newlyAddedFieldCount += 1
             break
@@ -5625,6 +5681,7 @@ enum ContactMerger {
 
           if canExpandMiddle {
             merged.middleName = cleanedDonorMiddle
+            invalidateMergedPersonFieldsCache()
             recordAcceptedPersonDonor(donor)
             newlyAddedFieldCount += 1
             break
@@ -7001,6 +7058,8 @@ enum ContactMerger {
       {
         merged.organizationName = ""
       }
+
+      invalidateMergedPersonFieldsCache()
     }
 
     // Override winning person, organization, or phonetic-only identity when explicitly chosen by
@@ -7117,6 +7176,7 @@ enum ContactMerger {
 
           if willAdoptSourceNickname {
             merged.nickname = sourceNickname
+            invalidateMergedPersonFieldsCache()
           }
 
           if canWriteMergedKey(CNContactTypeKey) {
@@ -7230,6 +7290,7 @@ enum ContactMerger {
             merged.nickname = sourceNickname
           }
 
+          invalidateMergedPersonFieldsCache()
           let otherGroupCards = allGroupCards.filter { card in
             if card.identifier == nameSource.identifier {
               return false
@@ -7343,6 +7404,7 @@ enum ContactMerger {
           }
 
           merged.nickname = sourceNickname
+          invalidateMergedPersonFieldsCache()
 
           let otherGroupCards = allGroupCards.filter { card in
             if card.identifier == nameSource.identifier {
@@ -7389,6 +7451,7 @@ enum ContactMerger {
 
           clearPrimaryStructuredAndOrgIdentityOnMerged()
           merged.previousFamilyName = sourcePrevFamily
+          invalidateMergedPersonFieldsCache()
 
           if canWriteMergedKey(CNContactTypeKey) {
             if sourceIsPhoneticOnlyOrgCard {
