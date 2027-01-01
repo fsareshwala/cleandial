@@ -29893,11 +29893,21 @@ struct CleanupEnhancementsTests {
         == ["RO"]
     )
 
-    for romanianSample in ["Șerban", "ș", "Ț", "ț", "Ă", "ă", "Ţ", "ţ"] {
+    for romanianSample in ["Șerban", "ș", "Ț", "ț", "Ţ", "ţ"] {
       let card = CNMutableContact()
       card.givenName = romanianSample
       #expect(
         AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: card) == ["RO"]
+      )
+    }
+
+    // U+0102/U+0103 (Ă/ă) are common in Vietnamese names and must not inject a Romanian-only hint.
+    for vietnameseSample in ["Nguy\u{1EC5}n V\u{0103}n A", "Th\u{1EAF}ng", "V\u{0103}n Minh", "\u{0102}", "\u{0103}"] {
+      let vietnameseCard = CNMutableContact()
+      vietnameseCard.givenName = vietnameseSample
+      #expect(
+        AddressBookCountryProfile.extractScriptRegions(from: "", deviceContact: vietnameseCard)
+          .isEmpty
       )
     }
 
