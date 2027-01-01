@@ -41175,3 +41175,93 @@ struct ContainerSwitchAtomicHealthSnapshotTests {
     _ = await viewModel.awaitPendingEvaluations()
   }
 }
+
+@Suite("Incremental Format Filter Cache Streaming")
+struct IncrementalFormatFilterCacheStreamingTests {
+  @MainActor
+  @Test func streamingBatchesWithActiveSearchIncrementallyAppendMatchesWithoutDuplicates() {
+    func makeFormatContact(givenName: String, phone: String) -> Contact {
+      let card = makeTestCNContact(
+        givenName: givenName,
+        familyName: "Stream",
+        phones: [(label: CNLabelPhoneNumberMobile, value: phone)]
+      )
+      return Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: Contact.sharedPhoneNumberUtility
+      )
+    }
+
+    let match1 = makeFormatContact(givenName: "AlphaMatch", phone: "+14155550101")
+    let miss1 = makeFormatContact(givenName: "BetaMiss", phone: "+14155550102")
+    let match2 = makeFormatContact(givenName: "GammaMatch", phone: "+14155550103")
+    let miss2 = makeFormatContact(givenName: "DeltaMiss", phone: "+14155550104")
+    let match3 = makeFormatContact(givenName: "EpsilonMatch", phone: "+14155550105")
+
+    let defaults = makeIsolatedDefaults()
+    let preferences = CountryCodePreferences(userDefaults: defaults)
+    preferences.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: EnhancementMockStore(),
+      preferences: preferences,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    viewModel.searchText = "match"
+
+    var stagedValid: [Contact] = []
+    var allPhones: [Contact] = []
+    var explicitInvalid: [Contact] = []
+    var nonExplicit: [Contact] = []
+    var uniqueDeviceContacts: [CNContact] = []
+    var seenIDs: Set<String> = []
+
+    viewModel.ingestStreamedRecordBatch(
+      [.phoneEntry(match1), .phoneEntry(miss1)],
+      stagedValid: &stagedValid,
+      streamProgressively: true,
+      allStreamedPhones: &allPhones,
+      explicitInvalid: &explicitInvalid,
+      nonExplicit: &nonExplicit,
+      uniqueDeviceContacts: &uniqueDeviceContacts,
+      seenDeviceContactIDs: &seenIDs
+    )
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.id) == [match1.id])
+    #expect(viewModel.formatFilterCacheRebuildCount == 1)
+
+    viewModel.ingestStreamedRecordBatch(
+      [.phoneEntry(miss2)],
+      stagedValid: &stagedValid,
+      streamProgressively: true,
+      allStreamedPhones: &allPhones,
+      explicitInvalid: &explicitInvalid,
+      nonExplicit: &nonExplicit,
+      uniqueDeviceContacts: &uniqueDeviceContacts,
+      seenDeviceContactIDs: &seenIDs
+    )
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.id) == [match1.id])
+    #expect(viewModel.formatFilterCacheRebuildCount == 1)
+
+    viewModel.ingestStreamedRecordBatch(
+      [.phoneEntry(match2), .phoneEntry(match3)],
+      stagedValid: &stagedValid,
+      streamProgressively: true,
+      allStreamedPhones: &allPhones,
+      explicitInvalid: &explicitInvalid,
+      nonExplicit: &nonExplicit,
+      uniqueDeviceContacts: &uniqueDeviceContacts,
+      seenDeviceContactIDs: &seenIDs
+    )
+    #expect(
+      viewModel.filteredContactsNeedingFormatting.map(\.id) == [match1.id, match2.id, match3.id]
+    )
+    #expect(viewModel.formatFilterCacheRebuildCount == 1)
+
+    // Changing the query rebuilds accurately against all accumulated items.
+    viewModel.searchText = "miss"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.id) == [miss1.id, miss2.id])
+    #expect(viewModel.formatFilterCacheRebuildCount == 2)
+  }
+}

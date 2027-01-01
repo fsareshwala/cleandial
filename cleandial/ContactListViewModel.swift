@@ -319,6 +319,8 @@ final class ContactListViewModel {
   @ObservationIgnored
   private var formatFilterCache: FilteredSliceCache<Contact>?
   @ObservationIgnored
+  private(set) var formatFilterCacheRebuildCount = 0
+  @ObservationIgnored
   private var countryFilterCache: PartitionedSliceCache<CountryCodeItem>?
   @ObservationIgnored
   private var duplicateFilterCache: PartitionedSliceCache<DuplicateGroup>?
@@ -510,8 +512,8 @@ final class ContactListViewModel {
 
   private struct FilteredSliceCache<Item> {
     let query: String
-    let version: Int
-    let items: [Item]
+    var version: Int
+    var items: [Item]
   }
 
   private struct PartitionedSliceCache<Item> {
@@ -786,6 +788,7 @@ final class ContactListViewModel {
       return document.matches(prepared)
     }
 
+    formatFilterCacheRebuildCount &+= 1
     formatFilterCache = FilteredSliceCache(
       query: currentQuery,
       version: currentVersion,
@@ -4268,15 +4271,52 @@ final class ContactListViewModel {
       validContacts.append(contentsOf: progressiveValidBatch)
       isUpdatingValidContactsInternally = false
       if !progressiveFormatBatch.isEmpty {
-        if !searchIndexes.format.isEmpty || isSearchActive {
+        let shouldUpdateDocuments = !searchIndexes.format.isEmpty || isSearchActive
+        var builtDocuments: [String: PreparedSearchDocument] = [:]
+        if shouldUpdateDocuments {
+          builtDocuments.reserveCapacity(progressiveFormatBatch.count)
           for contact in progressiveFormatBatch {
-            searchIndexes.format[contact.id] = Self.makeFormatSearchDocument(for: contact)
+            let document = Self.makeFormatSearchDocument(for: contact)
+            searchIndexes.format[contact.id] = document
+            builtDocuments[contact.id] = document
           }
         }
 
+        let priorVersion = formatListVersion
         isUpdatingSearchIndexesInternally = true
         contactsNeedingFormatting.append(contentsOf: progressiveFormatBatch)
         isUpdatingSearchIndexesInternally = false
+
+        let currentQuery = searchText
+        if let cache = formatFilterCache,
+          cache.query == currentQuery,
+          cache.version == priorVersion
+        {
+          let prepared = PreparedSearchQuery(rawQuery: currentQuery)
+          if !prepared.isEmpty {
+            var updatedCache = cache
+            formatFilterCache = nil
+            for contact in progressiveFormatBatch {
+              let document: PreparedSearchDocument
+              if let built = builtDocuments[contact.id] {
+                document = built
+              } else if let existing = searchIndexes.format[contact.id] {
+                document = existing
+              } else {
+                let built = Self.makeFormatSearchDocument(for: contact)
+                searchIndexes.format[contact.id] = built
+                document = built
+              }
+
+              if document.matches(prepared) {
+                updatedCache.items.append(contact)
+              }
+            }
+
+            updatedCache.version = formatListVersion
+            formatFilterCache = updatedCache
+          }
+        }
       }
     }
   }
