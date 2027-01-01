@@ -38291,3 +38291,66 @@ struct CardPolishChangeSignatureFramingTests {
     #expect(swapItemA.changeSignature != swapItemB.changeSignature)
   }
 }
+
+@Suite("Invalid Number Email Delimiter Rejection")
+struct InvalidNumberEmailDelimiterRejectionTests {
+  @Test func rejectsQueryFragmentAndConsecutiveDotEmailsWhileKeepingValidOnes() {
+    let utility = PhoneNumberUtility()
+    let rejectedInputs = [
+      "mailto:alice@example.com?subject=hello",
+      "alice@example.com#frag",
+      "a=b@example.com",
+      "a&b@example.com",
+      "alice..bob@example.com",
+    ]
+    for raw in rejectedInputs {
+      let card = makeTestCNContact(
+        givenName: "Test",
+        familyName: "User",
+        phones: [(label: CNLabelWork, value: raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      let item = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      )
+      if case .moveToEmail = item.repairAction {
+        Issue.record("Unexpectedly offered moveToEmail for \(raw)")
+      }
+    }
+
+    let validInputs: [(raw: String, expected: String)] = [
+      ("alice+tag@sub.example.com", "alice+tag@sub.example.com"),
+      ("mailto:Alice.Bob@example.co.uk", "alice.bob@example.co.uk"),
+    ]
+    for validCase in validInputs {
+      let card = makeTestCNContact(
+        givenName: "Valid",
+        familyName: "User",
+        phones: [(label: CNLabelWork, value: validCase.raw)]
+      )
+      let contact = Contact(
+        deviceContact: card,
+        devicePhoneNumber: card.phoneNumbers[0],
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      let item = InvalidNumberAnalyzer.analyzeSingle(
+        contact: contact,
+        defaultRegionCode: "US",
+        pinnedRegionCodes: [],
+        countryProfile: .empty,
+        phoneNumberUtility: utility
+      )
+      #expect(item.repairAction == .moveToEmail(email: validCase.expected))
+    }
+  }
+}

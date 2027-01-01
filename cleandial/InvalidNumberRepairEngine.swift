@@ -315,9 +315,14 @@ enum InvalidNumberAnalyzer {
 
     let disallowedDelimiters: Set<Character> = [
       ":", "/", "\\", ";", ",", "<", ">", "\"", "(", ")", "[", "]", "{", "}",
+      "?", "=", "&", "#",
       "\u{FF08}", "\u{FF09}", "\u{FF3B}", "\u{FF3D}",
     ]
     if candidate.contains(where: { return disallowedDelimiters.contains($0) }) {
+      return nil
+    }
+
+    if candidate.contains("..") {
       return nil
     }
 

@@ -136,7 +136,7 @@ and `CountryCatalog.swift`; section **Files** list additions.
   As-Is**) in 6-stage precedence (phone repairs require balanced `()`/`[]` +
   high-confidence/`ignoreType: false` `+CC` parses, collapse matching same-card `+` duplicates `§4`):
   1. **Misplaced email** (`"Email address in phone field"`, `"move_to_email"`): lowercases, strips
-     invisibles/`mailto:`, rejects `sip:`, spaces, edge/domain errors, 18 delimiters; dedupes
+     invisibles/`mailto:`, rejects `sip:`, spaces, `..`, edge/domain errors, 22 delimiters; dedupes
      cleaned `emailAddresses`, keeps `CNLabelHome`/`CNLabelWork`/`CNLabelOther` (default
      `CNLabelOther`), removes phone → **Move to Email**.
   2. **Multi-number** (`"<N> numbers in one field"`, `"split_numbers"`): `/`, `,`, `;`, `\n`, `|`,
