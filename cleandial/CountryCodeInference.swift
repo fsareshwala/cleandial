@@ -878,7 +878,7 @@ enum CountryCodeResolver {
     let callingCodeDigits: String
     let nationalPrefixRule: SimpleNationalPrefixRule
     let internationalPrefixRule: SimpleInternationalPrefixRule
-    let internationalPrefixPattern: String?
+    let internationalPrefixRegex: NSRegularExpression?
     let sharedCallingCodeKey: String?
     let isNANPStandardPrefix: Bool
 
@@ -890,7 +890,7 @@ enum CountryCodeResolver {
       callingCodeDigits: "",
       nationalPrefixRule: .complex,
       internationalPrefixRule: .complex,
-      internationalPrefixPattern: nil,
+      internationalPrefixRegex: nil,
       sharedCallingCodeKey: nil,
       isNANPStandardPrefix: false
     )
@@ -983,21 +983,21 @@ enum CountryCodeResolver {
     }
 
     let internationalPrefixRule: SimpleInternationalPrefixRule
-    let internationalPrefixPattern: String?
+    let internationalPrefixRegex: NSRegularExpression?
     if let idd = metadata.internationalPrefix, !idd.isEmpty {
       if idd == "00" {
         internationalPrefixRule = .zeroZero
-        internationalPrefixPattern = nil
+        internationalPrefixRegex = nil
       } else if idd == "011" {
         internationalPrefixRule = .zeroOneOne
-        internationalPrefixPattern = nil
+        internationalPrefixRegex = nil
       } else {
         internationalPrefixRule = .complex
-        internationalPrefixPattern = idd
+        internationalPrefixRegex = cachedRegex(pattern: "^(?:\(idd))")
       }
     } else {
       internationalPrefixRule = .none
-      internationalPrefixPattern = nil
+      internationalPrefixRegex = nil
     }
 
     let isNANPStandardPrefix: Bool
@@ -1040,7 +1040,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
-        internationalPrefixPattern: internationalPrefixPattern,
+        internationalPrefixRegex: internationalPrefixRegex,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1055,7 +1055,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
-        internationalPrefixPattern: internationalPrefixPattern,
+        internationalPrefixRegex: internationalPrefixRegex,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1093,7 +1093,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
-        internationalPrefixPattern: internationalPrefixPattern,
+        internationalPrefixRegex: internationalPrefixRegex,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1108,7 +1108,7 @@ enum CountryCodeResolver {
         callingCodeDigits: callingCodeDigits,
         nationalPrefixRule: nationalPrefixRule,
         internationalPrefixRule: internationalPrefixRule,
-        internationalPrefixPattern: internationalPrefixPattern,
+        internationalPrefixRegex: internationalPrefixRegex,
         sharedCallingCodeKey: sharedCallingCodeKey,
         isNANPStandardPrefix: isNANPStandardPrefix
       )
@@ -1122,7 +1122,7 @@ enum CountryCodeResolver {
       callingCodeDigits: callingCodeDigits,
       nationalPrefixRule: nationalPrefixRule,
       internationalPrefixRule: internationalPrefixRule,
-      internationalPrefixPattern: internationalPrefixPattern,
+      internationalPrefixRegex: internationalPrefixRegex,
       sharedCallingCodeKey: sharedCallingCodeKey,
       isNANPStandardPrefix: isNANPStandardPrefix
     )
@@ -5985,9 +5985,7 @@ enum CountryCodeResolver {
       case .complex:
         if containsPlus {
           iddMayMatchRawDigits = true
-        } else if let pattern = bound.internationalPrefixPattern,
-          let regex = cachedRegex(pattern: "^(?:\(pattern))")
-        {
+        } else if let regex = bound.internationalPrefixRegex {
           let range = NSRange(rawDigits.startIndex..<rawDigits.endIndex, in: rawDigits)
           if regex.firstMatch(in: rawDigits, options: [], range: range) != nil {
             iddMayMatchRawDigits = true
