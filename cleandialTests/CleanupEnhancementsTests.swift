@@ -31927,7 +31927,10 @@ struct DeferredThumbnailFetchTests {
       defaultRegionCode: "US"
     )
     #expect(rebuiltV1.confirmationSignature == rebuiltEager.confirmationSignature)
-    #expect(rebuiltV1.hydratedThumbnails["dup-1"] == photoV1)
+    #expect(
+      rebuiltV1.hydratedThumbnailDigests["dup-1"]
+        == DuplicateGroup.makeThumbnailDigest(for: photoV1)
+    )
   }
 
   @Test("Lazy thumbnail hydration preserves nameless incomplete stateSignature photo-swap invalidation")
@@ -32414,7 +32417,7 @@ struct DeferredThumbnailFetchTests {
     #expect(emptyThumbButAvailable.recorder.violations.isEmpty)
   }
 
-  @Test("DuplicateDetector slices hydratedThumbnails strictly to each group's member identifiers")
+  @Test("DuplicateDetector slices hydratedThumbnailDigests strictly to each group's member identifiers")
   func duplicateGroupsSliceHydratedThumbnailsPerGroup() {
     let photoAda = Data([0x89, 0x50, 0x4E, 0x47, 0x11])
     let photoGrace = Data([0x89, 0x50, 0x4E, 0x47, 0x22])
@@ -32486,13 +32489,15 @@ struct DeferredThumbnailFetchTests {
       }
     )
 
+    let digestAda = DuplicateGroup.makeThumbnailDigest(for: photoAda)
+    let digestGrace = DuplicateGroup.makeThumbnailDigest(for: photoGrace)
     #expect(groups.count == 3)
     #expect(groups[0].mergedPreview.displayName == "Ada Lovelace")
-    #expect(groups[0].hydratedThumbnails == ["ada-1": photoAda])
+    #expect(groups[0].hydratedThumbnailDigests == ["ada-1": digestAda])
     #expect(groups[1].mergedPreview.displayName == "Alan Turing")
-    #expect(groups[1].hydratedThumbnails.isEmpty)
+    #expect(groups[1].hydratedThumbnailDigests.isEmpty)
     #expect(groups[2].mergedPreview.displayName == "Grace Hopper")
-    #expect(groups[2].hydratedThumbnails == ["grace-1": photoGrace])
+    #expect(groups[2].hydratedThumbnailDigests == ["grace-1": digestGrace])
 
     // Verify rebuildDuplicateGroup also filters out any stray non-member thumbnail entries.
     let bloatedGroup = DuplicateGroup(
@@ -32505,10 +32510,10 @@ struct DeferredThumbnailFetchTests {
       mergeOperation: groups[0].mergeOperation,
       customization: groups[0].customization,
       isChecked: groups[0].isChecked,
-      hydratedThumbnails: [
-        "ada-1": photoAda,
-        "grace-1": photoGrace,
-        "ada-2": Data(),
+      hydratedThumbnailDigests: [
+        "ada-1": digestAda,
+        "grace-1": digestGrace,
+        "ada-2": "",
       ]
     )
     let rebuilt = ContactMerger.rebuildDuplicateGroup(
@@ -32516,7 +32521,7 @@ struct DeferredThumbnailFetchTests {
       with: DuplicateMergeCustomization(),
       defaultRegionCode: "US"
     )
-    #expect(rebuilt.hydratedThumbnails == ["ada-1": photoAda])
+    #expect(rebuilt.hydratedThumbnailDigests == ["ada-1": digestAda])
     #expect(rebuilt.confirmationSignature == groups[0].confirmationSignature)
   }
 

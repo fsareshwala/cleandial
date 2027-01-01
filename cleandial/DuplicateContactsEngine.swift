@@ -98,7 +98,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
   var isChecked: Bool
   let ignoreSignature: String
   let confirmationSignature: String
-  let hydratedThumbnails: [String: Data]
+  let hydratedThumbnailDigests: [String: String]
 
   init(
     id: String,
@@ -110,7 +110,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     mergeOperation: DuplicateMergeOperation,
     customization: DuplicateMergeCustomization = DuplicateMergeCustomization(),
     isChecked: Bool,
-    hydratedThumbnails: [String: Data] = [:]
+    hydratedThumbnailDigests: [String: String] = [:]
   ) {
     self.id = id
     self.sourceContacts = sourceContacts
@@ -121,7 +121,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     self.mergeOperation = mergeOperation
     self.customization = customization
     self.isChecked = isChecked
-    self.hydratedThumbnails = hydratedThumbnails
+    self.hydratedThumbnailDigests = hydratedThumbnailDigests
 
     let computedIgnoreSignature = Self.makeIgnoreSignature(from: sourceSummaries)
     self.ignoreSignature = computedIgnoreSignature
@@ -133,7 +133,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
       confidence: confidence,
       mergedPreview: mergedPreview,
       mergeOperation: mergeOperation,
-      hydratedThumbnails: hydratedThumbnails
+      hydratedThumbnailDigests: hydratedThumbnailDigests
     )
   }
 
@@ -176,7 +176,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     confidence: DuplicateConfidence,
     mergedPreview: MergedContactPreview,
     mergeOperation: DuplicateMergeOperation,
-    hydratedThumbnails: [String: Data] = [:]
+    hydratedThumbnailDigests: [String: String] = [:]
   ) -> String {
     let confidenceToken: String
     switch confidence {
@@ -209,13 +209,13 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     let survivorFingerprint = Self.completeContactFieldFingerprint(
       for: survivor,
       includeIdentifier: false,
-      hydratedThumbnailData: hydratedThumbnails[mergeOperation.survivorIdentifier]
+      hydratedThumbnailDigest: hydratedThumbnailDigests[mergeOperation.survivorIdentifier]
     )
     let sourceFingerprints = sourceContacts.map { card in
       Self.completeContactFieldFingerprint(
         for: card,
         includeIdentifier: true,
-        hydratedThumbnailData: hydratedThumbnails[card.identifier]
+        hydratedThumbnailDigest: hydratedThumbnailDigests[card.identifier]
       )
     }.sorted().joined(separator: "|")
 
@@ -250,6 +250,26 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
 
   private static func confirmationSHA256Hex(for data: Data) -> String {
     return IgnoredSuggestionsStore.hexString(from: SHA256.hash(data: data))
+  }
+
+  /// Precomputes the exact confirmation-signature thumbnail token (`"<byteCount>:<sha256Hex>"`)
+  /// so `DuplicateGroup` retains compact digests instead of raw thumbnail `Data` buffers.
+  static func makeThumbnailDigest(for data: Data) -> String {
+    return "\(data.count):\(confirmationSHA256Hex(for: data))"
+  }
+
+  static func makeThumbnailDigests(from hydratedThumbnails: [String: Data]) -> [String: String] {
+    guard !hydratedThumbnails.isEmpty else {
+      return [:]
+    }
+
+    var digests: [String: String] = [:]
+    digests.reserveCapacity(hydratedThumbnails.count)
+    for (identifier, data) in hydratedThumbnails where !data.isEmpty {
+      digests[identifier] = makeThumbnailDigest(for: data)
+    }
+
+    return digests
   }
 
   private static func serializeBirthdayForConfirmation(_ components: DateComponents) -> String {
@@ -304,7 +324,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
   private static func completeContactFieldFingerprint(
     for contact: CNContact,
     includeIdentifier: Bool,
-    hydratedThumbnailData: Data? = nil
+    hydratedThumbnailDigest: String? = nil
   ) -> String {
     var tokens: [String] = []
     if includeIdentifier {
@@ -535,22 +555,20 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
       tokens.append("imgAvail=1")
     }
 
-    let resolvedThumbnailData: Data?
+    let resolvedThumbnailDigest: String?
     if contact.isKeyAvailable(CNContactThumbnailImageDataKey),
       let thumbnailData = contact.thumbnailImageData,
       !thumbnailData.isEmpty
     {
-      resolvedThumbnailData = thumbnailData
-    } else if let hydratedThumbnailData, !hydratedThumbnailData.isEmpty {
-      resolvedThumbnailData = hydratedThumbnailData
+      resolvedThumbnailDigest = makeThumbnailDigest(for: thumbnailData)
+    } else if let hydratedThumbnailDigest, !hydratedThumbnailDigest.isEmpty {
+      resolvedThumbnailDigest = hydratedThumbnailDigest
     } else {
-      resolvedThumbnailData = nil
+      resolvedThumbnailDigest = nil
     }
 
-    if let resolvedThumbnailData {
-      tokens.append(
-        "thumb=\(resolvedThumbnailData.count):\(confirmationSHA256Hex(for: resolvedThumbnailData))"
-      )
+    if let resolvedThumbnailDigest {
+      tokens.append("thumb=\(resolvedThumbnailDigest)")
     }
 
     if contact.isKeyAvailable(CNContactImageDataKey),
@@ -855,9 +873,9 @@ enum DuplicateDetector {
       edgesByRoot[root, default: []].append(edge)
     }
 
-    // 5. Lazily fetch thumbnails only for detected duplicate source cards that need them so
-    // confirmationSignature photo-swap invalidation stays exact without bulk photo fetches.
-    var hydratedThumbnails: [String: Data] = [:]
+    // 5. Lazily fetch thumbnails only for detected duplicate source cards that need them and
+    // precompute compact digests so raw thumbnail Data is never retained on DuplicateGroups.
+    var hydratedThumbnailDigests: [String: String] = [:]
     if let thumbnailDataProvider {
       var neededIDs: Set<String> = []
       for (_, memberIndices) in membersByRoot where memberIndices.count >= 2 {
@@ -870,7 +888,8 @@ enum DuplicateDetector {
       }
 
       if !neededIDs.isEmpty {
-        hydratedThumbnails = thumbnailDataProvider(neededIDs)
+        let hydratedThumbnails = thumbnailDataProvider(neededIDs)
+        hydratedThumbnailDigests = DuplicateGroup.makeThumbnailDigests(from: hydratedThumbnails)
       }
     }
 
@@ -889,8 +908,8 @@ enum DuplicateDetector {
       )
 
       let memberContacts = memberIndices.map { uniqueContacts[$0] }
-      let groupThumbnails = ContactMerger.sliceHydratedThumbnails(
-        hydratedThumbnails,
+      let groupThumbnailDigests = ContactMerger.sliceHydratedThumbnailDigests(
+        hydratedThumbnailDigests,
         for: memberContacts
       )
       let group = ContactMerger.makeDuplicateGroup(
@@ -902,7 +921,7 @@ enum DuplicateDetector {
         countryProfile: countryProfile,
         phoneNumberUtility: phoneNumberUtility,
         scanCache: activeCache,
-        hydratedThumbnails: groupThumbnails
+        hydratedThumbnailDigests: groupThumbnailDigests
       )
       groups.append(group)
     }
@@ -2792,7 +2811,7 @@ enum ContactMerger {
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
     scanCache: ContactScanCache? = nil,
-    hydratedThumbnails: [String: Data] = [:]
+    hydratedThumbnailDigests: [String: String] = [:]
   ) -> DuplicateGroup {
     let normalizedDefault = CountryCatalog.normalizedDefaultRegionCode(from: defaultRegionCode)
     let activeCache: ContactScanCache?
@@ -2862,22 +2881,22 @@ enum ContactMerger {
       mergeOperation: operation,
       customization: effectiveCustomization,
       isChecked: initiallyChecked,
-      hydratedThumbnails: hydratedThumbnails
+      hydratedThumbnailDigests: hydratedThumbnailDigests
     )
   }
 
-  static func sliceHydratedThumbnails(
-    _ hydratedThumbnails: [String: Data],
+  static func sliceHydratedThumbnailDigests(
+    _ hydratedThumbnailDigests: [String: String],
     for contacts: [CNContact]
-  ) -> [String: Data] {
-    guard !hydratedThumbnails.isEmpty else {
+  ) -> [String: String] {
+    guard !hydratedThumbnailDigests.isEmpty else {
       return [:]
     }
 
-    var sliced: [String: Data] = [:]
+    var sliced: [String: String] = [:]
     for contact in contacts {
-      if let data = hydratedThumbnails[contact.identifier], !data.isEmpty {
-        sliced[contact.identifier] = data
+      if let digest = hydratedThumbnailDigests[contact.identifier], !digest.isEmpty {
+        sliced[contact.identifier] = digest
       }
     }
 
@@ -2892,8 +2911,8 @@ enum ContactMerger {
     countryProfile: AddressBookCountryProfile = .empty,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> DuplicateGroup {
-    let groupThumbnails = sliceHydratedThumbnails(
-      group.hydratedThumbnails,
+    let groupThumbnailDigests = sliceHydratedThumbnailDigests(
+      group.hydratedThumbnailDigests,
       for: group.sourceContacts
     )
     var rebuilt = makeDuplicateGroup(
@@ -2905,7 +2924,7 @@ enum ContactMerger {
       pinnedRegionCodes: pinnedRegionCodes,
       countryProfile: countryProfile,
       phoneNumberUtility: phoneNumberUtility,
-      hydratedThumbnails: groupThumbnails
+      hydratedThumbnailDigests: groupThumbnailDigests
     )
     rebuilt.isChecked = group.isChecked
     return rebuilt
