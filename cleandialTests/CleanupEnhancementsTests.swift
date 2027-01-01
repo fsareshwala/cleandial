@@ -29858,7 +29858,7 @@ struct CleanupEnhancementsTests {
       ("\u{200C}+1 415-555-0100\u{200D}", "+1 415-555-0100"),
       ("＋١٤١٥٥٥٥٠١٠٠", "+14155550100"),
       ("۰۹۱۲ ۳۴۵ ۶۷۸۹", "0912 345 6789"),
-      ("０９０－１２３４－５６７８", "090－1234－5678"),
+      ("０９０－１２３４－５６７８", "090-1234-5678"),
       ("+1 (415) 555–0100", "+1 (415) 555–0100"),
     ]
 
@@ -38389,5 +38389,13 @@ struct TrailingExtensionDotXTests {
     let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: "555-1234x.123")
     #expect(split.body == "555-1234")
     #expect(split.extensionDigits == "123")
+  }
+}
+
+@Suite("Fullwidth Hyphen Sanitization")
+struct FullwidthHyphenSanitizationTests {
+  @Test func normalizesFullwidthHyphenToASCIIHyphen() {
+    #expect(CountryCodeResolver.sanitizeRawPhoneString("４１５－５５５－１２３４") == "415-555-1234")
+    #expect(CountryCodeResolver.sanitizeRawPhoneString("415－555－1234") == "415-555-1234")
   }
 }

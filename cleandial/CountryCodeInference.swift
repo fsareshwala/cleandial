@@ -1092,6 +1092,8 @@ enum CountryCodeResolver {
 
       if v == 0xFF0B {
         output.append("+")
+      } else if v == 0xFF0D {
+        output.append("-")
       } else if v == 0xFF08 {
         output.append("(")
       } else if v == 0xFF09 {
