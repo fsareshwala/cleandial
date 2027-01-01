@@ -587,40 +587,75 @@ enum VCardBackupExporter {
     }
   }
 
-  /// Formats an RFC 2426 vCard 3.0 `PHOTO` property folded at 75 ASCII bytes per line.
-  private static func foldedPhotoPropertyData(for photoData: Data) -> Data {
+  /// Computes the exact byte length of an RFC 2426 §2.6 75-byte-folded vCard 3.0 `PHOTO` property
+  /// in O(1) without allocating base64 output.
+  static func foldedPhotoPropertyByteCount(for photoData: Data, header: String) -> Int {
     let maxLineBytes = 75
-    let header = photoPropertyHeader(for: photoData)
     let headerCount = header.utf8.count
-    let encodedData = photoData.base64EncodedData()
+    if photoData.isEmpty {
+      return headerCount + 2
+    }
+
+    let encodedCount = ((photoData.count + 2) / 3) * 4
+    let firstChunkLimit = max(1, maxLineBytes - headerCount)
+    let continuationLines: Int
+    if encodedCount <= firstChunkLimit {
+      continuationLines = 0
+    } else {
+      let continuationLimit = maxLineBytes - 1
+      let remaining = encodedCount - firstChunkLimit
+      continuationLines = (remaining + continuationLimit - 1) / continuationLimit
+    }
+
+    return headerCount + encodedCount + (continuationLines * 3) + 2
+  }
+
+  /// Appends an RFC 2426 vCard 3.0 `PHOTO` property folded at 75 ASCII bytes per line directly
+  /// into `output`.
+  private static func appendFoldedPhotoProperty(
+    for photoData: Data,
+    header: String,
+    into output: inout Data
+  ) {
+    let maxLineBytes = 75
+    let headerCount = header.utf8.count
     let crlfSpace: [UInt8] = [0x0D, 0x0A, 0x20]
     let crlf: [UInt8] = [0x0D, 0x0A]
 
-    var output = Data()
-    output.reserveCapacity(headerCount + encodedData.count + (encodedData.count / 24) + 8)
     output.append(contentsOf: header.utf8)
 
-    encodedData.withUnsafeBytes { rawBuffer in
-      let bytes = rawBuffer.bindMemory(to: UInt8.self)
-      guard let base = bytes.baseAddress, !bytes.isEmpty else {
-        return
-      }
+    autoreleasepool {
+      let encodedData = photoData.base64EncodedData()
+      encodedData.withUnsafeBytes { rawBuffer in
+        let bytes = rawBuffer.bindMemory(to: UInt8.self)
+        guard let base = bytes.baseAddress, !bytes.isEmpty else {
+          return
+        }
 
-      let firstChunkLimit = max(1, maxLineBytes - headerCount)
-      let firstChunkEnd = min(bytes.count, firstChunkLimit)
-      output.append(base, count: firstChunkEnd)
+        let firstChunkLimit = max(1, maxLineBytes - headerCount)
+        let firstChunkEnd = min(bytes.count, firstChunkLimit)
+        output.append(base, count: firstChunkEnd)
 
-      var offset = firstChunkEnd
-      let continuationLimit = maxLineBytes - 1
-      while offset < bytes.count {
-        let chunkEnd = min(bytes.count, offset + continuationLimit)
-        output.append(contentsOf: crlfSpace)
-        output.append(base + offset, count: chunkEnd - offset)
-        offset = chunkEnd
+        var offset = firstChunkEnd
+        let continuationLimit = maxLineBytes - 1
+        while offset < bytes.count {
+          let chunkEnd = min(bytes.count, offset + continuationLimit)
+          output.append(contentsOf: crlfSpace)
+          output.append(base + offset, count: chunkEnd - offset)
+          offset = chunkEnd
+        }
       }
     }
 
     output.append(contentsOf: crlf)
+  }
+
+  /// Formats an RFC 2426 vCard 3.0 `PHOTO` property folded at 75 ASCII bytes per line.
+  static func foldedPhotoPropertyData(for photoData: Data) -> Data {
+    let header = photoPropertyHeader(for: photoData)
+    var output = Data()
+    output.reserveCapacity(foldedPhotoPropertyByteCount(for: photoData, header: header))
+    appendFoldedPhotoProperty(for: photoData, header: header, into: &output)
     return output
   }
 
@@ -703,16 +738,11 @@ enum VCardBackupExporter {
         return nil
       }
 
-      var foldedPhotos: [Data?] = []
-      foldedPhotos.reserveCapacity(photos.count)
       var extraBytes = 0
       for photoData in photos {
         if let photoData, !photoData.isEmpty {
-          let folded = foldedPhotoPropertyData(for: photoData)
-          extraBytes += folded.count
-          foldedPhotos.append(folded)
-        } else {
-          foldedPhotos.append(nil)
+          let header = photoPropertyHeader(for: photoData)
+          extraBytes += foldedPhotoPropertyByteCount(for: photoData, header: header)
         }
       }
 
@@ -725,13 +755,14 @@ enum VCardBackupExporter {
       var cursor = 0
 
       for (index, boundary) in boundaries.enumerated() {
-        if let folded = foldedPhotos[index] {
+        if let photoData = photos[index], !photoData.isEmpty {
           let segmentLength = boundary - cursor
           if segmentLength > 0 {
             output.append(base + cursor, count: segmentLength)
           }
 
-          output.append(folded)
+          let header = photoPropertyHeader(for: photoData)
+          appendFoldedPhotoProperty(for: photoData, header: header, into: &output)
           cursor = boundary
         }
       }

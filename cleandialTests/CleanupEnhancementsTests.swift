@@ -33749,6 +33749,84 @@ struct DeferredThumbnailFetchTests {
     #expect(text.components(separatedBy: "PHOTO;ENCODING=b;TYPE=JPEG:").count == 2)
   }
 
+  @Test("splicingPhotos streams folded PHOTO bytes identically to foldedPhotoPropertyData")
+  func splicingPhotosMatchesFoldedPhotoPropertyDataByteForByte() throws {
+    func makeBytes(prefix: [UInt8], totalCount: Int) -> Data {
+      var bytes = prefix
+      bytes.reserveCapacity(totalCount)
+      var seed: UInt8 = 17
+      while bytes.count < totalCount {
+        seed = seed &* 31 &+ 7
+        bytes.append(seed)
+      }
+
+      return Data(bytes.prefix(totalCount))
+    }
+
+    let jpegPrefix: [UInt8] = [0xFF, 0xD8, 0xFF]
+    let pngPrefix: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    let genericPrefix: [UInt8] = [0x47, 0x49, 0x46, 0x38]
+
+    // Cover JPEG (header 27 -> first line 48 b64 bytes = 36 raw bytes), PNG (header 26 -> 49 b64),
+    // generic (header 17 -> 58 b64), exact 75-byte line boundaries, multi-line continuations
+    // (including 74-byte continuation boundary), nil, and empty Data entries.
+    let photos: [Data?] = [
+      makeBytes(prefix: jpegPrefix, totalCount: 36),
+      makeBytes(prefix: jpegPrefix, totalCount: 37),
+      makeBytes(prefix: jpegPrefix, totalCount: 91),
+      makeBytes(prefix: jpegPrefix, totalCount: 92),
+      makeBytes(prefix: pngPrefix, totalCount: 36),
+      makeBytes(prefix: pngPrefix, totalCount: 37),
+      makeBytes(prefix: pngPrefix, totalCount: 92),
+      makeBytes(prefix: genericPrefix, totalCount: 42),
+      makeBytes(prefix: genericPrefix, totalCount: 43),
+      makeBytes(prefix: genericPrefix, totalCount: 99),
+      nil,
+      Data(),
+      makeBytes(prefix: jpegPrefix, totalCount: 256),
+    ]
+
+    var cards: [String] = []
+    var expectedChunks: [Data] = []
+    for (index, photo) in photos.enumerated() {
+      let header = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Card \(index)\r\n"
+      let trailer = "END:VCARD\r\n"
+      cards.append(header + trailer)
+      expectedChunks.append(Data(header.utf8))
+      if let photo, !photo.isEmpty {
+        let folded = VCardBackupExporter.foldedPhotoPropertyData(for: photo)
+        let photoHeader: String
+        if photo.starts(with: jpegPrefix) {
+          photoHeader = "PHOTO;ENCODING=b;TYPE=JPEG:"
+        } else if photo.starts(with: pngPrefix) {
+          photoHeader = "PHOTO;ENCODING=b;TYPE=PNG:"
+        } else {
+          photoHeader = "PHOTO;ENCODING=b:"
+        }
+
+        let exactByteCount = VCardBackupExporter.foldedPhotoPropertyByteCount(
+          for: photo,
+          header: photoHeader
+        )
+        #expect(exactByteCount == folded.count)
+        expectedChunks.append(folded)
+      }
+
+      expectedChunks.append(Data(trailer.utf8))
+    }
+
+    let batchedInput = Data(cards.joined().utf8)
+    var expectedOutput = Data()
+    for chunk in expectedChunks {
+      expectedOutput.append(chunk)
+    }
+
+    let actualOutput = try #require(
+      VCardBackupExporter.splicingPhotos(photos, intoBatchedVCardData: batchedInput)
+    )
+    #expect(actualOutput == expectedOutput)
+  }
+
   @Test func foldedPersonWordSegmentsFastPathMatchesSlowPath() {
     func referenceSegments(in text: String) -> [String] {
       var hasKana = false
