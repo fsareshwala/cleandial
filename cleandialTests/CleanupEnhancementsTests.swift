@@ -30246,8 +30246,26 @@ struct CleanupEnhancementsTests {
         return refFoldToken(compat)
       }
 
+      let cleaned = CountryCodeResolver.cleanEmailOrURLString(sample)
       #expect(foldToken(sample) == refFoldToken(normalized))
+      #expect(foldAlreadyCleanedToken(cleaned) == foldToken(sample))
       #expect(foldPhoneticToken(sample) == refFoldPhonetic(normalized))
+      #expect(foldAlreadyCleanedPhoneticToken(cleaned) == foldPhoneticToken(sample))
+    }
+
+    let edgeCases = [
+      "",
+      "   ",
+      "\u{200E}Alice\u{200F}",
+      "Alice \u{FE0F}",
+      "\u{FE0E} Bob",
+      " \u{FE0F} \u{200D} \u{FE0E} ",
+      "やまだ\u{FE0F} たろう \u{FE0E}",
+    ]
+    for edgeCase in edgeCases {
+      let cleaned = CountryCodeResolver.cleanEmailOrURLString(edgeCase)
+      #expect(foldAlreadyCleanedToken(cleaned) == foldToken(edgeCase))
+      #expect(foldAlreadyCleanedPhoneticToken(cleaned) == foldPhoneticToken(edgeCase))
     }
 
     // Kana dakuten/handakuten distinctions must be preserved.

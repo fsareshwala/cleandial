@@ -1053,32 +1053,40 @@ enum DuplicateDetector {
     phoneNumberUtility: PhoneNumberUtility,
     scanCache: ContactScanCache? = nil
   ) -> ContactFingerprint {
-    let prefix = foldToken(safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix })
+    let prefix = foldAlreadyCleanedToken(
+      safeString(contact, key: CNContactNamePrefixKey) { $0.namePrefix }
+    )
     let rawGiven = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
     let rawFamily = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
-    let given = foldToken(rawGiven)
+    let given = foldAlreadyCleanedToken(rawGiven)
     let givenWordSegments = foldedPersonWordSegments(in: rawGiven, folded: given)
-    let middle = foldToken(safeString(contact, key: CNContactMiddleNameKey) { $0.middleName })
-    let family = foldToken(rawFamily)
+    let middle = foldAlreadyCleanedToken(
+      safeString(contact, key: CNContactMiddleNameKey) { $0.middleName }
+    )
+    let family = foldAlreadyCleanedToken(rawFamily)
     let familyWordSegments = foldedPersonWordSegments(in: rawFamily, folded: family)
-    let previousFamily = foldToken(
+    let previousFamily = foldAlreadyCleanedToken(
       safeString(contact, key: CNContactPreviousFamilyNameKey) { $0.previousFamilyName }
     )
-    let suffix = foldToken(safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix })
-    let nickname = foldToken(safeString(contact, key: CNContactNicknameKey) { $0.nickname })
-    let org = foldToken(
+    let suffix = foldAlreadyCleanedToken(
+      safeString(contact, key: CNContactNameSuffixKey) { $0.nameSuffix }
+    )
+    let nickname = foldAlreadyCleanedToken(
+      safeString(contact, key: CNContactNicknameKey) { $0.nickname }
+    )
+    let org = foldAlreadyCleanedToken(
       safeString(contact, key: CNContactOrganizationNameKey) { $0.organizationName }
     )
-    let phoneticGiven = foldPhoneticToken(
+    let phoneticGiven = foldAlreadyCleanedPhoneticToken(
       safeString(contact, key: CNContactPhoneticGivenNameKey) { $0.phoneticGivenName }
     )
-    let phoneticMiddle = foldPhoneticToken(
+    let phoneticMiddle = foldAlreadyCleanedPhoneticToken(
       safeString(contact, key: CNContactPhoneticMiddleNameKey) { $0.phoneticMiddleName }
     )
-    let phoneticFamily = foldPhoneticToken(
+    let phoneticFamily = foldAlreadyCleanedPhoneticToken(
       safeString(contact, key: CNContactPhoneticFamilyNameKey) { $0.phoneticFamilyName }
     )
-    let phoneticOrg = foldPhoneticToken(
+    let phoneticOrg = foldAlreadyCleanedPhoneticToken(
       safeString(contact, key: CNContactPhoneticOrganizationNameKey) {
         $0.phoneticOrganizationName
       }
@@ -2957,7 +2965,7 @@ enum ContactMerger {
 
     let given = safeString(contact, key: CNContactGivenNameKey) { $0.givenName }
     let family = safeString(contact, key: CNContactFamilyNameKey) { $0.familyName }
-    let foldedGiven = foldToken(given)
+    let foldedGiven = foldAlreadyCleanedToken(given)
     if !given.isEmpty && !family.isEmpty {
       if foldedGiven.count > 1 {
         score += 18
@@ -8842,6 +8850,19 @@ private func normalizeVisibleTextForTokenFolding(_ raw: String) -> String {
   return CountryCodeResolver.trimInvisibleAndWhitespace(withoutVariationSelectors)
 }
 
+/// Normalizes a string already returned by `CountryCodeResolver.cleanEmailOrURLString` /
+/// `safeString`: skips redundant invisible-scalar stripping and only re-trims when an emoji
+/// presentation variation selector (`U+FE0E` / `U+FE0F`) was removed and could expose edge
+/// whitespace.
+private func stripVariationSelectorsAndRetrimIfNeeded(_ cleaned: String) -> String {
+  let withoutVariationSelectors = stripEmojiPresentationVariationSelectors(cleaned)
+  if withoutVariationSelectors.utf8.count == cleaned.utf8.count {
+    return cleaned
+  }
+
+  return CountryCodeResolver.trimInvisibleAndWhitespace(withoutVariationSelectors)
+}
+
 private func isEmojiOrSymbolTokenCharacter(_ ch: Character) -> Bool {
   if ch.isSymbol {
     return true
@@ -8942,6 +8963,19 @@ private func extractFoldedPrimaryTokens(fromNormalizedVisible text: String) -> [
 
 func foldPhoneticToken(_ raw: String) -> String {
   let trimmed = normalizeVisibleTextForTokenFolding(raw)
+  return foldNormalizedVisiblePhoneticToken(trimmed)
+}
+
+func foldAlreadyCleanedPhoneticToken(_ cleaned: String) -> String {
+  guard !cleaned.isEmpty else {
+    return ""
+  }
+
+  let trimmed = stripVariationSelectorsAndRetrimIfNeeded(cleaned)
+  return foldNormalizedVisiblePhoneticToken(trimmed)
+}
+
+private func foldNormalizedVisiblePhoneticToken(_ trimmed: String) -> String {
   guard !trimmed.isEmpty else {
     return ""
   }
@@ -9069,6 +9103,19 @@ private func fastFoldCleanASCIIToken(_ text: String) -> String? {
 
 func foldToken(_ raw: String) -> String {
   let trimmed = normalizeVisibleTextForTokenFolding(raw)
+  return foldNormalizedVisibleToken(trimmed)
+}
+
+func foldAlreadyCleanedToken(_ cleaned: String) -> String {
+  guard !cleaned.isEmpty else {
+    return ""
+  }
+
+  let trimmed = stripVariationSelectorsAndRetrimIfNeeded(cleaned)
+  return foldNormalizedVisibleToken(trimmed)
+}
+
+private func foldNormalizedVisibleToken(_ trimmed: String) -> String {
   guard !trimmed.isEmpty else {
     return ""
   }
