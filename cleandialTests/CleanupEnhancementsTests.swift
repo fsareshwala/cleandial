@@ -36031,6 +36031,54 @@ struct DeferredThumbnailFetchTests {
     #expect(fallbackFailed == ["surv-b"])
   }
 
+  @Test func executeBatchedGroupMemberAdditionsChunksAndFallsBackPerItem() {
+    // 1. Chunks respect maxChunkSize and execute in minimal batch calls.
+    var batchCalls: [[String]] = []
+    var failures: [String] = []
+    ContactStoreService.executeBatchedGroupMemberAdditions(
+      ["g1", "g2", "g3", "g4", "g5"],
+      maxChunkSize: 3,
+      executeBatch: { chunk in
+        batchCalls.append(chunk)
+      },
+      onItemFailure: { _, group in
+        failures.append(group)
+      }
+    )
+    #expect(batchCalls == [["g1", "g2", "g3"], ["g4", "g5"]])
+    #expect(failures.isEmpty)
+
+    // 2. Failing batched chunk falls back per-item and preserves successes and error reporting.
+    var fallbackCalls: [[String]] = []
+    var fallbackSucceeded: [String] = []
+    var fallbackFailures: [(id: String, code: Int)] = []
+    ContactStoreService.executeBatchedGroupMemberAdditions(
+      ["g1", "g2", "g3"],
+      maxChunkSize: 50,
+      executeBatch: { chunk in
+        fallbackCalls.append(chunk)
+        if chunk.count > 1 {
+          throw NSError(domain: "TestGroupError", code: 10)
+        }
+
+        if chunk == ["g2"] {
+          throw NSError(domain: "TestGroupError", code: 20)
+        }
+
+        fallbackSucceeded.append(chunk[0])
+      },
+      onItemFailure: { error, group in
+        let nsError = error as NSError
+        fallbackFailures.append((id: group, code: nsError.code))
+      }
+    )
+    #expect(fallbackCalls == [["g1", "g2", "g3"], ["g1"], ["g2"], ["g3"]])
+    #expect(fallbackSucceeded == ["g1", "g3"])
+    #expect(fallbackFailures.count == 1)
+    #expect(fallbackFailures[0].id == "g2")
+    #expect(fallbackFailures[0].code == 20)
+  }
+
   @MainActor
   @Test func ignoringSingleItemPrunesOnlyItsSearchIndexEntryAcrossAllSixCategories() async {
     let format1 = makeTestCNContact(

@@ -4252,6 +4252,51 @@ struct ContactStoreService: ContactStoreProviding {
       )
     }
   }
+  /// Batches `(contact, group)` membership additions into chunked `CNSaveRequest`s (up to
+  /// `maxChunkSize`) with per-item fallback when a batched execution throws, logging only error
+  /// domain and code (zero PII).
+  static func executeBatchedGroupMemberAdditions<Group>(
+    _ groups: [Group],
+    maxChunkSize: Int = saveBatchChunkSize,
+    executeBatch: ([Group]) throws -> Void,
+    onItemFailure: (Error, Group) -> Void = { error, _ in
+      let nsError = error as NSError
+      print("Error restoring group membership (\(nsError.domain) code \(nsError.code))")
+    }
+  ) {
+    guard !groups.isEmpty else {
+      return
+    }
+
+    let safeChunkSize = max(1, maxChunkSize)
+    var startIndex = 0
+    while startIndex < groups.count {
+      let endIndex = min(groups.count, startIndex + safeChunkSize)
+      let chunk = Array(groups[startIndex..<endIndex])
+      if chunk.count == 1 {
+        let single = chunk[0]
+        do {
+          try executeBatch([single])
+        } catch {
+          onItemFailure(error, single)
+        }
+      } else {
+        do {
+          try executeBatch(chunk)
+        } catch {
+          for item in chunk {
+            do {
+              try executeBatch([item])
+            } catch {
+              onItemFailure(error, item)
+            }
+          }
+        }
+      }
+
+      startIndex = endIndex
+    }
+  }
 }
 
 protocol UndoStoreBackend {
@@ -4485,13 +4530,33 @@ private struct CNContactStoreUndoBackend: UndoStoreBackend {
     _ groupIdentifiers: [String],
     forAddedContact mutable: CNMutableContact
   ) {
+    var targetGroups: [CNGroup] = []
+    var seenGroupIDs: Set<String> = []
     for groupID in groupIdentifiers {
+      guard seenGroupIDs.insert(groupID).inserted else {
+        continue
+      }
+
       if let group = groupsByID[groupID] {
-        let groupRequest = CNSaveRequest()
-        groupRequest.addMember(mutable, to: group)
-        try? store.execute(groupRequest)
+        targetGroups.append(group)
       }
     }
+
+    ContactStoreService.executeBatchedGroupMemberAdditions(
+      targetGroups,
+      executeBatch: { chunk in
+        guard let freshCopy = mutable.mutableCopy() as? CNMutableContact else {
+          throw ContactStoreService.SaveBatchError.mutableCopyFailed
+        }
+
+        let groupRequest = CNSaveRequest()
+        for group in chunk {
+          groupRequest.addMember(freshCopy, to: group)
+        }
+
+        try store.execute(groupRequest)
+      }
+    )
   }
 
   func resolveUnifiedIdentifier(forNewIdentifier firstNewID: String) -> String {
