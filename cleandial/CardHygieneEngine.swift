@@ -2140,14 +2140,21 @@ enum CardPolishEngine {
       } else if char == "'" || char == "’" {
         result.append(char)
         forceCapitalizeAtIndex = nil
-        let remaining = CountryCodeResolver.trimInvisibleAndWhitespace(
+        let afterApostrophe = CountryCodeResolver.trimInvisibleAndWhitespace(
           CountryCodeResolver.stripNonJoinerInvisibleFormatScalars(
             String(characters[(idx + 1)...])
           )
         )
-          .trimmingCharacters(in: .punctuationCharacters)
-          .lowercased()
-        if remaining == "s" {
+        let segmentEnd =
+          afterApostrophe.firstIndex(where: { nextChar in
+            if nextChar.isLetter {
+              return false
+            } else {
+              return true
+            }
+          }) ?? afterApostrophe.endIndex
+        let nextLetterSegment = afterApostrophe[..<segmentEnd].lowercased()
+        if nextLetterSegment == "s" {
           capitalizeNext = false
         } else {
           capitalizeNext = true

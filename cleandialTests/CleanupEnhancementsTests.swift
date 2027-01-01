@@ -42688,4 +42688,28 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
     #expect(itemRawOtherFirst.updatedMutableContact.emailAddresses.count == 1)
     #expect(itemRawOtherFirst.updatedMutableContact.emailAddresses[0].label == CNLabelHome)
   }
+
+  @Test
+  func normalizeNameCasingPreservesPossessiveSInsideHyphenatedNames() throws {
+    let cases: [(given: String, expected: String)] = [
+      ("JOHN'S-MOM", "John's-Mom"),
+      ("john's-mom", "John's-Mom"),
+      ("JOHN\u{2019}S-MOM", "John\u{2019}s-Mom"),
+      ("O'CONNOR", "O'Connor"),
+      ("D'ANGELO", "D'Angelo"),
+      ("O'SULLIVAN", "O'Sullivan"),
+    ]
+
+    for sample in cases {
+      let card = makeTestCNContact(
+        givenName: sample.given,
+        familyName: "",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0100")]
+      )
+      let item = try #require(
+        CardPolishEngine.detectItems(from: [card], defaultRegionCode: "US").first
+      )
+      #expect(item.updatedMutableContact.givenName == sample.expected)
+    }
+  }
 }
