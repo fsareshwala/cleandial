@@ -29288,6 +29288,95 @@ struct CleanupEnhancementsTests {
   }
 
   @Test
+  @MainActor
+  func progressiveStreamingPreservesAndIncrementallyUpdatesFormatSearchIndex() {
+    let contact1 = Contact(
+      deviceContact: makeTestCNContact(
+        givenName: "Ada",
+        familyName: "StreamToken",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550101")]
+      ),
+      devicePhoneNumber: CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+14155550101")
+      )
+    )
+    let contact2 = Contact(
+      deviceContact: makeTestCNContact(
+        givenName: "Grace",
+        familyName: "OtherName",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550102")]
+      ),
+      devicePhoneNumber: CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+14155550102")
+      )
+    )
+    let contact3 = Contact(
+      deviceContact: makeTestCNContact(
+        givenName: "Alan",
+        familyName: "StreamToken",
+        phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550103")]
+      ),
+      devicePhoneNumber: CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+14155550103")
+      )
+    )
+
+    let defaults = makeIsolatedDefaults()
+    let prefs = CountryCodePreferences(userDefaults: defaults)
+    prefs.saveDefaultRegionCode("US")
+    let viewModel = ContactListViewModel(
+      contactStore: EnhancementMockStore(),
+      preferences: prefs,
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    viewModel.searchText = "streamtoken"
+
+    var stagedValid: [Contact] = []
+    var allPhones: [Contact] = []
+    var explicitInvalid: [Contact] = []
+    var nonExplicit: [Contact] = []
+    var uniqueDeviceContacts: [CNContact] = []
+    var seenIDs: Set<String> = []
+
+    viewModel.ingestStreamedRecordBatch(
+      [.phoneEntry(contact1)],
+      stagedValid: &stagedValid,
+      streamProgressively: true,
+      allStreamedPhones: &allPhones,
+      explicitInvalid: &explicitInvalid,
+      nonExplicit: &nonExplicit,
+      uniqueDeviceContacts: &uniqueDeviceContacts,
+      seenDeviceContactIDs: &seenIDs
+    )
+    #expect(viewModel.hasCachedFormatSearchDocument(for: contact1.id))
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.id) == [contact1.id])
+
+    viewModel.ingestStreamedRecordBatch(
+      [.phoneEntry(contact2), .phoneEntry(contact3)],
+      stagedValid: &stagedValid,
+      streamProgressively: true,
+      allStreamedPhones: &allPhones,
+      explicitInvalid: &explicitInvalid,
+      nonExplicit: &nonExplicit,
+      uniqueDeviceContacts: &uniqueDeviceContacts,
+      seenDeviceContactIDs: &seenIDs
+    )
+    #expect(viewModel.hasCachedFormatSearchDocument(for: contact1.id))
+    #expect(viewModel.hasCachedFormatSearchDocument(for: contact2.id))
+    #expect(viewModel.hasCachedFormatSearchDocument(for: contact3.id))
+    #expect(
+      viewModel.filteredContactsNeedingFormatting.map(\.id) == [contact1.id, contact3.id]
+    )
+
+    viewModel.searchText = "othername"
+    #expect(viewModel.filteredContactsNeedingFormatting.map(\.id) == [contact2.id])
+  }
+
+  @Test
   func addressesRepresentSameLocationMatchesSelectionKeyAcrossFullPartialEmptyAndConflicting() {
     func makeAddress(
       street: String = "",

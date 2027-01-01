@@ -1995,6 +1995,14 @@ final class ContactListViewModel {
     }
   }
 
+  func hasCachedFormatSearchDocument(for itemID: String) -> Bool {
+    if searchIndexes.format[itemID] == nil {
+      return false
+    } else {
+      return true
+    }
+  }
+
   func selectCountryCode(_ regionCode: String, for itemID: String) {
     guard let index = countryCodeItems.firstIndex(where: { $0.id == itemID }) else {
       return
@@ -4150,7 +4158,7 @@ final class ContactListViewModel {
     }
   }
 
-  private func ingestStreamedRecordBatch(
+  func ingestStreamedRecordBatch(
     _ batch: [StreamedContactRecord],
     stagedValid: inout [Contact],
     streamProgressively: Bool,
@@ -4217,7 +4225,15 @@ final class ContactListViewModel {
       validContacts.append(contentsOf: progressiveValidBatch)
       isUpdatingValidContactsInternally = false
       if !progressiveFormatBatch.isEmpty {
+        if !searchIndexes.format.isEmpty || isSearchActive {
+          for contact in progressiveFormatBatch {
+            searchIndexes.format[contact.id] = Self.makeFormatSearchDocument(for: contact)
+          }
+        }
+
+        isUpdatingSearchIndexesInternally = true
         contactsNeedingFormatting.append(contentsOf: progressiveFormatBatch)
+        isUpdatingSearchIndexesInternally = false
       }
     }
   }
