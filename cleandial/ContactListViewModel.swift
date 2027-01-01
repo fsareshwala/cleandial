@@ -297,7 +297,8 @@ final class ContactListViewModel {
   private let ratingPromptStore: RatingPromptStore
   private var ignoredDigests: Set<String>
   private var precomputedInvalidItemsByID: [String: InvalidNumberItem] = [:]
-  private var streamedTotalPhoneCount = 0
+  private var displayedTotalPhoneCount = 0
+  private var displayedTotalContactCards = 0
 
   private struct EvaluatedCountryConfiguration: Equatable {
     let defaultRegionCode: String
@@ -1278,10 +1279,10 @@ final class ContactListViewModel {
   var addressBookHealth: AddressBookHealth {
     let visiblePhoneRowCount =
       validContacts.count + countryCodeItems.count + invalidContacts.count
-    let totalPhones = max(streamedTotalPhoneCount, visiblePhoneRowCount)
+    let totalPhones = max(displayedTotalPhoneCount, visiblePhoneRowCount)
     return AddressBookHealth(
       totalContacts: totalPhones,
-      totalContactCards: allUniqueDeviceContactsCache.count,
+      totalContactCards: displayedTotalContactCards,
       pendingFormatCount: pendingFormatCount,
       missingCountryCodeCount: countryCodeItems.count,
       duplicateGroupCount: duplicateGroups.count,
@@ -3211,8 +3212,8 @@ final class ContactListViewModel {
     allIncompleteItemsCache = nil
     cachedScanThumbnailDigestsByID = [:]
     cachedQueriedThumbnailIDs = []
-    streamedTotalPhoneCount = 0
-    countryProfile = .empty
+    // Keep displayed health totals and `countryProfile` aligned with the still-visible rows
+    // until the replacement container fetch publishes or `clearLoadedContactsState()` runs.
     lastPublishedCountryConfiguration = nil
     needsCachedCountryReevaluation = false
   }
@@ -3396,7 +3397,8 @@ final class ContactListViewModel {
     polishFilterCache = nil
     incompleteFilterCache = nil
     precomputedInvalidItemsByID = [:]
-    streamedTotalPhoneCount = 0
+    displayedTotalPhoneCount = 0
+    displayedTotalContactCards = 0
     allValidContactsCache = []
     explicitInvalidContactsCache = []
     nonExplicitContactsCache = []
@@ -3474,6 +3476,9 @@ final class ContactListViewModel {
       incompleteCardItems = []
       nonExplicitContactsCache = []
       allUniqueDeviceContactsCache = []
+      displayedTotalPhoneCount = 0
+      displayedTotalContactCards = 0
+      countryProfile = .empty
     }
 
     var stagedValidContacts: [Contact] = []
@@ -3853,7 +3858,8 @@ final class ContactListViewModel {
     )
     cachedScanThumbnailDigestsByID = prunedThumbnails.digestsByID
     cachedQueriedThumbnailIDs = prunedThumbnails.queriedIDs
-    streamedTotalPhoneCount = allStreamedPhoneContacts.count
+    displayedTotalPhoneCount = allStreamedPhoneContacts.count
+    displayedTotalContactCards = uniqueDeviceContacts.count
     countryProfile = resolved.profile
 
     let combinedInvalid: [Contact]

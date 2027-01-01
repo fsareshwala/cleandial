@@ -40392,3 +40392,181 @@ struct FormatContactIgnoreCheckResetTests {
     #expect(viewModel.contactsNeedingFormatting.first?.isChecked == true)
   }
 }
+
+@Suite("Container Switch Atomic Health Snapshots")
+struct ContainerSwitchAtomicHealthSnapshotTests {
+  private final class MutableAuthMockStore: ContactStoreProviding, @unchecked Sendable {
+    private let base: EnhancementMockStore
+    var authStatus: CNAuthorizationStatus = .authorized
+
+    init(base: EnhancementMockStore) {
+      self.base = base
+    }
+
+    func authorizationStatus() -> CNAuthorizationStatus {
+      return authStatus
+    }
+
+    func requestAccess() async throws -> Bool {
+      return try await base.requestAccess()
+    }
+
+    func fetchContainers() -> [ContactAccountContainer] {
+      return base.fetchContainers()
+    }
+
+    func fetchContacts() -> AsyncStream<Contact> {
+      return base.fetchContacts()
+    }
+
+    func fetchContactRecords(
+      inContainer containerIdentifier: String?,
+      defaultRegionCode: String?
+    ) -> AsyncStream<StreamedContactRecord> {
+      return base.fetchContactRecords(
+        inContainer: containerIdentifier,
+        defaultRegionCode: defaultRegionCode
+      )
+    }
+
+    func fetchContactForDetailView(from contact: CNContact) -> CNContact? {
+      return base.fetchContactForDetailView(from: contact)
+    }
+
+    func saveFormattedContacts(_ contacts: [Contact]) async -> SaveOperationResult {
+      return await base.saveFormattedContacts(contacts)
+    }
+
+    func savePhoneNumberUpdates(_ updates: [PhoneNumberUpdate]) async -> SaveOperationResult {
+      return await base.savePhoneNumberUpdates(updates)
+    }
+
+    func saveModifiedContacts(_ contacts: [CNMutableContact]) async -> SaveOperationResult {
+      return await base.saveModifiedContacts(contacts)
+    }
+
+    func deleteContacts(_ contacts: [CNContact]) async -> SaveOperationResult {
+      return await base.deleteContacts(contacts)
+    }
+
+    func mergeDuplicateGroups(
+      _ operations: [DuplicateMergeOperation]
+    ) async -> SaveOperationResult {
+      return await base.mergeDuplicateGroups(operations)
+    }
+
+    func captureDeletedSnapshots(
+      for contacts: [CNContact]
+    ) async -> [DeletedContactUndoSnapshot] {
+      return await base.captureDeletedSnapshots(for: contacts)
+    }
+
+    func fetchGroupIdentifiers(
+      forContactIdentifiers identifiers: Set<String>
+    ) async -> [String: Set<String>] {
+      return await base.fetchGroupIdentifiers(forContactIdentifiers: identifiers)
+    }
+
+    func fetchFullResolutionImageData(for contact: CNContact) async -> Data? {
+      return await base.fetchFullResolutionImageData(for: contact)
+    }
+
+    func fetchThumbnailDigests(forContactIdentifiers identifiers: Set<String>) -> [String: String] {
+      return base.fetchThumbnailDigests(forContactIdentifiers: identifiers)
+    }
+
+    func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+      return await base.applyUndoOperation(operation)
+    }
+  }
+
+  @MainActor
+  @Test func switchingContainersPreservesDisplayedHealthAndProfileUntilPublish() async throws {
+    let containerA = ContactAccountContainer(
+      id: "container-a",
+      name: "iCloud",
+      type: .cardDAV,
+      contactCount: 2
+    )
+    let containerB = ContactAccountContainer(
+      id: "container-b",
+      name: "Work",
+      type: .exchange,
+      contactCount: 0
+    )
+
+    let cardUK = makeTestCNContact(
+      givenName: "Alice",
+      familyName: "Brit",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+442079460958")]
+    )
+    let cardDE = makeTestCNContact(
+      givenName: "Bob",
+      familyName: "Deutsch",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+49301234567")]
+    )
+    let contactUK = Contact(
+      deviceContact: cardUK,
+      devicePhoneNumber: cardUK.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let contactDE = Contact(
+      deviceContact: cardDE,
+      devicePhoneNumber: cardDE.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+
+    let baseStore = EnhancementMockStore()
+    baseStore.containers = [containerA, containerB]
+    baseStore.recordsByContainer = [
+      "container-a": [.phoneEntry(contactUK), .phoneEntry(contactDE)],
+      "container-b": [],
+    ]
+    baseStore.allRecords = [.phoneEntry(contactUK), .phoneEntry(contactDE)]
+    let store = MutableAuthMockStore(base: baseStore)
+
+    let defaults = makeIsolatedDefaults()
+    let viewModel = ContactListViewModel(
+      contactStore: store,
+      preferences: CountryCodePreferences(userDefaults: defaults),
+      ignoredStore: IgnoredSuggestionsStore(userDefaults: defaults),
+      loadOnInit: false
+    )
+    await viewModel.getContacts()
+
+    let initialHealth = viewModel.addressBookHealth
+    let initialRegions = viewModel.countryProfile.detectedRegionsSorted.map(\.regionCode)
+    #expect(initialHealth.totalContacts == 2)
+    #expect(initialHealth.totalContactCards == 2)
+    #expect(initialRegions.contains("GB"))
+    #expect(initialRegions.contains("DE"))
+
+    // Switch to empty container-b while its fetch is delayed; displayed totals and profile stay
+    // aligned with container-a until container-b finishes publishing.
+    baseStore.streamDelayNanoseconds = 150_000_000
+    viewModel.setSelectedContainerID("container-b")
+    #expect(viewModel.addressBookHealth.totalContacts == 2)
+    #expect(viewModel.addressBookHealth.totalContactCards == 2)
+    #expect(viewModel.countryProfile.detectedRegionsSorted.map(\.regionCode) == initialRegions)
+
+    let completed = await viewModel.awaitPendingEvaluations()
+    #expect(completed == true)
+    #expect(viewModel.addressBookHealth.totalContacts == 0)
+    #expect(viewModel.addressBookHealth.totalContactCards == 0)
+    #expect(viewModel.countryProfile.detectedRegionsSorted.isEmpty)
+
+    // Switch back to container-a, load it, then verify authorization denial clears snapshots.
+    baseStore.streamDelayNanoseconds = 0
+    viewModel.setSelectedContainerID("container-a")
+    _ = await viewModel.awaitPendingEvaluations()
+    #expect(viewModel.addressBookHealth.totalContactCards == 2)
+
+    store.authStatus = .denied
+    await viewModel.getContacts()
+    #expect(viewModel.addressBookHealth.totalContacts == 0)
+    #expect(viewModel.addressBookHealth.totalContactCards == 0)
+    #expect(viewModel.countryProfile.detectedRegionsSorted.isEmpty)
+  }
+}
