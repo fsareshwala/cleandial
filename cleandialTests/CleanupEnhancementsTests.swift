@@ -40207,3 +40207,110 @@ struct UnifiedFallbackConstituentIsolationTests {
     #expect(calledStore == false)
   }
 }
+
+@Suite("Detached Store Operation Cancellation")
+struct DetachedStoreOperationCancellationTests {
+  @Test func cancelledTaskShortCircuitsDetachedStoreOperations() async {
+    let contact = makeTestCNContact(
+      givenName: "Cancel",
+      familyName: "Test",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+14155550100")]
+    )
+    let modelContact = Contact(
+      deviceContact: contact,
+      devicePhoneNumber: contact.phoneNumbers[0],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+    let update = PhoneNumberUpdate(
+      contact: modelContact,
+      replacementPhoneNumber: "+1 415-555-0100"
+    )
+    let service = ContactStoreService.shared
+
+    let saveTask = Task {
+      withUnsafeCurrentTask { task in
+        task?.cancel()
+      }
+
+      return await service.savePhoneNumberUpdates([update], defaultRegionCode: "US")
+    }
+    let saveResult = await saveTask.value
+    #expect(saveResult == .empty)
+
+    let snapshotTask = Task {
+      withUnsafeCurrentTask { task in
+        task?.cancel()
+      }
+
+      return await service.captureDeletedSnapshots(for: [contact])
+    }
+    let snapshots = await snapshotTask.value
+    #expect(snapshots.isEmpty)
+
+    let partialContact = CNMutableContact()
+    let photoTask = Task {
+      withUnsafeCurrentTask { task in
+        task?.cancel()
+      }
+
+      return await service.fetchFullResolutionImageData(for: partialContact)
+    }
+    let photoData = await photoTask.value
+    #expect(photoData == nil)
+
+    let groupTask = Task {
+      withUnsafeCurrentTask { task in
+        task?.cancel()
+      }
+
+      return await service.fetchGroupIdentifiers(forContactIdentifiers: [contact.identifier])
+    }
+    let groupMap = await groupTask.value
+    #expect(groupMap.isEmpty)
+  }
+
+  @Test func executeDuplicateMergeOperationsRespectsCancellation() {
+    let survivor = makeTestCNContact(givenName: "Merge", familyName: "A")
+    let absorbed = makeTestCNContact(givenName: "Merge", familyName: "B")
+    let survivorMutable = (survivor.mutableCopy() as? CNMutableContact) ?? CNMutableContact()
+    let absorbedMutable = (absorbed.mutableCopy() as? CNMutableContact) ?? CNMutableContact()
+    let operation = DuplicateMergeOperation(
+      survivorMutableContact: survivorMutable,
+      survivorIdentifier: survivor.identifier,
+      absorbedContactsToDelete: [absorbedMutable],
+      absorbedIdentifiers: [absorbed.identifier],
+      photoDonorIdentifier: nil
+    )
+
+    var executedCount = 0
+    ContactStoreService.executeDuplicateMergeOperations(
+      [operation],
+      isCancelled: {
+        return true
+      },
+      fetchContactsBatch: { _, _ in
+        return [:]
+      },
+      fetchContact: { _, _ in
+        return nil
+      },
+      executeChunk: { _ in
+        executedCount += 1
+      }
+    )
+    #expect(executedCount == 0)
+
+    let pairResult = ContactStoreService.executeBatchedDuplicateMergePairs(
+      [(operation: operation, survivorToSave: survivorMutable)],
+      isCancelled: {
+        return true
+      },
+      executeSave: { _ in
+        executedCount += 1
+      }
+    )
+    #expect(executedCount == 0)
+    #expect(pairResult == .empty)
+  }
+}

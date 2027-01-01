@@ -790,7 +790,12 @@ struct ContactStoreService: ContactStoreProviding {
       return .empty
     }
 
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return SaveOperationResult.empty
+      }
+
       let store = CNContactStore()
       let updatedContacts = Self.makeUpdatedContactsWithCounts(
         from: updates,
@@ -805,6 +810,9 @@ struct ContactStoreService: ContactStoreProviding {
       }
       return Self.executeBatchedSave(
         items,
+        isCancelled: {
+          return cancellationFlag.isCancelled || Task.isCancelled
+        },
         executeChunk: { chunk in
           let saveRequest = CNSaveRequest()
           for item in chunk {
@@ -822,7 +830,17 @@ struct ContactStoreService: ContactStoreProviding {
           print("Error saving contact update (\(nsError.domain) code \(nsError.code))")
         }
       )
-    }.value
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   @discardableResult
@@ -831,7 +849,12 @@ struct ContactStoreService: ContactStoreProviding {
       return .empty
     }
 
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return SaveOperationResult.empty
+      }
+
       let store = CNContactStore()
       let items = contacts.map { mutableContact in
         return SaveBatchItem(
@@ -842,6 +865,9 @@ struct ContactStoreService: ContactStoreProviding {
       }
       return Self.executeBatchedSave(
         items,
+        isCancelled: {
+          return cancellationFlag.isCancelled || Task.isCancelled
+        },
         executeChunk: { chunk in
           let saveRequest = CNSaveRequest()
           for item in chunk {
@@ -859,7 +885,17 @@ struct ContactStoreService: ContactStoreProviding {
           print("Error saving modified contact (\(nsError.domain) code \(nsError.code))")
         }
       )
-    }.value
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   @discardableResult
@@ -868,7 +904,12 @@ struct ContactStoreService: ContactStoreProviding {
       return .empty
     }
 
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return SaveOperationResult.empty
+      }
+
       let store = CNContactStore()
       let items = contacts.map { contact in
         return SaveBatchItem(
@@ -879,6 +920,9 @@ struct ContactStoreService: ContactStoreProviding {
       }
       return Self.executeBatchedSave(
         items,
+        isCancelled: {
+          return cancellationFlag.isCancelled || Task.isCancelled
+        },
         executeChunk: { chunk in
           let saveRequest = CNSaveRequest()
           for item in chunk {
@@ -896,7 +940,17 @@ struct ContactStoreService: ContactStoreProviding {
           print("Error deleting contact (\(nsError.domain) code \(nsError.code))")
         }
       )
-    }.value
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   @discardableResult
@@ -931,6 +985,9 @@ struct ContactStoreService: ContactStoreProviding {
   static func executeDuplicateMergeOperations(
     _ operations: [DuplicateMergeOperation],
     chunkSize: Int = donorPhotoPrefetchChunkSize,
+    isCancelled: () -> Bool = {
+      return Task.isCancelled
+    },
     fetchContactsBatch: ([String], [any CNKeyDescriptor]) -> [String: CNContact],
     fetchContact: (String, [any CNKeyDescriptor]) -> CNContact?,
     executeChunk: ([(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]) -> Void
@@ -948,6 +1005,10 @@ struct ContactStoreService: ContactStoreProviding {
     ]
     var startIndex = 0
     while startIndex < operations.count {
+      if isCancelled() {
+        break
+      }
+
       let endIndex = min(operations.count, startIndex + safeChunkSize)
       let chunk = Array(operations[startIndex..<endIndex])
       autoreleasepool {
@@ -1124,6 +1185,9 @@ struct ContactStoreService: ContactStoreProviding {
   /// exceeds 1, falling back to fresh-copy per-operation saves when the batched write throws.
   static func executeBatchedDuplicateMergePairs(
     _ pairs: [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)],
+    isCancelled: () -> Bool = {
+      return Task.isCancelled
+    },
     executeSave: (
       [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]
     ) throws -> Void,
@@ -1136,6 +1200,10 @@ struct ContactStoreService: ContactStoreProviding {
     var succeededIDs: Set<String> = []
 
     for subChunk in subChunks {
+      if isCancelled() {
+        break
+      }
+
       if subChunk.count == 1 {
         let single = subChunk[0]
         do {
@@ -1160,6 +1228,10 @@ struct ContactStoreService: ContactStoreProviding {
         }
       } catch {
         for pair in subChunk {
+          if isCancelled() {
+            break
+          }
+
           do {
             try executeSave([pair])
             succeeded += 1
@@ -1211,7 +1283,15 @@ struct ContactStoreService: ContactStoreProviding {
       return .empty
     }
 
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return SaveOperationResult.empty
+      }
+
+      let isCancelled: () -> Bool = {
+        return cancellationFlag.isCancelled || Task.isCancelled
+      }
       let store = CNContactStore()
       let constituentCache = Self.ContainerConstituentCache()
       let groupsByContactID: [String: [CNGroup]]
@@ -1227,6 +1307,7 @@ struct ContactStoreService: ContactStoreProviding {
 
       Self.executeDuplicateMergeOperations(
         operations,
+        isCancelled: isCancelled,
         fetchContactsBatch: { identifiers, keys in
           return Self.fetchStoredContacts(
             withIdentifiers: identifiers,
@@ -1244,6 +1325,7 @@ struct ContactStoreService: ContactStoreProviding {
         executeChunk: { chunkPairs in
           let chunkResult = Self.executeBatchedDuplicateMergePairs(
             chunkPairs,
+            isCancelled: isCancelled,
             executeSave: { pairsToSave in
               let saveRequest = try Self.makeMergeSaveRequest(for: pairsToSave)
               try store.execute(saveRequest)
@@ -1274,7 +1356,17 @@ struct ContactStoreService: ContactStoreProviding {
         failedCount: failed,
         succeededIdentifiers: succeededIDs
       )
-    }.value
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   func loadGroupMembershipSnapshot() async -> ContactGroupMembershipSnapshot? {
@@ -1298,13 +1390,22 @@ struct ContactStoreService: ContactStoreProviding {
       return []
     }
 
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return [DeletedContactUndoSnapshot]()
+      }
+
       let store = CNContactStore()
       let groupsByContactID: [String: [CNGroup]]
       if let groupMembershipSnapshot {
         groupsByContactID = groupMembershipSnapshot.groupsByContactID
       } else {
         groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
+      }
+
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return [DeletedContactUndoSnapshot]()
       }
 
       let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
@@ -1316,27 +1417,48 @@ struct ContactStoreService: ContactStoreProviding {
       let resolution = Self.resolveDeletedSnapshotContainersAndConstituents(
         for: contacts,
         allContainerIdentifiers: {
+          if cancellationFlag.isCancelled || Task.isCancelled {
+            return []
+          }
+
           return cachedAllContainerIDs ?? []
         },
         enumerateContactIDsInContainer: { containerID, visit in
+          if cancellationFlag.isCancelled || Task.isCancelled {
+            return
+          }
+
           let idOnlyKeys: [any CNKeyDescriptor] = [CNContactIdentifierKey as any CNKeyDescriptor]
           let predicate = CNContact.predicateForContactsInContainer(withIdentifier: containerID)
           let request = CNContactFetchRequest(keysToFetch: idOnlyKeys)
           request.predicate = predicate
           request.unifyResults = false
-          try store.enumerateContacts(with: request) { contact, _ in
+          try store.enumerateContacts(with: request) { contact, stop in
+            if cancellationFlag.isCancelled || Task.isCancelled {
+              stop.pointee = true
+              return
+            }
+
             autoreleasepool {
               visit(contact.identifier)
             }
           }
         },
         fallbackContainerIDForContact: { contactID in
+          if cancellationFlag.isCancelled || Task.isCancelled {
+            return nil
+          }
+
           let containerPredicate = CNContainer.predicateForContainerOfContact(
             withIdentifier: contactID
           )
           return try? store.containers(matching: containerPredicate).first?.identifier
         },
         fetchConstituents: { unifiedTargets, cachedConstituentIDs in
+          if cancellationFlag.isCancelled || Task.isCancelled {
+            return [:]
+          }
+
           return Self.fetchConstituentsByUnifiedID(
             forUnifiedContacts: unifiedTargets,
             keysToFetch: Self.bulkEnumerationKeys() + photoKeys,
@@ -1347,6 +1469,10 @@ struct ContactStoreService: ContactStoreProviding {
         }
       )
 
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return [DeletedContactUndoSnapshot]()
+      }
+
       return Self.buildDeletedSnapshots(
         for: contacts,
         groupsByContactID: groupsByContactID,
@@ -1354,6 +1480,10 @@ struct ContactStoreService: ContactStoreProviding {
         constituentsByUnifiedID: resolution.constituentsByUnifiedID,
         constituentContainerIDByContactID: resolution.constituentContainerIDByContactID,
         fetchFullResolutionPhotos: { photoIDs in
+          if cancellationFlag.isCancelled || Task.isCancelled {
+            return [:]
+          }
+
           return Self.fetchStoredContacts(
             withIdentifiers: photoIDs,
             keysToFetch: photoFetchKeys,
@@ -1362,7 +1492,17 @@ struct ContactStoreService: ContactStoreProviding {
           )
         }
       )
-    }.value
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   /// Assembles deleted-contact undo snapshots while batching full-resolution photo fetches only
@@ -1664,17 +1804,36 @@ struct ContactStoreService: ContactStoreProviding {
       return [:]
     }
 
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return [String: Set<String>]()
+      }
+
       let store = CNContactStore()
       let groupsByContactID = Self.loadGroupsByContactIdentifier(from: store)
       var result: [String: Set<String>] = [:]
       for identifier in identifiers {
+        if cancellationFlag.isCancelled || Task.isCancelled {
+          return [String: Set<String>]()
+        }
+
         let groupIDs = Set((groupsByContactID[identifier] ?? []).map(\.identifier))
         result[identifier] = groupIDs
       }
 
       return result
-    }.value
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   static func fetchFullResolutionImageData(
@@ -1790,7 +1949,12 @@ struct ContactStoreService: ContactStoreProviding {
       return contact.imageData
     }
 
-    return await Task.detached {
+    let cancellationFlag = CancellationFlag()
+    let detachedTask = Task.detached {
+      if cancellationFlag.isCancelled || Task.isCancelled {
+        return Data?.none
+      }
+
       let store = CNContactStore()
       let photoKeys: [any CNKeyDescriptor] = [CNContactImageDataKey as any CNKeyDescriptor]
       guard
@@ -1805,7 +1969,17 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       return fetched.imageData
-    }.value
+    }
+
+    return await withTaskCancellationHandler(
+      operation: {
+        return await detachedTask.value
+      },
+      onCancel: {
+        cancellationFlag.cancel()
+        detachedTask.cancel()
+      }
+    )
   }
 
   /// Fetches `CNContactThumbnailImageDataKey` values in bounded chunks preferring exact
@@ -2028,6 +2202,9 @@ struct ContactStoreService: ContactStoreProviding {
 
   @discardableResult
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult {
+    // Intentionally uncancellable: `ContactListViewModel.undoLastAction()` pops the undo entry
+    // whenever `failedCount == 0 && succeededCount > 0`, so aborting mid-batch would discard
+    // un-reverted snapshots. `executeUndoLastAction()` runs outside view-lifecycle `.task`.
     return await Task.detached {
       let backend = CNContactStoreUndoBackend(store: CNContactStore())
       return Self.executeUndoOperation(operation, in: backend)
