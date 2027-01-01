@@ -35941,6 +35941,96 @@ struct DeferredThumbnailFetchTests {
     #expect(savedPhotosBySurvivor["surv-shared-b"] == .some(imageShared))
   }
 
+  @Test func executeBatchedDuplicateMergePairsBatchesDisjointAndFallsBackPerOperation() {
+    func makePair(
+      survivorID: String,
+      absorbedID: String
+    ) -> (operation: DuplicateMergeOperation, survivorToSave: CNMutableContact) {
+      let survivor = CNMutableContact()
+      survivor.givenName = survivorID
+      let absorbed = CNMutableContact()
+      absorbed.givenName = absorbedID
+      let op = DuplicateMergeOperation(
+        survivorMutableContact: survivor,
+        survivorIdentifier: survivorID,
+        absorbedContactsToDelete: [absorbed],
+        absorbedIdentifiers: [absorbedID],
+        photoDonorIdentifier: nil
+      )
+      return (operation: op, survivorToSave: survivor)
+    }
+
+    // 1. Disjoint chunk succeeds in 1 batched executeSave call.
+    let disjointPairs = [
+      makePair(survivorID: "surv-a", absorbedID: "abs-a"),
+      makePair(survivorID: "surv-b", absorbedID: "abs-b"),
+      makePair(survivorID: "surv-c", absorbedID: "abs-c"),
+    ]
+    var batchSizes: [Int] = []
+    var succeededOps: [String] = []
+    let batchResult = ContactStoreService.executeBatchedDuplicateMergePairs(
+      disjointPairs,
+      executeSave: { chunk in
+        batchSizes.append(chunk.count)
+      },
+      onOperationSucceeded: { op, _ in
+        succeededOps.append(op.survivorIdentifier)
+      }
+    )
+    #expect(batchSizes == [3])
+    #expect(batchResult.succeededCount == 3)
+    #expect(batchResult.failedCount == 0)
+    #expect(batchResult.succeededIdentifiers == ["surv-a", "surv-b", "surv-c"])
+    #expect(succeededOps == ["surv-a", "surv-b", "surv-c"])
+
+    // 2. Overlapping contact IDs partition into separate disjoint sub-chunks.
+    let overlappingPairs = [
+      makePair(survivorID: "surv-1", absorbedID: "shared-x"),
+      makePair(survivorID: "surv-2", absorbedID: "shared-x"),
+      makePair(survivorID: "surv-3", absorbedID: "abs-3"),
+    ]
+    let partitioned = ContactStoreService.partitionMergePairsIntoDisjointChunks(overlappingPairs)
+    #expect(partitioned.count == 2)
+    #expect(partitioned[0].map(\.operation.survivorIdentifier) == ["surv-1"])
+    #expect(partitioned[1].map(\.operation.survivorIdentifier) == ["surv-2", "surv-3"])
+
+    // 3. Failed batched save falls back per-operation and preserves partial success.
+    var fallbackCalls: [[String]] = []
+    var fallbackSucceeded: [String] = []
+    var fallbackFailed: [String] = []
+    let fallbackResult = ContactStoreService.executeBatchedDuplicateMergePairs(
+      disjointPairs,
+      executeSave: { chunk in
+        let ids = chunk.map(\.operation.survivorIdentifier)
+        fallbackCalls.append(ids)
+        if chunk.count > 1 {
+          throw NSError(domain: "TestMergeError", code: 42)
+        }
+
+        if ids == ["surv-b"] {
+          throw NSError(domain: "TestMergeError", code: 99)
+        }
+      },
+      onOperationSucceeded: { op, _ in
+        fallbackSucceeded.append(op.survivorIdentifier)
+      },
+      onOperationFailed: { _, op in
+        fallbackFailed.append(op.survivorIdentifier)
+      }
+    )
+    #expect(fallbackCalls == [
+      ["surv-a", "surv-b", "surv-c"],
+      ["surv-a"],
+      ["surv-b"],
+      ["surv-c"],
+    ])
+    #expect(fallbackResult.succeededCount == 2)
+    #expect(fallbackResult.failedCount == 1)
+    #expect(fallbackResult.succeededIdentifiers == ["surv-a", "surv-c"])
+    #expect(fallbackSucceeded == ["surv-a", "surv-c"])
+    #expect(fallbackFailed == ["surv-b"])
+  }
+
   @MainActor
   @Test func ignoringSingleItemPrunesOnlyItsSearchIndexEntryAcrossAllSixCategories() async {
     let format1 = makeTestCNContact(

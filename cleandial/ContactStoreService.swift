@@ -904,6 +904,26 @@ struct ContactStoreService: ContactStoreProviding {
     fetchContact: (String, [any CNKeyDescriptor]) -> CNContact?,
     executeOperation: (DuplicateMergeOperation, CNMutableContact) -> Void
   ) {
+    executeDuplicateMergeOperations(
+      operations,
+      chunkSize: chunkSize,
+      fetchContactsBatch: fetchContactsBatch,
+      fetchContact: fetchContact,
+      executeChunk: { chunkPairs in
+        for pair in chunkPairs {
+          executeOperation(pair.operation, pair.survivorToSave)
+        }
+      }
+    )
+  }
+
+  static func executeDuplicateMergeOperations(
+    _ operations: [DuplicateMergeOperation],
+    chunkSize: Int = donorPhotoPrefetchChunkSize,
+    fetchContactsBatch: ([String], [any CNKeyDescriptor]) -> [String: CNContact],
+    fetchContact: (String, [any CNKeyDescriptor]) -> CNContact?,
+    executeChunk: ([(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]) -> Void
+  ) {
     enum DonorPlan {
       case skip
       case inlineAvailable(CNContact)
@@ -984,6 +1004,9 @@ struct ContactStoreService: ContactStoreProviding {
           }
         }
 
+        var preparedPairs:
+          [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)] = []
+        preparedPairs.reserveCapacity(chunk.count)
         for (index, operation) in chunk.enumerated() {
           autoreleasepool {
             guard !operation.absorbedContactsToDelete.isEmpty else {
@@ -1029,13 +1052,143 @@ struct ContactStoreService: ContactStoreProviding {
                 return fetchContact(identifier, keys)
               }
             )
-            executeOperation(operation, survivorToSave)
+            preparedPairs.append((operation: operation, survivorToSave: survivorToSave))
           }
+        }
+
+        if !preparedPairs.isEmpty {
+          executeChunk(preparedPairs)
         }
       }
 
       startIndex = endIndex
     }
+  }
+
+  /// Partitions prepared duplicate-merge pairs into contiguous sub-chunks whose survivor and
+  /// absorbed contact identifiers are strictly disjoint so one `CNSaveRequest` never touches the
+  /// same contact twice.
+  static func partitionMergePairsIntoDisjointChunks(
+    _ pairs: [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]
+  ) -> [[(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]] {
+    guard !pairs.isEmpty else {
+      return []
+    }
+
+    var chunks: [[(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]] = []
+    var currentChunk: [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)] = []
+    var seenIdentifiers: Set<String> = []
+
+    for pair in pairs {
+      var pairIDs: Set<String> = [
+        pair.operation.survivorIdentifier,
+        pair.survivorToSave.identifier,
+      ]
+      for absorbedID in pair.operation.absorbedIdentifiers {
+        pairIDs.insert(absorbedID)
+      }
+
+      for duplicate in pair.operation.absorbedContactsToDelete {
+        pairIDs.insert(duplicate.identifier)
+      }
+
+      if !currentChunk.isEmpty && !seenIdentifiers.isDisjoint(with: pairIDs) {
+        chunks.append(currentChunk)
+        currentChunk = []
+        seenIdentifiers.removeAll(keepingCapacity: true)
+      }
+
+      currentChunk.append(pair)
+      seenIdentifiers.formUnion(pairIDs)
+    }
+
+    if !currentChunk.isEmpty {
+      chunks.append(currentChunk)
+    }
+
+    return chunks
+  }
+
+  /// Executes disjoint duplicate-merge pairs in a single `CNSaveRequest` per sub-chunk when size
+  /// exceeds 1, falling back to fresh-copy per-operation saves when the batched write throws.
+  static func executeBatchedDuplicateMergePairs(
+    _ pairs: [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)],
+    executeSave: (
+      [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]
+    ) throws -> Void,
+    onOperationSucceeded: (DuplicateMergeOperation, CNMutableContact) -> Void = { _, _ in },
+    onOperationFailed: (Error, DuplicateMergeOperation) -> Void = { _, _ in }
+  ) -> SaveOperationResult {
+    let subChunks = partitionMergePairsIntoDisjointChunks(pairs)
+    var succeeded = 0
+    var failed = 0
+    var succeededIDs: Set<String> = []
+
+    for subChunk in subChunks {
+      if subChunk.count == 1 {
+        let single = subChunk[0]
+        do {
+          try executeSave([single])
+          succeeded += 1
+          succeededIDs.insert(single.operation.survivorIdentifier)
+          onOperationSucceeded(single.operation, single.survivorToSave)
+        } catch {
+          failed += 1
+          onOperationFailed(error, single.operation)
+        }
+
+        continue
+      }
+
+      do {
+        try executeSave(subChunk)
+        for pair in subChunk {
+          succeeded += 1
+          succeededIDs.insert(pair.operation.survivorIdentifier)
+          onOperationSucceeded(pair.operation, pair.survivorToSave)
+        }
+      } catch {
+        for pair in subChunk {
+          do {
+            try executeSave([pair])
+            succeeded += 1
+            succeededIDs.insert(pair.operation.survivorIdentifier)
+            onOperationSucceeded(pair.operation, pair.survivorToSave)
+          } catch {
+            failed += 1
+            onOperationFailed(error, pair.operation)
+          }
+        }
+      }
+    }
+
+    return SaveOperationResult(
+      succeededCount: succeeded,
+      failedCount: failed,
+      succeededIdentifiers: succeededIDs
+    )
+  }
+
+  private static func makeMergeSaveRequest(
+    for pairs: [(operation: DuplicateMergeOperation, survivorToSave: CNMutableContact)]
+  ) throws -> CNSaveRequest {
+    let saveRequest = CNSaveRequest()
+    for pair in pairs {
+      guard let freshSurvivor = pair.survivorToSave.mutableCopy() as? CNMutableContact else {
+        throw SaveBatchError.mutableCopyFailed
+      }
+
+      saveRequest.update(freshSurvivor)
+      for duplicate in pair.operation.absorbedContactsToDelete {
+        guard let freshDuplicate = duplicate.mutableCopy() as? CNMutableContact else {
+          throw SaveBatchError.mutableCopyFailed
+        }
+
+        saveRequest.delete(freshDuplicate)
+      }
+    }
+
+    return saveRequest
   }
 
   @discardableResult
@@ -1077,33 +1230,31 @@ struct ContactStoreService: ContactStoreProviding {
             in: store
           )
         },
-        executeOperation: { operation, survivorToSave in
-          // Execute survivor update and absorbed duplicate deletions atomically in one CNSaveRequest.
-          let saveRequest = CNSaveRequest()
-          saveRequest.update(survivorToSave)
-          for duplicate in operation.absorbedContactsToDelete {
-            saveRequest.delete(duplicate)
-          }
-
-          do {
-            try store.execute(saveRequest)
-            succeeded += 1
-            succeededIDs.insert(operation.survivorIdentifier)
-          } catch {
-            failed += 1
-            let nsError = error as NSError
-            print("Error merging duplicate group (\(nsError.domain) code \(nsError.code))")
-            return
-          }
-
-          // Best-effort preservation of same-container CNGroup (Contacts List) memberships.
-          Self.preserveGroupMemberships(
-            for: operation,
-            survivorToAdd: survivorToSave,
-            groupsByContactID: groupsByContactID,
-            constituentCache: constituentCache,
-            in: store
+        executeChunk: { chunkPairs in
+          let chunkResult = Self.executeBatchedDuplicateMergePairs(
+            chunkPairs,
+            executeSave: { pairsToSave in
+              let saveRequest = try Self.makeMergeSaveRequest(for: pairsToSave)
+              try store.execute(saveRequest)
+            },
+            onOperationSucceeded: { operation, survivorToSave in
+              // Best-effort preservation of same-container CNGroup (Contacts List) memberships.
+              Self.preserveGroupMemberships(
+                for: operation,
+                survivorToAdd: survivorToSave,
+                groupsByContactID: groupsByContactID,
+                constituentCache: constituentCache,
+                in: store
+              )
+            },
+            onOperationFailed: { error, _ in
+              let nsError = error as NSError
+              print("Error merging duplicate group (\(nsError.domain) code \(nsError.code))")
+            }
           )
+          succeeded += chunkResult.succeededCount
+          failed += chunkResult.failedCount
+          succeededIDs.formUnion(chunkResult.succeededIdentifiers)
         }
       )
 
