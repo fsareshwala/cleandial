@@ -42712,4 +42712,112 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
       #expect(item.updatedMutableContact.givenName == sample.expected)
     }
   }
+
+  @Test
+  func formatBirthdaySummarySupportsNonGregorianBirthdayAndCalendarEra() throws {
+    let hebrewCalendar = Calendar(identifier: .hebrew)
+    let hebrewCardA = CNMutableContact()
+    hebrewCardA.givenName = "Miriam"
+    hebrewCardA.familyName = "Cohen"
+    hebrewCardA.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0131")
+      )
+    ]
+    hebrewCardA.nonGregorianBirthday = DateComponents(
+      calendar: hebrewCalendar,
+      year: 5755,
+      month: 1,
+      day: 15
+    )
+
+    let hebrewCardB = CNMutableContact()
+    hebrewCardB.givenName = "Miriam"
+    hebrewCardB.familyName = "Cohen"
+    hebrewCardB.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0131")
+      )
+    ]
+
+    let hebrewGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [hebrewCardA.copy() as! CNContact, hebrewCardB.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let hebrewSummary = try #require(hebrewGroup.mergedPreview.birthdaySummary)
+    #expect(!hebrewSummary.isEmpty)
+    #expect(hebrewSummary.contains("5755"))
+
+    let chineseCalendar = Calendar(identifier: .chinese)
+    let chineseCardA = CNMutableContact()
+    chineseCardA.givenName = "Wei"
+    chineseCardA.familyName = "Lin"
+    chineseCardA.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0132")
+      )
+    ]
+    chineseCardA.nonGregorianBirthday = DateComponents(
+      calendar: chineseCalendar,
+      era: 78,
+      year: 41,
+      month: 8,
+      day: 15
+    )
+
+    let chineseCardB = CNMutableContact()
+    chineseCardB.givenName = "Wei"
+    chineseCardB.familyName = "Lin"
+    chineseCardB.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0132")
+      )
+    ]
+
+    let chineseGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [chineseCardA.copy() as! CNContact, chineseCardB.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let chineseSummary = try #require(chineseGroup.mergedPreview.birthdaySummary)
+    #expect(!chineseSummary.isEmpty)
+
+    // Partial-key contact with only CNContactBirthdayKey (no CNContactNonGregorianBirthdayKey)
+    // must never trigger an unfetched-key violation.
+    let recorder = PartialKeyViolationRecorder()
+    let partialCard = PartialKeySpyMutableContact(
+      customIdentifier: "partial-non-gregorian-bday",
+      availableKeys: [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactPhoneNumbersKey, CNContactBirthdayKey],
+      backing: PartialKeyContactBacking(
+        givenName: "No",
+        familyName: "AltKey",
+        phoneNumbers: [
+          CNLabeledValue(
+            label: CNLabelPhoneNumberMobile,
+            value: CNPhoneNumber(stringValue: "+1 415-555-0133")
+          )
+        ]
+      ),
+      recorder: recorder
+    )
+    let partialOther = makeTestCNContact(
+      givenName: "No",
+      familyName: "AltKey",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "+1 415-555-0133")]
+    )
+    _ = ContactMerger.makeDuplicateGroup(
+      from: [partialCard, partialOther],
+      reason: "Same phone number",
+      confidence: .high,
+      defaultRegionCode: "US"
+    )
+    #expect(recorder.violations.isEmpty)
+  }
 }

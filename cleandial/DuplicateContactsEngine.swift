@@ -8642,10 +8642,31 @@ enum ContactMerger {
   }
 
   private static func formatBirthdaySummary(for contact: CNContact) -> String? {
-    guard contact.isKeyAvailable(CNContactBirthdayKey), let bday = contact.birthday else {
-      return nil
+    if contact.isKeyAvailable(CNContactBirthdayKey),
+      let bday = contact.birthday,
+      let formatted = formatBirthdayComponents(
+        bday,
+        defaultCalendar: Calendar(identifier: .gregorian)
+      )
+    {
+      return formatted
     }
 
+    if contact.isKeyAvailable(CNContactNonGregorianBirthdayKey),
+      let altBday = contact.nonGregorianBirthday,
+      let altCalendar = altBday.calendar,
+      let formatted = formatBirthdayComponents(altBday, defaultCalendar: altCalendar)
+    {
+      return formatted
+    }
+
+    return nil
+  }
+
+  private static func formatBirthdayComponents(
+    _ bday: DateComponents,
+    defaultCalendar: Calendar
+  ) -> String? {
     guard
       let month = bday.month,
       let day = bday.day,
@@ -8662,16 +8683,53 @@ enum ContactMerger {
       validYear = nil
     }
 
+    let calendar = bday.calendar ?? defaultCalendar
     var comps = DateComponents()
+    comps.calendar = calendar
     comps.month = month
     comps.day = day
-    comps.year = validYear ?? 2000
-    let calendar = Calendar(identifier: .gregorian)
-    guard let date = calendar.date(from: comps) else {
+    if let isLeapMonth = bday.isLeapMonth {
+      comps.isLeapMonth = isLeapMonth
+    }
+
+    if let era = bday.era, era != NSDateComponentUndefined {
+      comps.era = era
+    }
+
+    let resolvedDate: Date?
+    if let validYear {
+      comps.year = validYear
+      resolvedDate = calendar.date(from: comps)
+    } else if calendar.identifier == .gregorian || calendar.identifier == .iso8601 {
+      comps.year = 2000
+      resolvedDate = calendar.date(from: comps)
+    } else {
+      resolvedDate =
+        calendar.date(from: comps)
+        ?? calendar.nextDate(
+          after: Date(),
+          matching: comps,
+          matchingPolicy: .nextTimePreservingSmallerComponents
+        )
+    }
+
+    guard let date = resolvedDate else {
       return nil
     }
 
-    return formatBirthdayDate(date, hasYear: validYear != nil)
+    let hasYear: Bool
+    if validYear != nil {
+      hasYear = true
+    } else {
+      hasYear = false
+    }
+
+    return formatBirthdayDate(
+      date,
+      hasYear: hasYear,
+      calendar: calendar,
+      timeZone: calendar.timeZone
+    )
   }
 
   private static func formatPostalAddressOneLine(_ address: CNPostalAddress) -> String {
