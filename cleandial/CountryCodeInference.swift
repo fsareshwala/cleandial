@@ -65,7 +65,13 @@ struct AddressBookCountryProfile: Sendable {
     var prefix4CountsByRegion: [String: [String: Int]] = [:]
     var organizationRegions: [String: [String: Int]] = [:]
     var familyNameRegions: [String: [String: Int]] = [:]
+    struct CachedCardKeys {
+      let orgKey: String?
+      let familyKey: String?
+    }
+
     var processedPostalContactIDs: Set<String> = []
+    var cardKeysByContactID: [String: CachedCardKeys] = [:]
 
     func recordPostalRegions(for deviceContact: CNContact) {
       let contactID = deviceContact.identifier
@@ -115,11 +121,23 @@ struct AddressBookCountryProfile: Sendable {
         prefix4CountsByRegion[region, default: [:]][p4, default: 0] += 1
       }
 
-      if let orgKey = normalizedOrganizationKey(from: deviceContact) {
+      let cardKeys: CachedCardKeys
+      if let cachedKeys = cardKeysByContactID[contactID] {
+        cardKeys = cachedKeys
+      } else {
+        let computed = CachedCardKeys(
+          orgKey: normalizedOrganizationKey(from: deviceContact),
+          familyKey: normalizedFamilyNameKey(from: deviceContact)
+        )
+        cardKeysByContactID[contactID] = computed
+        cardKeys = computed
+      }
+
+      if let orgKey = cardKeys.orgKey {
         organizationRegions[orgKey, default: [:]][region, default: 0] += 1
       }
 
-      if let familyKey = normalizedFamilyNameKey(from: deviceContact) {
+      if let familyKey = cardKeys.familyKey {
         familyNameRegions[familyKey, default: [:]][region, default: 0] += 1
       }
     }
