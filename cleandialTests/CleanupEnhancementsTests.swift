@@ -38354,3 +38354,31 @@ struct InvalidNumberEmailDelimiterRejectionTests {
     }
   }
 }
+
+@Suite("Phonetic Family Bucket Guard")
+struct PhoneticFamilyBucketGuardTests {
+  @Test func pairsMultiWordPhoneticFamilyOnlyWithSplitPhoneticName() {
+    let familyOnlyMutable = CNMutableContact()
+    familyOnlyMutable.contactType = .person
+    familyOnlyMutable.phoneticFamilyName = "Alex Morgan"
+    let familyOnlyCard = familyOnlyMutable.copy() as! CNContact
+
+    let splitMutable = CNMutableContact()
+    splitMutable.contactType = .person
+    splitMutable.phoneticGivenName = "Alex"
+    splitMutable.phoneticFamilyName = "Morgan"
+    let splitCard = splitMutable.copy() as! CNContact
+
+    let groups = DuplicateDetector.detectGroups(
+      from: [familyOnlyCard, splitCard],
+      defaultRegionCode: "US",
+      phoneNumberUtility: Contact.sharedPhoneNumberUtility
+    )
+
+    #expect(groups.count == 1)
+    if let group = groups.first {
+      let ids = Set(group.sourceContacts.map(\.identifier))
+      #expect(ids == Set([familyOnlyCard.identifier, splitCard.identifier]))
+    }
+  }
+}

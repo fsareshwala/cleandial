@@ -744,7 +744,9 @@ enum DuplicateDetector {
           }
         } else if fp.foldedPhoneticPersonFullName.count >= 2 {
           let phoneticBucketKey: String
-          if fp.phoneticGivenFolded.isEmpty && !fp.phoneticFamilyFolded.isEmpty {
+          if fp.phoneticGivenFolded.isEmpty && !fp.phoneticFamilyFolded.isEmpty
+            && !fp.foldedPhoneticPersonFullName.contains(" ")
+          {
             phoneticBucketKey = "family:\(fp.foldedPhoneticPersonFullName)"
           } else if !fp.phoneticGivenFolded.isEmpty && fp.phoneticFamilyFolded.isEmpty
             && !fp.foldedPhoneticPersonFullName.contains(" ")
@@ -2047,15 +2049,60 @@ enum DuplicateDetector {
     _ a: ContactFingerprint,
     _ b: ContactFingerprint
   ) -> NameCompatibility {
-    if phoneticPersonReadingsConflict(a, b) {
-      return .distinctNames
-    }
-
     let aIsGivenOnly = !a.phoneticGivenFolded.isEmpty && a.phoneticFamilyFolded.isEmpty
     let bIsGivenOnly = !b.phoneticGivenFolded.isEmpty && b.phoneticFamilyFolded.isEmpty
     let aIsFamilyOnly = a.phoneticGivenFolded.isEmpty && !a.phoneticFamilyFolded.isEmpty
     let bIsFamilyOnly = b.phoneticGivenFolded.isEmpty && !b.phoneticFamilyFolded.isEmpty
     if (aIsGivenOnly && bIsFamilyOnly) || (aIsFamilyOnly && bIsGivenOnly) {
+      return .distinctNames
+    }
+
+    if !a.foldedPhoneticPersonFullName.isEmpty
+      && a.foldedPhoneticPersonFullName == b.foldedPhoneticPersonFullName
+    {
+      let aHasBoth = !a.phoneticGivenFolded.isEmpty && !a.phoneticFamilyFolded.isEmpty
+      let bHasBoth = !b.phoneticGivenFolded.isEmpty && !b.phoneticFamilyFolded.isEmpty
+      if aHasBoth != bHasBoth {
+        if !a.phoneticMiddleFolded.isEmpty
+          && !b.phoneticMiddleFolded.isEmpty
+          && a.phoneticMiddleFolded != b.phoneticMiddleFolded
+        {
+          return .distinctNames
+        }
+
+        let singleField: String
+        let splitGiven: String
+        let splitFamily: String
+        if aHasBoth {
+          if bIsGivenOnly {
+            singleField = b.phoneticGivenFolded
+          } else {
+            singleField = b.phoneticFamilyFolded
+          }
+
+          splitGiven = a.phoneticGivenFolded
+          splitFamily = a.phoneticFamilyFolded
+        } else {
+          if aIsGivenOnly {
+            singleField = a.phoneticGivenFolded
+          } else {
+            singleField = a.phoneticFamilyFolded
+          }
+
+          splitGiven = b.phoneticGivenFolded
+          splitFamily = b.phoneticFamilyFolded
+        }
+
+        let segments = singleField.split(separator: " ").map(String.init)
+        if canSplitWordSegments(segments, intoGiven: splitGiven, andFamily: splitFamily) {
+          return .exact
+        } else {
+          return .distinctNames
+        }
+      }
+    }
+
+    if phoneticPersonReadingsConflict(a, b) {
       return .distinctNames
     }
 
