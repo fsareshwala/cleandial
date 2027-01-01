@@ -69,6 +69,7 @@ struct Contact: Identifiable, @unchecked Sendable {
 
     let parsed: PhoneNumber
     let resolvedParseRegion: String?
+    var precomputedFormattedInternational: String?
     if sanitizedPhoneNumber.isEmpty
       || CountryCodeResolver.hasUnsupportedPhoneCharacters(in: sanitizedPhoneNumber)
       || (!hasExplicitPlus && !parseNonExplicitNumbers)
@@ -97,12 +98,13 @@ struct Contact: Identifiable, @unchecked Sendable {
           ignoreType: true
         )
         if hasExplicitPlus {
-          if CountryCodeResolver.isValidExplicitPlusParse(
+          if let formatted = CountryCodeResolver.validatedExplicitPlusInternationalFormat(
             candidate,
             forSanitized: sanitizedPhoneNumber,
             phoneNumberUtility: phoneNumberUtility
           ) {
             parsed = candidate
+            precomputedFormattedInternational = formatted
           } else {
             parsed = PhoneNumber.notPhoneNumber()
           }
@@ -147,6 +149,8 @@ struct Contact: Identifiable, @unchecked Sendable {
 
     if parsed == PhoneNumber.notPhoneNumber() {
       self.formattedInternational = nil
+    } else if let precomputedFormattedInternational {
+      self.formattedInternational = precomputedFormattedInternational
     } else {
       self.formattedInternational = phoneNumberUtility.format(parsed, toType: .international)
     }

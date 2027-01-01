@@ -699,15 +699,16 @@ final class ContactScanCache {
         withRegion: normalizedRegion,
         ignoreType: true
       ),
-      CountryCodeResolver.isValidExplicitPlusParse(
-        candidate,
-        forSanitized: sanitized,
-        phoneNumberUtility: phoneNumberUtility
-      )
+      let formattedInternational =
+        CountryCodeResolver.validatedExplicitPlusInternationalFormat(
+          candidate,
+          forSanitized: sanitized,
+          phoneNumberUtility: phoneNumberUtility
+        )
     {
       parsed = candidate
       e164 = phoneNumberUtility.format(candidate, toType: .e164)
-      international = phoneNumberUtility.format(candidate, toType: .international)
+      international = formattedInternational
     } else {
       parsed = nil
       e164 = nil
@@ -2204,23 +2205,23 @@ enum CountryCodeResolver {
   /// would otherwise reinterpret using the fallback region), preserves any parsed extension, and
   /// formats internationally without `"NA"` placeholders or leading-zero truncation. Pass
   /// `preferStoredRegionID: true` only when `parsed` was created with `ignoreType: false`.
-  static func isValidExplicitPlusParse(
+  static func validatedExplicitPlusInternationalFormat(
     _ parsed: PhoneNumber,
     forSanitized sanitized: String,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
     preferStoredRegionID: Bool = false
-  ) -> Bool {
+  ) -> String? {
     guard parsed != PhoneNumber.notPhoneNumber() && parsed.countryCode > 0 else {
-      return false
+      return nil
     }
 
     let split = splitPhoneBodyAndExtension(from: sanitized)
     if hasUnsupportedPhoneCharacters(inSanitized: sanitized, body: split.body) {
-      return false
+      return nil
     }
 
     if (parsed.numberExtension ?? "") != (split.extensionDigits ?? "") {
-      return false
+      return nil
     }
 
     let normalizedBody = normalizeExplicitPlusPrefixForParsing(
@@ -2228,27 +2229,27 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility
     )
     guard normalizedBody.hasPrefix("+") else {
-      return false
+      return nil
     }
 
     let bodyDigits = extractASCIIPhoneDigits(from: split.body)
     guard let firstDigit = bodyDigits.first, firstDigit != "0" else {
-      return false
+      return nil
     }
 
     let ccDigits = String(parsed.countryCode)
     if hasMalformedPostPlusGrouping(in: split.body, expectedCCDigits: ccDigits) {
-      return false
+      return nil
     }
 
     if let groupedCC = extractGroupedPlusCallingDigits(from: split.body),
       groupedCC != ccDigits
     {
-      return false
+      return nil
     }
 
     guard bodyDigits.hasPrefix(ccDigits) else {
-      return false
+      return nil
     }
 
     let postCCDigits = String(bodyDigits.dropFirst(ccDigits.count))
@@ -2258,7 +2259,7 @@ enum CountryCodeResolver {
         && nationalDigits.count <= postCCDigits.count
         && (ccDigits.count + nationalDigits.count) <= 15
     else {
-      return false
+      return nil
     }
 
     let subscriberDigits: String
@@ -2279,17 +2280,35 @@ enum CountryCodeResolver {
           phoneNumberUtility: phoneNumberUtility
         )
       else {
-        return false
+        return nil
       }
 
       subscriberDigits = resolved
     }
 
-    return isInternationallyFormattable(
+    return validatedInternationalFormat(
       parsed,
       rawSubscriberDigits: subscriberDigits,
       phoneNumberUtility: phoneNumberUtility
     )
+  }
+
+  static func isValidExplicitPlusParse(
+    _ parsed: PhoneNumber,
+    forSanitized sanitized: String,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
+    preferStoredRegionID: Bool = false
+  ) -> Bool {
+    if validatedExplicitPlusInternationalFormat(
+      parsed,
+      forSanitized: sanitized,
+      phoneNumberUtility: phoneNumberUtility,
+      preferStoredRegionID: preferStoredRegionID
+    ) == nil {
+      return false
+    } else {
+      return true
+    }
   }
 
   static func extractContactHintRegions(
@@ -2963,7 +2982,7 @@ enum CountryCodeResolver {
           ignoreType: false
         ),
         plusParsed.countryCode == option.callingCode,
-        isValidExplicitPlusParse(
+        let formattedInternational = validatedExplicitPlusInternationalFormat(
           plusParsed,
           forSanitized: prepared.sanitized,
           phoneNumberUtility: phoneNumberUtility,
@@ -2984,7 +3003,7 @@ enum CountryCodeResolver {
         callingCode: option.callingCode,
         parsedPhoneNumber: plusParsed,
         e164: phoneNumberUtility.format(plusParsed, toType: .e164),
-        internationalPreview: phoneNumberUtility.format(plusParsed, toType: .international),
+        internationalPreview: formattedInternational,
         score: 100,
         reason: "Selected \(option.localizedName)"
       )
@@ -3226,7 +3245,7 @@ enum CountryCodeResolver {
           phoneNumberUtility: phoneNumberUtility,
           preferStoredRegionID: true
         ),
-        isValidExplicitPlusParse(
+        let formattedInternational = validatedExplicitPlusInternationalFormat(
           fallbackParsed,
           forSanitized: explicitPlus,
           phoneNumberUtility: phoneNumberUtility,
@@ -3238,7 +3257,7 @@ enum CountryCodeResolver {
           callingCode: option.callingCode,
           parsedPhoneNumber: fallbackParsed,
           e164: phoneNumberUtility.format(fallbackParsed, toType: .e164),
-          internationalPreview: phoneNumberUtility.format(fallbackParsed, toType: .international),
+          internationalPreview: formattedInternational,
           score: 100,
           reason: "Selected \(option.localizedName)"
         )
@@ -5367,7 +5386,7 @@ enum CountryCodeResolver {
         withRegion: defaultRegionCode,
         ignoreType: false
       ),
-      isValidExplicitPlusParse(
+      let formattedInternational = validatedExplicitPlusInternationalFormat(
         parsed,
         forSanitized: plusString,
         phoneNumberUtility: phoneNumberUtility,
@@ -5392,7 +5411,7 @@ enum CountryCodeResolver {
       callingCode: parsed.countryCode,
       parsedPhoneNumber: parsed,
       e164: phoneNumberUtility.format(parsed, toType: .e164),
-      internationalPreview: phoneNumberUtility.format(parsed, toType: .international),
+      internationalPreview: formattedInternational,
       score: 80,
       reason: reason
     )
@@ -5412,7 +5431,7 @@ enum CountryCodeResolver {
         withRegion: defaultRegionCode,
         ignoreType: false
       ),
-      isValidExplicitPlusParse(
+      let formattedInternational = validatedExplicitPlusInternationalFormat(
         parsed,
         forSanitized: plusString,
         phoneNumberUtility: phoneNumberUtility,
@@ -5452,7 +5471,7 @@ enum CountryCodeResolver {
       callingCode: parsed.countryCode,
       parsedPhoneNumber: parsed,
       e164: phoneNumberUtility.format(parsed, toType: .e164),
-      internationalPreview: phoneNumberUtility.format(parsed, toType: .international),
+      internationalPreview: formattedInternational,
       score: 40,
       reason: "Possible +\(ccString) country code"
     )

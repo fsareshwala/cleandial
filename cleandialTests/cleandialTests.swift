@@ -3229,6 +3229,50 @@ struct CountryCodeInferenceTests {
       )
       #expect(stored == computed)
       #expect(stored == testCase.expectedValid)
+
+      let formatted = CountryCodeResolver.validatedExplicitPlusInternationalFormat(
+        parsed,
+        forSanitized: testCase.input,
+        phoneNumberUtility: utility,
+        preferStoredRegionID: true
+      )
+      if testCase.expectedValid {
+        #expect(formatted == utility.format(parsed, toType: .international))
+      } else {
+        #expect(formatted == nil)
+      }
+    }
+  }
+
+  @Test func validatedExplicitPlusInternationalFormatPreservesExtensions() {
+    let utility = Contact.sharedPhoneNumberUtility
+    let cases: [(raw: String, expected: String)] = [
+      (raw: "+1 415 555 0100 ext. 123", expected: "+1 415-555-0100 ext. 123"),
+      (raw: "+14155550100;ext=42", expected: "+1 415-555-0100 ext. 42"),
+      (raw: "+44 20 7946 0958 x99", expected: "+44 20 7946 0958 x99"),
+      (raw: "+49 30 123456 ext. 42", expected: "+49 30 123456 ext. 42"),
+    ]
+
+    for testCase in cases {
+      let contact = Contact(
+        deviceContact: CNMutableContact(),
+        devicePhoneNumber: CNLabeledValue(
+          label: CNLabelWork,
+          value: CNPhoneNumber(stringValue: testCase.raw)
+        ),
+        defaultRegionCode: "US",
+        phoneNumberUtility: utility
+      )
+      #expect(contact.hasValidPhoneNumber)
+      #expect(contact.formatPhoneNumber() == testCase.expected)
+
+      let sanitized = CountryCodeResolver.sanitizeRawPhoneString(testCase.raw)
+      let helperFormatted = CountryCodeResolver.validatedExplicitPlusInternationalFormat(
+        contact.parsedPhoneNumber,
+        forSanitized: sanitized,
+        phoneNumberUtility: utility
+      )
+      #expect(helperFormatted == testCase.expected)
     }
   }
 

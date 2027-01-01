@@ -3667,7 +3667,7 @@ struct ContactStoreService: ContactStoreProviding {
           withRegion: safeRegion,
           ignoreType: true
         ),
-        CountryCodeResolver.isValidExplicitPlusParse(
+        let formatted = CountryCodeResolver.validatedExplicitPlusInternationalFormat(
           parsed,
           forSanitized: sanitized,
           phoneNumberUtility: phoneNumberUtility
@@ -3679,7 +3679,6 @@ struct ContactStoreService: ContactStoreProviding {
       let split = CountryCodeResolver.splitPhoneBodyAndExtension(from: sanitized)
       let ext = parsed.numberExtension ?? split.extensionDigits ?? ""
       let e164 = phoneNumberUtility.format(parsed, toType: .e164)
-      let formatted = phoneNumberUtility.format(parsed, toType: .international)
       canonicalByIndex[index] = (key: "\(e164)#ext:\(ext)", formatted: formatted)
     }
 

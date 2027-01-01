@@ -773,15 +773,16 @@ enum CardPolishEngine {
           withRegion: safeRegion,
           ignoreType: true
         ),
-        CountryCodeResolver.isValidExplicitPlusParse(
-          parsed,
-          forSanitized: sanitized,
-          phoneNumberUtility: phoneNumberUtility
-        )
+        let formattedInternational =
+          CountryCodeResolver.validatedExplicitPlusInternationalFormat(
+            parsed,
+            forSanitized: sanitized,
+            phoneNumberUtility: phoneNumberUtility
+          )
       {
         cachedParsed = parsed
         cachedE164 = phoneNumberUtility.format(parsed, toType: .e164)
-        cachedIntl = phoneNumberUtility.format(parsed, toType: .international)
+        cachedIntl = formattedInternational
       } else {
         cachedParsed = nil
         cachedE164 = nil
