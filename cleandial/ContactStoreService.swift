@@ -2377,11 +2377,11 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   private static func applyMergeUndoFields(
-    from originalMutable: CNMutableContact,
+    from originalSurvivor: CNContact,
     merge: MergeGroupUndoSnapshot,
     to targetMutable: CNMutableContact
   ) {
-    copyBulkMergedFields(from: originalMutable, to: targetMutable)
+    copyBulkMergedFields(from: originalSurvivor, to: targetMutable)
     if merge.photoWasDonated && targetMutable.isKeyAvailable(CNContactImageDataKey) {
       if merge.survivorOriginallyHadPhoto {
         if let originalImageData = merge.originalSurvivorImageData {
@@ -2755,11 +2755,7 @@ struct ContactStoreService: ContactStoreProviding {
           return
         }
 
-        guard
-          let originalMutable = merge.originalSurvivor.mutableCopy() as? CNMutableContact,
-          let atomicSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact,
-          let fallbackSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact
-        else {
+        guard let atomicSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact else {
           failed += 1
           return
         }
@@ -2837,7 +2833,11 @@ struct ContactStoreService: ContactStoreProviding {
           }
         }
 
-        applyMergeUndoFields(from: originalMutable, merge: merge, to: atomicSurvivorMutable)
+        applyMergeUndoFields(
+          from: merge.originalSurvivor,
+          merge: merge,
+          to: atomicSurvivorMutable
+        )
         var didCompleteAtomically = false
         do {
           let mintedIDs = try backend.executeAtomicMergeRevert(
@@ -2931,7 +2931,17 @@ struct ContactStoreService: ContactStoreProviding {
             return
           }
 
-          applyMergeUndoFields(from: originalMutable, merge: merge, to: fallbackSurvivorMutable)
+          guard let fallbackSurvivorMutable = liveSurvivor.mutableCopy() as? CNMutableContact
+          else {
+            failed += 1
+            return
+          }
+
+          applyMergeUndoFields(
+            from: merge.originalSurvivor,
+            merge: merge,
+            to: fallbackSurvivorMutable
+          )
           do {
             try backend.updateContact(fallbackSurvivorMutable)
             invalidateAliasedPrefetchEntries(
@@ -3024,7 +3034,7 @@ struct ContactStoreService: ContactStoreProviding {
   }
 
   static func copyBulkMergedFields(
-    from source: CNMutableContact,
+    from source: CNContact,
     to target: CNMutableContact
   ) {
     if source.isKeyAvailable(CNContactTypeKey) && target.isKeyAvailable(CNContactTypeKey) {
