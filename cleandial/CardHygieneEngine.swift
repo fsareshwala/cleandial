@@ -682,6 +682,31 @@ enum CardPolishEngine {
     return (keptPhones, changes, didChange)
   }
 
+  private static let genericPhoneLabelTokens: Set<String> = ["OTHER", "VOICE", "TEL", "PREF"]
+
+  private static let rawSyncPhoneLabels: Set<String> = [
+    "VOICE",
+    "TEL",
+    "CELL",
+    "MOBILE",
+    "IPHONE",
+    "APPLE WATCH",
+    "APPLEWATCH",
+    "HOME",
+    "WORK",
+    "MAIN",
+    "OTHER",
+    "PREF",
+    "FAX",
+    "PAGER",
+    "HOME FAX",
+    "HOMEFAX",
+    "WORK FAX",
+    "WORKFAX",
+    "OTHER FAX",
+    "OTHERFAX",
+  ]
+
   private static func labelUsesPhoneNumberType(_ rawLabel: String?) -> Bool {
     let trimmed = CountryCodeResolver.cleanEmailOrURLString(rawLabel ?? "")
     if trimmed.isEmpty || trimmed == CNLabelOther {
@@ -689,8 +714,7 @@ enum CardPolishEngine {
     }
 
     let upper = trimmed.uppercased()
-    let typeDependentLabels: Set<String> = ["OTHER", "VOICE", "TEL", "PREF"]
-    return typeDependentLabels.contains(upper)
+    return genericPhoneLabelTokens.contains(upper)
   }
 
   private static func analyzeCardPhone(
@@ -886,8 +910,7 @@ enum CardPolishEngine {
     }
 
     let upper = trimmed.uppercased()
-    let genericTokens: Set<String> = ["OTHER", "VOICE", "TEL", "PREF"]
-    return genericTokens.contains(upper)
+    return genericPhoneLabelTokens.contains(upper)
   }
 
   private static func isRawSyncPhoneLabel(_ label: String) -> Bool {
@@ -899,29 +922,7 @@ enum CardPolishEngine {
     }
 
     let upper = trimmed.uppercased()
-    let rawLabels: Set<String> = [
-      "VOICE",
-      "TEL",
-      "CELL",
-      "MOBILE",
-      "IPHONE",
-      "APPLE WATCH",
-      "APPLEWATCH",
-      "HOME",
-      "WORK",
-      "MAIN",
-      "OTHER",
-      "PREF",
-      "FAX",
-      "PAGER",
-      "HOME FAX",
-      "HOMEFAX",
-      "WORK FAX",
-      "WORKFAX",
-      "OTHER FAX",
-      "OTHERFAX",
-    ]
-    return rawLabels.contains(upper)
+    return rawSyncPhoneLabels.contains(upper)
   }
 
   private static func suggestedUpgradedPhoneLabel(
@@ -2550,11 +2551,8 @@ enum IncompleteCardsEngine {
     return tokens.joined(separator: "|")
   }
 
-  private static func makeUnreachableStateSignature(
-    for contact: CNContact,
-    displayTitle: String
-  ) -> String {
-    let labeledFields: [(label: String, key: String, extractor: (CNContact) -> String)] = [
+  private static let unreachableLabeledFields:
+    [(label: String, key: String, extractor: (CNContact) -> String)] = [
       ("prefix", CNContactNamePrefixKey, { $0.namePrefix }),
       ("given", CNContactGivenNameKey, { $0.givenName }),
       ("middle", CNContactMiddleNameKey, { $0.middleName }),
@@ -2571,12 +2569,36 @@ enum IncompleteCardsEngine {
       ("title", CNContactJobTitleKey, { $0.jobTitle }),
     ]
 
+  private static let personNameKeysAndExtractors: [(String, (CNContact) -> String)] = [
+    (CNContactGivenNameKey, { $0.givenName }),
+    (CNContactFamilyNameKey, { $0.familyName }),
+    (CNContactNamePrefixKey, { $0.namePrefix }),
+    (CNContactMiddleNameKey, { $0.middleName }),
+    (CNContactNameSuffixKey, { $0.nameSuffix }),
+    (CNContactNicknameKey, { $0.nickname }),
+    (CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
+    (CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
+    (CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
+    (CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
+  ]
+
+  private static let organizationKeysAndExtractors: [(String, (CNContact) -> String)] = [
+    (CNContactOrganizationNameKey, { $0.organizationName }),
+    (CNContactDepartmentNameKey, { $0.departmentName }),
+    (CNContactJobTitleKey, { $0.jobTitle }),
+    (CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
+  ]
+
+  private static func makeUnreachableStateSignature(
+    for contact: CNContact,
+    displayTitle: String
+  ) -> String {
     var tokens: [String] = ["unreachable", encodeSignatureAtom(displayTitle)]
     if contact.isKeyAvailable(CNContactTypeKey) && contact.contactType == .organization {
       tokens.append("type=org")
     }
 
-    for entry in labeledFields where contact.isKeyAvailable(entry.key) {
+    for entry in unreachableLabeledFields where contact.isKeyAvailable(entry.key) {
       let cleaned = CountryCodeResolver.cleanEmailOrURLString(entry.extractor(contact))
       if !cleaned.isEmpty {
         tokens.append("\(entry.label)=\(encodeSignatureAtom(cleaned))")
@@ -2587,20 +2609,7 @@ enum IncompleteCardsEngine {
   }
 
   private static func hasAnyPersonName(_ contact: CNContact) -> Bool {
-    let keysAndExtractors: [(String, (CNContact) -> String)] = [
-      (CNContactNamePrefixKey, { $0.namePrefix }),
-      (CNContactGivenNameKey, { $0.givenName }),
-      (CNContactMiddleNameKey, { $0.middleName }),
-      (CNContactFamilyNameKey, { $0.familyName }),
-      (CNContactNameSuffixKey, { $0.nameSuffix }),
-      (CNContactNicknameKey, { $0.nickname }),
-      (CNContactPreviousFamilyNameKey, { $0.previousFamilyName }),
-      (CNContactPhoneticGivenNameKey, { $0.phoneticGivenName }),
-      (CNContactPhoneticMiddleNameKey, { $0.phoneticMiddleName }),
-      (CNContactPhoneticFamilyNameKey, { $0.phoneticFamilyName }),
-    ]
-
-    for (key, extractor) in keysAndExtractors {
+    for (key, extractor) in personNameKeysAndExtractors {
       if contact.isKeyAvailable(key) {
         if !CountryCodeResolver.cleanEmailOrURLString(extractor(contact)).isEmpty {
           return true
@@ -2612,14 +2621,7 @@ enum IncompleteCardsEngine {
   }
 
   private static func hasAnyOrganizationInfo(_ contact: CNContact) -> Bool {
-    let keysAndExtractors: [(String, (CNContact) -> String)] = [
-      (CNContactOrganizationNameKey, { $0.organizationName }),
-      (CNContactDepartmentNameKey, { $0.departmentName }),
-      (CNContactJobTitleKey, { $0.jobTitle }),
-      (CNContactPhoneticOrganizationNameKey, { $0.phoneticOrganizationName }),
-    ]
-
-    for (key, extractor) in keysAndExtractors {
+    for (key, extractor) in organizationKeysAndExtractors {
       if contact.isKeyAvailable(key) {
         if !CountryCodeResolver.cleanEmailOrURLString(extractor(contact)).isEmpty {
           return true
@@ -2754,14 +2756,16 @@ enum IncompleteCardsEngine {
 
     for entry in contact.postalAddresses {
       let addr = entry.value
-      let fields = [
-        addr.street, addr.subLocality, addr.city, addr.subAdministrativeArea,
-        addr.state, addr.postalCode, addr.country, addr.isoCountryCode,
-      ]
-      for field in fields {
-        if !CountryCodeResolver.trimInvisibleAndWhitespace(field).isEmpty {
-          return true
-        }
+      if !CountryCodeResolver.trimInvisibleAndWhitespace(addr.street).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(addr.subLocality).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(addr.city).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(addr.subAdministrativeArea).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(addr.state).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(addr.postalCode).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(addr.country).isEmpty
+        || !CountryCodeResolver.trimInvisibleAndWhitespace(addr.isoCountryCode).isEmpty
+      {
+        return true
       }
     }
 

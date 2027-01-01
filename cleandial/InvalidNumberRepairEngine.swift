@@ -306,6 +306,12 @@ enum InvalidNumberAnalyzer {
 
   // MARK: - Detection Helpers
 
+  private static let disallowedEmailDelimiters: Set<Character> = [
+    ":", "/", "\\", ";", ",", "<", ">", "\"", "(", ")", "[", "]", "{", "}",
+    "?", "=", "&", "#",
+    "\u{FF08}", "\u{FF09}", "\u{FF3B}", "\u{FF3D}",
+  ]
+
   private static func detectEmailAddress(in raw: String) -> String? {
     var candidate = CountryCodeResolver.cleanEmailOrURLString(raw)
     if candidate.lowercased().hasPrefix("mailto:") {
@@ -316,12 +322,7 @@ enum InvalidNumberAnalyzer {
       return nil
     }
 
-    let disallowedDelimiters: Set<Character> = [
-      ":", "/", "\\", ";", ",", "<", ">", "\"", "(", ")", "[", "]", "{", "}",
-      "?", "=", "&", "#",
-      "\u{FF08}", "\u{FF09}", "\u{FF3B}", "\u{FF3D}",
-    ]
-    if candidate.contains(where: { return disallowedDelimiters.contains($0) }) {
+    if candidate.contains(where: { return disallowedEmailDelimiters.contains($0) }) {
       return nil
     }
 
