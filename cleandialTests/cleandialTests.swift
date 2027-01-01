@@ -2717,7 +2717,9 @@ struct CountryCodeInferenceTests {
         nonZeroZeroMatches: nonZeroZero
       )
 
-      var probeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var probeCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       for region in regions {
         let parsed = try? utility.parse(testCase.raw, withRegion: region, ignoreType: false)
         guard let parsed else {
@@ -2769,7 +2771,9 @@ struct CountryCodeInferenceTests {
     )
 
     if let syntheticUS = try? utility.parse("415 555 0100", withRegion: "US", ignoreType: false) {
-      var crossCodeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var crossCodeCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
         syntheticUS,
         regionCode: "US",
@@ -2782,10 +2786,21 @@ struct CountryCodeInferenceTests {
         phoneNumberUtility: utility,
         explicitPlusProbeCache: &crossCodeCache
       )
-      #expect(crossCodeCache["011"]?.parsed.countryCode == 44)
-      #expect(crossCodeCache["011"]?.isValid == true)
+      let typedKey011 = CountryCodeResolver.ExplicitPlusIDDProbeKey(
+        prefix: "011",
+        ignoreType: false
+      )
+      let untypedKey011 = CountryCodeResolver.ExplicitPlusIDDProbeKey(
+        prefix: "011",
+        ignoreType: true
+      )
+      #expect(crossCodeCache[typedKey011]?.parsed.countryCode == 44)
+      #expect(crossCodeCache[typedKey011]?.isValid == true)
+      #expect(crossCodeCache[untypedKey011] == nil)
 
-      var sameCodeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var sameCodeCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
         syntheticUS,
         regionCode: "GB",
@@ -2800,7 +2815,9 @@ struct CountryCodeInferenceTests {
       )
       #expect(sameCodeCache.isEmpty)
 
-      var missingPrefixCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var missingPrefixCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
         syntheticUS,
         regionCode: "001",
@@ -2815,7 +2832,9 @@ struct CountryCodeInferenceTests {
       )
       #expect(missingPrefixCache.isEmpty)
 
-      var unknownRegionCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var unknownRegionCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
         syntheticUS,
         regionCode: "ZZ",
@@ -2848,7 +2867,9 @@ struct CountryCodeInferenceTests {
         )
       )
 
-      var negativeCrossCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var negativeCrossCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       let negUncached = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
         syntheticUS,
         regionCode: "US",
@@ -2873,11 +2894,13 @@ struct CountryCodeInferenceTests {
         explicitPlusProbeCache: &negativeCrossCache
       )
       #expect(negCached == negUncached)
-      #expect(negativeCrossCache["011"]?.didFailParse == true)
-      #expect(negativeCrossCache["011"]?.isValid == false)
-      #expect(negativeCrossCache["011"]?.extractedCallingCode == 44)
+      #expect(negativeCrossCache[typedKey011]?.didFailParse == true)
+      #expect(negativeCrossCache[typedKey011]?.isValid == false)
+      #expect(negativeCrossCache[typedKey011]?.extractedCallingCode == 44)
 
-      var negativeSameCodeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var negativeSameCodeCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
         syntheticUS,
         regionCode: "GB",
@@ -2907,7 +2930,9 @@ struct CountryCodeInferenceTests {
           phoneNumberUtility: utility
         )
       )
-      var unrecognizedCCCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var unrecognizedCCCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
         syntheticUS,
         regionCode: "US",
@@ -3308,7 +3333,9 @@ struct CountryCodeInferenceTests {
         phoneNumberUtility: utility
       )
 
-      var uncachedUnused: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var uncachedUnused: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       let uncachedRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
         for: contact,
         defaultRegionCode: testCase.defaultRegion,
@@ -3318,7 +3345,9 @@ struct CountryCodeInferenceTests {
       )
       #expect(uncachedUnused.isEmpty)
 
-      var probeCache: [String: CountryCodeResolver.ExplicitPlusIDDProbeResult] = [:]
+      var probeCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
       let cachedRegions = CountryCodeResolver.compatibleOverrideRegionCodes(
         for: contact,
         defaultRegionCode: testCase.defaultRegion,
@@ -3336,12 +3365,111 @@ struct CountryCodeInferenceTests {
       #expect(defaultRegions == uncachedRegions)
 
       for key in testCase.expectedCacheKeys {
-        #expect(probeCache[key] != nil)
+        let untypedKey = CountryCodeResolver.ExplicitPlusIDDProbeKey(
+          prefix: key,
+          ignoreType: true
+        )
+        #expect(probeCache[untypedKey] != nil)
         if let expectedCallingCode = testCase.expectedCallingCode {
-          #expect(probeCache[key]?.parsed.countryCode == expectedCallingCode)
-          #expect(probeCache[key]?.isValid == true)
+          #expect(probeCache[untypedKey]?.parsed.countryCode == expectedCallingCode)
+          #expect(probeCache[untypedKey]?.isValid == true)
         }
       }
+    }
+
+    // Verify typed (ignoreType: false) and untyped (ignoreType: true) IDD probe caches do not
+    // collide when sharing the same dictionary, and makeOverrideCandidate populates the typed path
+    // when a direct territory parse swallows a recognized IDD prefix (e.g. "010" mobile/carrier
+    // prefix vs JP IDD "010").
+    let ukViaUSRaw = "011 44 20 7946 0958"
+    let probeCandidates: [(raw: String, defaultRegion: String, prefix: String, expectedCC: UInt64)] = [
+      (raw: "010 44 20 7946 0958", defaultRegion: "JP", prefix: "010", expectedCC: 44),
+      (raw: "010 49 30 123456", defaultRegion: "JP", prefix: "010", expectedCC: 49),
+      (raw: "810 44 20 7946 0958", defaultRegion: "RU", prefix: "810", expectedCC: 44),
+      (raw: "810 49 30 123456", defaultRegion: "RU", prefix: "810", expectedCC: 49),
+    ]
+    var observedTypedHit = false
+    for probe in probeCandidates {
+      let cn = makeCNContact(
+        givenName: "Probe",
+        familyName: "Isolation",
+        phoneNumbers: [(label: CNLabelPhoneNumberMobile, value: probe.raw)]
+      )
+      let probeContact = Contact(
+        deviceContact: cn,
+        devicePhoneNumber: cn.phoneNumbers[0],
+        defaultRegionCode: probe.defaultRegion,
+        phoneNumberUtility: utility
+      )
+      let pTypedKey = CountryCodeResolver.ExplicitPlusIDDProbeKey(
+        prefix: probe.prefix,
+        ignoreType: false
+      )
+      let pUntypedKey = CountryCodeResolver.ExplicitPlusIDDProbeKey(
+        prefix: probe.prefix,
+        ignoreType: true
+      )
+      var sharedCache: [
+        CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+      ] = [:]
+      _ = CountryCodeResolver.compatibleOverrideRegionCodes(
+        for: probeContact,
+        defaultRegionCode: probe.defaultRegion,
+        phoneNumberUtility: utility,
+        useExplicitPlusProbeCache: true,
+        explicitPlusProbeCache: &sharedCache
+      )
+      if sharedCache[pTypedKey]?.parsed.countryCode == probe.expectedCC
+        && sharedCache[pUntypedKey]?.parsed.countryCode == probe.expectedCC
+      {
+        observedTypedHit = true
+        break
+      }
+    }
+    #expect(observedTypedHit == true)
+
+    // Poison the untyped entry and verify the strict swallowed-IDD probe (ignoreType: false)
+    // does not read it.
+    let typedKey = CountryCodeResolver.ExplicitPlusIDDProbeKey(prefix: "011", ignoreType: false)
+    let untypedKey = CountryCodeResolver.ExplicitPlusIDDProbeKey(prefix: "011", ignoreType: true)
+    var poisonedCache: [
+      CountryCodeResolver.ExplicitPlusIDDProbeKey: CountryCodeResolver.ExplicitPlusIDDProbeResult
+    ] = [
+      untypedKey: CountryCodeResolver.ExplicitPlusIDDProbeResult(
+        parsed: PhoneNumber.notPhoneNumber(),
+        isValid: false,
+        extractedCallingCode: 44,
+        didFailParse: true
+      ),
+    ]
+    if let syntheticUS = try? utility.parse("415 555 0100", withRegion: "US", ignoreType: false) {
+      let candidates = CountryCodeResolver.buildSwallowedIDDPrefixCandidates(
+        rawDigits: "011442079460958",
+        rawGroups: [3, 2, 2, 4, 4],
+        hasLeadingBracketedGroup: false,
+        nonZeroZeroMatches: CountryCodeResolver.candidateNonZeroZeroOrTripleZeroIDDPrefixes(
+          rawDigits: "011442079460958",
+          rawGroups: [3, 2, 2, 4, 4],
+          minPostIDDDigits: 7,
+          defaultRegionCode: "US",
+          phoneNumberUtility: utility
+        )
+      )
+      _ = CountryCodeResolver.isSwallowedExplicitRecognizedIDD(
+        syntheticUS,
+        regionCode: "US",
+        rawInput: ukViaUSRaw,
+        rawDigits: "011442079460958",
+        rawGroups: [3, 2, 2, 4, 4],
+        hasLeadingBracketedGroup: false,
+        defaultRegionCode: "US",
+        precomputedPrefixCandidates: candidates,
+        phoneNumberUtility: utility,
+        explicitPlusProbeCache: &poisonedCache
+      )
+      #expect(poisonedCache[typedKey]?.isValid == true)
+      #expect(poisonedCache[typedKey]?.parsed.countryCode == 44)
+      #expect(poisonedCache[untypedKey]?.didFailParse == true)
     }
   }
 }

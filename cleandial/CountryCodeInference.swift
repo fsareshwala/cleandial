@@ -2502,7 +2502,7 @@ enum CountryCodeResolver {
       hasLeadingBracketedGroup: hasLeadingBracketedGroup,
       nonZeroZeroMatches: nonZeroZeroIDDPrefixCandidates
     )
-    var explicitPlusIDDProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    var explicitPlusIDDProbeCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
 
     // Step 1: Strict validation (`ignoreType: false`) across the Personal Candidate Pool.
     var poolCandidates = evaluateRegions(
@@ -2819,7 +2819,7 @@ enum CountryCodeResolver {
       return nil
     }
 
-    var unusedProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    var unusedProbeCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
     return makeOverrideCandidate(
       using: prepared,
       option: option,
@@ -2836,13 +2836,14 @@ enum CountryCodeResolver {
     regionCode: String,
     regionMetadata: MetadataTerritory?,
     useExplicitPlusProbeCache: Bool,
-    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
+    explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
     phoneNumberUtility: PhoneNumberUtility
   ) -> PhoneNumber? {
     // In ParseManager.parse("+" + afterIDD, withRegion: regionCode, ignoreType: true), the result
     // is independent of regionCode when afterIDD.count > 2 (minLengthForNSN), region metadata
     // defines an internationalPrefix, and the extracted calling code differs from the region's
     // calling code.
+    let cacheKey = ExplicitPlusIDDProbeKey(prefix: prefix, ignoreType: true)
     let canCacheProbe: Bool
     if useExplicitPlusProbeCache,
       regionMetadata?.internationalPrefix != nil,
@@ -2855,7 +2856,7 @@ enum CountryCodeResolver {
     }
 
     if canCacheProbe,
-      let cached = explicitPlusProbeCache[prefix],
+      let cached = explicitPlusProbeCache[cacheKey],
       let regionCallingCode = regionMetadata?.countryCode,
       regionCallingCode != cached.extractedCallingCode
     {
@@ -2882,7 +2883,7 @@ enum CountryCodeResolver {
         ),
         regionCallingCode != extractedCC
       {
-        explicitPlusProbeCache[prefix] = ExplicitPlusIDDProbeResult(
+        explicitPlusProbeCache[cacheKey] = ExplicitPlusIDDProbeResult(
           parsed: PhoneNumber.notPhoneNumber(),
           isValid: false,
           extractedCallingCode: extractedCC,
@@ -2902,7 +2903,7 @@ enum CountryCodeResolver {
       let regionCallingCode = regionMetadata?.countryCode,
       regionCallingCode != parsed.countryCode
     {
-      explicitPlusProbeCache[prefix] = ExplicitPlusIDDProbeResult(
+      explicitPlusProbeCache[cacheKey] = ExplicitPlusIDDProbeResult(
         parsed: parsed,
         isValid: isValid
       )
@@ -2920,7 +2921,7 @@ enum CountryCodeResolver {
     option: CountryOption,
     defaultRegionCode: String?,
     useExplicitPlusProbeCache: Bool,
-    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
+    explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
     phoneNumberUtility: PhoneNumberUtility
   ) -> CountryCodeCandidate? {
     let upper = option.regionCode
@@ -2970,7 +2971,6 @@ enum CountryCodeResolver {
     let rawDigits = prepared.rawDigits
     let rawGroups = prepared.rawGroups
     let hasLeadingBracketedGroup = prepared.hasLeadingBracketedGroup
-    var unusedProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
     if let strictResult = parseForTerritoryOrAlignedEmbeddedCC(
       parseInput: parseInput,
       rawDigits: rawDigits,
@@ -2979,8 +2979,8 @@ enum CountryCodeResolver {
       expectedExtension: expectedExtension,
       option: option,
       defaultRegionCode: defaultRegionCode,
-      useExplicitPlusProbeCache: false,
-      explicitPlusProbeCache: &unusedProbeCache,
+      useExplicitPlusProbeCache: useExplicitPlusProbeCache,
+      explicitPlusProbeCache: &explicitPlusProbeCache,
       phoneNumberUtility: phoneNumberUtility
     ) {
       let strictParsed = strictResult.parsed
@@ -3228,7 +3228,7 @@ enum CountryCodeResolver {
     defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
   ) -> Set<String> {
-    var probeCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    var probeCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
     return compatibleOverrideRegionCodes(
       for: contact,
       defaultRegionCode: defaultRegionCode,
@@ -3243,7 +3243,7 @@ enum CountryCodeResolver {
     defaultRegionCode: String? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility,
     useExplicitPlusProbeCache: Bool,
-    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
+    explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult]
   ) -> Set<String> {
     guard
       let prepared = prepareOverrideInput(
@@ -3359,7 +3359,7 @@ enum CountryCodeResolver {
     rawGroups precomputedRawGroups: [Int]? = nil,
     hasLeadingBracketedGroup: Bool,
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
-    explicitPlusIDDProbeCache: inout [String: ExplicitPlusIDDProbeResult],
+    explicitPlusIDDProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
     expectedExtension: String,
     contact: Contact,
     defaultRegionCode: String,
@@ -4368,6 +4368,13 @@ enum CountryCodeResolver {
     case stripped(String)
   }
 
+  /// Composite cache key isolating untyped (`ignoreType: true`) IDD probes from strict
+  /// (`ignoreType: false`) swallowed-IDD probes so shared dictionaries cannot collide.
+  struct ExplicitPlusIDDProbeKey: Hashable {
+    let prefix: String
+    let ignoreType: Bool
+  }
+
   struct ExplicitPlusIDDProbeResult {
     let parsed: PhoneNumber
     let isValid: Bool
@@ -4429,7 +4436,7 @@ enum CountryCodeResolver {
     precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility
   ) -> Bool {
-    var unusedCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    var unusedCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
     var unusedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed
     var unusedMatchesNationalFormat: Bool?
     return checkSwallowedExplicitRecognizedIDD(
@@ -4459,7 +4466,7 @@ enum CountryCodeResolver {
     defaultRegionCode: String? = nil,
     precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility,
-    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult]
+    explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult]
   ) -> Bool {
     var unusedStrippedIDD: StrippedIDDPrefixOutcome = .notComputed
     var unusedMatchesNationalFormat: Bool?
@@ -4491,7 +4498,7 @@ enum CountryCodeResolver {
     precomputedPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     phoneNumberUtility: PhoneNumberUtility,
     useExplicitPlusProbeCache: Bool,
-    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
+    explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
     strippedIDDOutcome: inout StrippedIDDPrefixOutcome,
     matchesNationalFormatOutcome: inout Bool?
   ) -> Bool {
@@ -4586,10 +4593,11 @@ enum CountryCodeResolver {
         canCacheProbe = false
       }
 
+      let cacheKey = ExplicitPlusIDDProbeKey(prefix: candidate.prefix, ignoreType: false)
       let intlParsed: PhoneNumber
       let isValid: Bool
       if canCacheProbe,
-        let cached = explicitPlusProbeCache[candidate.prefix],
+        let cached = explicitPlusProbeCache[cacheKey],
         let regionCallingCode = regionMetadata?.countryCode,
         regionCallingCode != cached.extractedCallingCode
       {
@@ -4616,7 +4624,7 @@ enum CountryCodeResolver {
             ),
             regionCallingCode != extractedCC
           {
-            explicitPlusProbeCache[candidate.prefix] = ExplicitPlusIDDProbeResult(
+            explicitPlusProbeCache[cacheKey] = ExplicitPlusIDDProbeResult(
               parsed: PhoneNumber.notPhoneNumber(),
               isValid: false,
               extractedCallingCode: extractedCC,
@@ -4637,7 +4645,7 @@ enum CountryCodeResolver {
           let regionCallingCode = regionMetadata?.countryCode,
           regionCallingCode != parsedCandidate.countryCode
         {
-          explicitPlusProbeCache[candidate.prefix] = ExplicitPlusIDDProbeResult(
+          explicitPlusProbeCache[cacheKey] = ExplicitPlusIDDProbeResult(
             parsed: parsedCandidate,
             isValid: validCandidate
           )
@@ -4703,7 +4711,7 @@ enum CountryCodeResolver {
     defaultRegionCode: String? = nil,
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
     useExplicitPlusProbeCache: Bool,
-    explicitPlusProbeCache: inout [String: ExplicitPlusIDDProbeResult],
+    explicitPlusProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult],
     phoneNumberUtility: PhoneNumberUtility,
     cheapDirectFilter: ((PhoneNumber) -> Bool)? = nil,
     onDirectParseOutcome: ((Result<PhoneNumber, Error>) -> Void)? = nil
@@ -5584,7 +5592,7 @@ enum CountryCodeResolver {
     expectedExtension precomputedExpectedExtension: String? = nil,
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil
   ) -> [CountryCodeCandidate] {
-    var explicitPlusIDDProbeCache: [String: ExplicitPlusIDDProbeResult] = [:]
+    var explicitPlusIDDProbeCache: [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult] = [:]
     return evaluateOutOfPoolMobileRegionsImpl(
       regions,
       sanitizedRaw: sanitizedRaw,
@@ -5611,7 +5619,7 @@ enum CountryCodeResolver {
     hasLeadingBracketedGroup precomputedHasLeadingBracketedGroup: Bool? = nil,
     expectedExtension precomputedExpectedExtension: String? = nil,
     swallowedIDDPrefixCandidates: [(prefix: String, isKnownCarrierOrOwned: Bool)]? = nil,
-    explicitPlusIDDProbeCache: inout [String: ExplicitPlusIDDProbeResult]
+    explicitPlusIDDProbeCache: inout [ExplicitPlusIDDProbeKey: ExplicitPlusIDDProbeResult]
   ) -> [CountryCodeCandidate] {
     let expectedExtension: String
     if let precomputedExpectedExtension {
