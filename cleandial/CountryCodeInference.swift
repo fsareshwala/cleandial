@@ -2146,9 +2146,10 @@ enum CountryCodeResolver {
     }
 
     let splitInput = splitPhoneBodyAndExtension(from: sanitized)
+    let expectedExtension = splitInput.extensionDigits ?? ""
     let extensionSuffix: String
-    if let ext = splitInput.extensionDigits, !ext.isEmpty {
-      extensionSuffix = " ext. \(ext)"
+    if !expectedExtension.isEmpty {
+      extensionSuffix = " ext. \(expectedExtension)"
     } else {
       extensionSuffix = ""
     }
@@ -2277,6 +2278,8 @@ enum CountryCodeResolver {
       candidateRegions,
       sanitizedRaw: parseReadyInput,
       rawDigits: rawDigits,
+      hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      expectedExtension: expectedExtension,
       contact: contact,
       defaultRegionCode: normalizedDefault,
       pinnedRegionCodes: Set(pinnedRegionCodes.map { $0.uppercased() }),
@@ -2986,6 +2989,8 @@ enum CountryCodeResolver {
     _ regions: [String],
     sanitizedRaw: String,
     rawDigits: String,
+    hasLeadingBracketedGroup: Bool,
+    expectedExtension: String,
     contact: Contact,
     defaultRegionCode: String,
     pinnedRegionCodes: Set<String>,
@@ -2997,13 +3002,11 @@ enum CountryCodeResolver {
     phoneNumberUtility: PhoneNumberUtility
   ) -> [CountryCodeCandidate] {
     let rawGroups = extractDigitGroupLengths(from: sanitizedRaw)
-    let hasLeadingBracketedGroup = hasLeadingParenthesizedOrBracketedGroup(sanitizedRaw)
     let hasFormattingSeparators = rawGroups.count >= 2
     let labelExpectation = classifyPhoneLabel(contact.devicePhoneNumber.label)
     let orgKey = AddressBookCountryProfile.normalizedOrganizationKey(from: contact.deviceContact)
     let familyKey = AddressBookCountryProfile.normalizedFamilyNameKey(from: contact.deviceContact)
 
-    let expectedExtension = splitPhoneBodyAndExtension(from: sanitizedRaw).extensionDigits ?? ""
     var parsedEntries: [EvaluatedTerritoryEntry] = []
     var hasDirectNationalMatch = false
 
@@ -3070,26 +3073,27 @@ enum CountryCodeResolver {
         continue
       }
 
-      guard
-        isStrictOverrideParseGroupAligned(
-          parsed,
-          option: option,
-          rawInput: sanitizedRaw,
-          rawDigits: rawDigits,
-          rawGroups: rawGroups,
-          hasLeadingBracketedGroup: hasLeadingBracketedGroup,
-          phoneNumberUtility: phoneNumberUtility
-        )
-      else {
+      let alignment = evaluateStrictOverrideParseGroupAlignment(
+        parsed,
+        option: option,
+        rawInput: sanitizedRaw,
+        rawDigits: rawDigits,
+        rawGroups: rawGroups,
+        hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+        phoneNumberUtility: phoneNumberUtility
+      )
+      guard alignment.isAligned else {
         continue
       }
 
-      let ccDigits = String(option.callingCode)
-      let nationalDigits = parsed.adjustedNationalNumber()
       let didStripEmbeddedCC: Bool
       if let knownEmbedded = parseResult.didStripEmbeddedCC {
         didStripEmbeddedCC = knownEmbedded
+      } else if let alignmentEmbedded = alignment.didStripEmbeddedCC {
+        didStripEmbeddedCC = alignmentEmbedded
       } else {
+        let ccDigits = String(option.callingCode)
+        let nationalDigits = parsed.adjustedNationalNumber()
         didStripEmbeddedCC = hasStrippedEmbeddedCallingCode(
           rawDigits: rawDigits,
           ccDigits: ccDigits,
@@ -3100,15 +3104,7 @@ enum CountryCodeResolver {
         )
       }
 
-      let didStripIDD =
-        strippedIDDPrefix(
-          from: rawDigits,
-          ccDigits: ccDigits,
-          nationalDigits: nationalDigits,
-          callingCode: option.callingCode,
-          regionCode: region,
-          phoneNumberUtility: phoneNumberUtility
-        ) != nil
+      let didStripIDD = alignment.didStripIDD
 
       if !didStripEmbeddedCC && !didStripIDD {
         hasDirectNationalMatch = true
@@ -4401,7 +4397,7 @@ enum CountryCodeResolver {
     return nil
   }
 
-  private static func isStrictOverrideParseGroupAligned(
+  private static func evaluateStrictOverrideParseGroupAlignment(
     _ parsed: PhoneNumber,
     option: CountryOption,
     rawInput: String,
@@ -4409,7 +4405,7 @@ enum CountryCodeResolver {
     rawGroups: [Int],
     hasLeadingBracketedGroup: Bool? = nil,
     phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
-  ) -> Bool {
+  ) -> (isAligned: Bool, didStripIDD: Bool, didStripEmbeddedCC: Bool?) {
     let ccDigits = String(option.callingCode)
     let nationalDigits = parsed.adjustedNationalNumber()
     let resolvedHasLeadingBracketedGroup: Bool
@@ -4428,49 +4424,74 @@ enum CountryCodeResolver {
       phoneNumberUtility: phoneNumberUtility
     ) {
       if resolvedHasLeadingBracketedGroup {
-        return false
+        return (isAligned: false, didStripIDD: true, didStripEmbeddedCC: nil)
       }
 
       if rawGroups.count <= 1 {
-        return true
+        return (isAligned: true, didStripIDD: true, didStripEmbeddedCC: nil)
       }
 
       if iddPrefix == "00" {
-        return isPlainZeroZeroOverrideGroupAligned(
-          ccLength: ccDigits.count,
-          rawGroups: rawGroups
+        return (
+          isAligned: isPlainZeroZeroOverrideGroupAligned(
+            ccLength: ccDigits.count,
+            rawGroups: rawGroups
+          ),
+          didStripIDD: true,
+          didStripEmbeddedCC: nil
         )
       }
 
       if rawGroups.first == iddPrefix.count
         && (rawGroups.count <= 2 || rawGroups[1] == ccDigits.count)
       {
-        return true
+        return (isAligned: true, didStripIDD: true, didStripEmbeddedCC: nil)
       } else {
-        return false
+        return (isAligned: false, didStripIDD: true, didStripEmbeddedCC: nil)
       }
     }
 
     if rawGroups.count <= 1 {
-      return true
+      return (isAligned: true, didStripIDD: false, didStripEmbeddedCC: nil)
     }
 
-    if hasStrippedEmbeddedCallingCode(
+    let didStripEmbeddedCC = hasStrippedEmbeddedCallingCode(
       rawDigits: rawDigits,
       ccDigits: ccDigits,
       nationalDigits: nationalDigits,
       callingCode: option.callingCode,
       regionCode: option.regionCode,
       phoneNumberUtility: phoneNumberUtility
-    ) {
+    )
+    if didStripEmbeddedCC {
       if rawGroups.first == ccDigits.count {
-        return true
+        return (isAligned: true, didStripIDD: false, didStripEmbeddedCC: true)
       } else {
-        return false
+        return (isAligned: false, didStripIDD: false, didStripEmbeddedCC: true)
       }
     }
 
-    return true
+    return (isAligned: true, didStripIDD: false, didStripEmbeddedCC: false)
+  }
+
+  private static func isStrictOverrideParseGroupAligned(
+    _ parsed: PhoneNumber,
+    option: CountryOption,
+    rawInput: String,
+    rawDigits: String,
+    rawGroups: [Int],
+    hasLeadingBracketedGroup: Bool? = nil,
+    phoneNumberUtility: PhoneNumberUtility = Contact.sharedPhoneNumberUtility
+  ) -> Bool {
+    return evaluateStrictOverrideParseGroupAlignment(
+      parsed,
+      option: option,
+      rawInput: rawInput,
+      rawDigits: rawDigits,
+      rawGroups: rawGroups,
+      hasLeadingBracketedGroup: hasLeadingBracketedGroup,
+      phoneNumberUtility: phoneNumberUtility
+    ).isAligned
   }
 
   private static func isPlainZeroZeroOverrideGroupAligned(

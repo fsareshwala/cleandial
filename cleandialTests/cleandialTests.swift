@@ -2430,6 +2430,128 @@ struct CountryCodeInferenceTests {
     #expect(!india.matchesSearchQuery("++"))
     #expect(!india.matchesSearchQuery("zzz"))
   }
+
+  @Test func evaluateRegionsAlignmentReusePreservesIDDEmbeddedAndDirectParity() throws {
+    // 1. Direct-parse single-group vs multi-group (including extension preservation).
+    let directSingle = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "4155550100"),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(directSingle.selectedCandidate.regionCode == "US")
+    #expect(directSingle.selectedCandidate.internationalPreview == "+1 415-555-0100")
+    #expect(directSingle.confidence == .high)
+
+    let directMulti = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "415-555-0100"),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(directMulti.selectedCandidate.regionCode == "US")
+    #expect(directMulti.selectedCandidate.internationalPreview == "+1 415-555-0100")
+    #expect(directMulti.confidence == .high)
+
+    let directWithExt = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "415-555-0100 ext. 42"),
+        defaultRegionCode: "US"
+      )
+    )
+    #expect(directWithExt.selectedCandidate.regionCode == "US")
+    #expect(directWithExt.selectedCandidate.internationalPreview == "+1 415-555-0100 ext. 42")
+    #expect(directWithExt.confidence == .high)
+
+    // 2. Embedded calling code: single-group, aligned multi-group, and misaligned multi-group.
+    let embeddedSingle = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "919820012345"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["IN"]
+      )
+    )
+    #expect(embeddedSingle.selectedCandidate.regionCode == "IN")
+    #expect(embeddedSingle.selectedCandidate.internationalPreview == "+91 98200 12345")
+
+    let embeddedAlignedMulti = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "91 98200 12345"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["IN"]
+      )
+    )
+    #expect(embeddedAlignedMulti.selectedCandidate.regionCode == "IN")
+    #expect(embeddedAlignedMulti.selectedCandidate.internationalPreview == "+91 98200 12345")
+
+    let embeddedMisalignedMulti = CountryCodeResolver.resolve(
+      for: makeContact(phoneNumber: "919 8200 12345"),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["IN"]
+    )
+    let misalignedIndiaMatch =
+      embeddedMisalignedMulti?.candidates.contains { candidate in
+        return candidate.regionCode == "IN"
+          && candidate.internationalPreview == "+91 98200 12345"
+      } ?? false
+    #expect(misalignedIndiaMatch == false)
+
+    // 3. IDD-prefixed: single-group vs multi-group, non-default territory IDD, and bracketed IDD.
+    let iddSingle = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "011442079460958"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["GB"]
+      )
+    )
+    #expect(iddSingle.selectedCandidate.regionCode == "GB")
+    #expect(iddSingle.selectedCandidate.internationalPreview == "+44 20 7946 0958")
+    #expect(iddSingle.confidence == .high)
+
+    let iddMulti = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "011 44 20 7946 0958"),
+        defaultRegionCode: "US",
+        pinnedRegionCodes: ["GB"]
+      )
+    )
+    #expect(iddMulti.selectedCandidate.regionCode == "GB")
+    #expect(iddMulti.selectedCandidate.internationalPreview == "+44 20 7946 0958")
+    #expect(iddMulti.confidence == .high)
+
+    let nonDefaultIDD = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "011 44 20 7946 0958"),
+        defaultRegionCode: "IN",
+        pinnedRegionCodes: ["US", "GB"]
+      )
+    )
+    #expect(nonDefaultIDD.selectedCandidate.regionCode == "GB")
+    #expect(nonDefaultIDD.selectedCandidate.internationalPreview == "+44 20 7946 0958")
+
+    let iddBracketed = CountryCodeResolver.resolve(
+      for: makeContact(phoneNumber: "(011) 44 20 7946 0958"),
+      defaultRegionCode: "US",
+      pinnedRegionCodes: ["GB"]
+    )
+    let bracketedGBMatch =
+      iddBracketed?.candidates.contains { candidate in
+        return candidate.regionCode == "GB"
+          && candidate.internationalPreview == "+44 20 7946 0958"
+      } ?? false
+    #expect(bracketedGBMatch == false)
+
+    // 4. Direct-parse multi-group with non-matching embedded prefix (alignment.didStripEmbeddedCC == false).
+    let gbDirectMulti = try #require(
+      CountryCodeResolver.resolve(
+        for: makeContact(phoneNumber: "020 7946 0958"),
+        defaultRegionCode: "GB"
+      )
+    )
+    #expect(gbDirectMulti.selectedCandidate.regionCode == "GB")
+    #expect(gbDirectMulti.selectedCandidate.internationalPreview == "+44 20 7946 0958")
+    #expect(gbDirectMulti.confidence == .high)
+  }
 }
 
 // MARK: - Duplicate Contacts Detection & Merging Tests
