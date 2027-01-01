@@ -797,15 +797,12 @@ struct ContactStoreService: ContactStoreProviding {
       }
 
       let store = CNContactStore()
-      let updatedContacts = Self.makeUpdatedContactsWithCounts(
-        from: updates,
-        defaultRegionCode: defaultRegionCode
-      )
-      let items = updatedContacts.map { entry in
+      let groupedUpdates = Self.makeGroupedPhoneNumberUpdates(from: updates)
+      let items = groupedUpdates.map { entry in
         return SaveBatchItem(
-          identifier: entry.mutableContact.identifier,
+          identifier: entry.deviceContact.identifier,
           weight: entry.appliedUpdateCount,
-          payload: entry.mutableContact
+          payload: entry
         )
       }
       return Self.executeBatchedSave(
@@ -816,7 +813,13 @@ struct ContactStoreService: ContactStoreProviding {
         executeChunk: { chunk in
           let saveRequest = CNSaveRequest()
           for item in chunk {
-            guard let freshCopy = item.payload.mutableCopy() as? CNMutableContact else {
+            guard
+              let freshCopy = Self.makeUpdatedContact(
+                from: item.payload.deviceContact,
+                replacing: item.payload.replacements,
+                defaultRegionCode: defaultRegionCode
+              )
+            else {
               throw SaveBatchError.mutableCopyFailed
             }
 
@@ -2354,15 +2357,12 @@ struct ContactStoreService: ContactStoreProviding {
             continue
           }
 
-          guard
-            let liveMutable = liveContact.mutableCopy() as? CNMutableContact,
-            let snapshotMutable = item.snapshot.mutableCopy() as? CNMutableContact
-          else {
+          guard let liveMutable = liveContact.mutableCopy() as? CNMutableContact else {
             failed += 1
             continue
           }
 
-          copyBulkMergedFields(from: snapshotMutable, to: liveMutable)
+          copyBulkMergedFields(from: item.snapshot, to: liveMutable)
           snapshotIDByTargetID[item.targetIdentifier] = item.snapshot.identifier
           updatesToSave.append(
             SaveBatchItem(
@@ -3695,6 +3695,108 @@ struct ContactStoreService: ContactStoreProviding {
     ).map { entry in
       (name: entry.name, mutableContact: entry.mutableContact)
     }
+  }
+
+  private struct GroupedPhoneNumberUpdate {
+    let deviceContact: CNContact
+    let replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)]
+    let appliedUpdateCount: Int
+  }
+
+  /// Groups updates by contact identifier and counts matching phone replacements without eagerly
+  /// cloning every `CNContact` into a `CNMutableContact`; `savePhoneNumberUpdates` constructs fresh
+  /// mutable copies lazily per chunk (and per retry on failed-chunk fallback).
+  private static func makeGroupedPhoneNumberUpdates(
+    from updates: [PhoneNumberUpdate]
+  ) -> [GroupedPhoneNumberUpdate] {
+    var contactOrder: [String] = []
+    var groupedUpdates: [String: [PhoneNumberUpdate]] = [:]
+
+    for update in updates {
+      let identifier = update.contact.deviceContact.identifier
+      if groupedUpdates[identifier] == nil {
+        contactOrder.append(identifier)
+        groupedUpdates[identifier] = [update]
+      } else {
+        groupedUpdates[identifier]?.append(update)
+      }
+    }
+
+    var results: [GroupedPhoneNumberUpdate] = []
+    results.reserveCapacity(contactOrder.count)
+
+    for identifier in contactOrder {
+      guard let group = groupedUpdates[identifier], let first = group.first else {
+        continue
+      }
+
+      let deviceContact = first.contact.deviceContact
+      guard deviceContact.isKeyAvailable(CNContactPhoneNumbersKey) else {
+        continue
+      }
+
+      let replacements = group.map { item in
+        (
+          original: item.contact.devicePhoneNumber,
+          formatted: item.replacementPhoneNumber
+        )
+      }
+
+      let appliedCount = countApplicablePhoneReplacements(
+        in: deviceContact.phoneNumbers,
+        replacing: replacements
+      )
+      guard appliedCount > 0 else {
+        continue
+      }
+
+      results.append(
+        GroupedPhoneNumberUpdate(
+          deviceContact: deviceContact,
+          replacements: replacements,
+          appliedUpdateCount: appliedCount
+        )
+      )
+    }
+
+    return results
+  }
+
+  private static func countApplicablePhoneReplacements(
+    in phoneNumbers: [CNLabeledValue<CNPhoneNumber>],
+    replacing replacements: [(original: CNLabeledValue<CNPhoneNumber>, formatted: String)]
+  ) -> Int {
+    guard !replacements.isEmpty else {
+      return 0
+    }
+
+    if replacements.count == 1 {
+      if phoneNumberIndex(of: replacements[0].original, in: phoneNumbers) != nil {
+        return 1
+      } else {
+        return 0
+      }
+    }
+
+    var workingPhoneNumbers = phoneNumbers
+    var appliedCount = 0
+    for replacement in replacements {
+      guard
+        let index = phoneNumberIndex(
+          of: replacement.original,
+          in: workingPhoneNumbers
+        )
+      else {
+        continue
+      }
+
+      workingPhoneNumbers[index] = replacement.original.settingValue(
+        CNPhoneNumber(stringValue: replacement.formatted)
+      )
+      appliedCount += 1
+    }
+
+    return appliedCount
   }
 
   private static func makeUpdatedContactsWithCounts(
