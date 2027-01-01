@@ -100,14 +100,14 @@ private final class FetchLoopSession: @unchecked Sendable {
 /// `IncompleteCardsEngine` runs within a single detached resolution task, optionally seeded
 /// from value-type snapshots carried across cached country-code re-evaluations.
 private final class ScanThumbnailMemo {
-  private let provider: (Set<String>) -> [String: Data]
+  private let provider: (Set<String>) -> [String: String]
   private var cachedDigestsByID: [String: String]
   private var queriedThumbnailIDs: Set<String>
 
   init(
     initialDigestsByID: [String: String] = [:],
     initialQueriedIDs: Set<String> = [],
-    provider: @escaping (Set<String>) -> [String: Data]
+    provider: @escaping (Set<String>) -> [String: String]
   ) {
     self.cachedDigestsByID = initialDigestsByID
     self.queriedThumbnailIDs = initialQueriedIDs
@@ -120,8 +120,8 @@ private final class ScanThumbnailMemo {
       autoreleasepool {
         let fetched = provider(unqueriedIDs)
         queriedThumbnailIDs.formUnion(unqueriedIDs)
-        for (identifier, data) in fetched where !data.isEmpty {
-          cachedDigestsByID[identifier] = DuplicateGroup.makeThumbnailDigest(for: data)
+        for (identifier, digest) in fetched where !digest.isEmpty {
+          cachedDigestsByID[identifier] = digest
         }
       }
     }
@@ -3622,7 +3622,7 @@ final class ContactListViewModel {
           initialDigestsByID: priorThumbnailDigestsByID,
           initialQueriedIDs: priorQueriedThumbnailIDs
         ) { identifiers in
-          return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+          return storeRef.fetchThumbnailDigests(forContactIdentifiers: identifiers)
         }
         var groups = DuplicateDetector.detectGroups(
           from: uniqueDeviceContacts,
@@ -4337,7 +4337,7 @@ final class ContactListViewModel {
           initialDigestsByID: initialThumbnailDigestsByID,
           initialQueriedIDs: initialQueriedThumbnailIDs
         ) { identifiers in
-          return storeRef.fetchThumbnailImageData(forContactIdentifiers: identifiers)
+          return storeRef.fetchThumbnailDigests(forContactIdentifiers: identifiers)
         }
         var groups = DuplicateDetector.detectGroups(
           from: cachedDeviceContacts,

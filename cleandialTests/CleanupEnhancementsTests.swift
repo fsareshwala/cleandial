@@ -31951,6 +31951,187 @@ struct DeferredThumbnailFetchTests {
     #expect(multiResult["req-unavailable-key"] == nil)
   }
 
+  @Test("fetchThumbnailDigests matches hashed fetchThumbnailImageData across chunks and fallbacks")
+  func fetchThumbnailDigestsMatchesImageDataAcrossChunksAndFallbacks() {
+    let thumbConstituentA = Data([0x89, 0x50, 0x4E, 0x47, 0x51])
+    let thumbConstituentB = Data([0x89, 0x50, 0x4E, 0x47, 0x52])
+    let thumbSingle = Data([0x89, 0x50, 0x4E, 0x47, 0x53])
+    let thumbLinked = Data([0x89, 0x50, 0x4E, 0x47, 0x54])
+    let thumbExact = Data([0x89, 0x50, 0x4E, 0x47, 0x55])
+
+    var recorders: [PartialKeyViolationRecorder] = []
+
+    func makeRecordedSpy(
+      id: String,
+      data: Data?,
+      includeThumbnailKey: Bool = true,
+      unifiedWithIdentifiers: Set<String> = []
+    ) -> CNMutableContact {
+      let recorder = PartialKeyViolationRecorder()
+      recorders.append(recorder)
+      var backing = PartialKeyContactBacking()
+      backing.thumbnailImageData = data
+      var keys: Set<String> = [CNContactIdentifierKey]
+      if includeThumbnailKey {
+        keys.insert(CNContactThumbnailImageDataKey)
+      }
+
+      return PartialKeySpyMutableContact(
+        customIdentifier: id,
+        availableKeys: keys,
+        backing: backing,
+        recorder: recorder,
+        unifiedWithIdentifiers: unifiedWithIdentifiers
+      )
+    }
+
+    let constituentSpiesByID: [String: CNMutableContact] = [
+      "constituent-a": makeRecordedSpy(id: "constituent-a", data: thumbConstituentA),
+      "constituent-b": makeRecordedSpy(id: "constituent-b", data: thumbConstituentB),
+    ]
+    let unifiedSpies: [CNMutableContact] = [
+      makeRecordedSpy(
+        id: "uni-unavailable",
+        data: thumbLinked,
+        includeThumbnailKey: false,
+        unifiedWithIdentifiers: Set(["req-unavailable", "req-linked"])
+      ),
+      makeRecordedSpy(
+        id: "uni-empty",
+        data: Data(),
+        unifiedWithIdentifiers: Set(["req-empty"])
+      ),
+      makeRecordedSpy(
+        id: "uni-linked",
+        data: thumbLinked,
+        unifiedWithIdentifiers: Set(["req-linked"])
+      ),
+      makeRecordedSpy(id: "req-exact", data: thumbExact),
+      makeRecordedSpy(id: "constituent-a", data: Data()),
+    ]
+    let singleUnifiedSpy = makeRecordedSpy(id: "resolved-unified-id", data: thumbSingle)
+
+    let requestedIDs = Set([
+      "constituent-a",
+      "constituent-b",
+      "req-linked",
+      "req-exact",
+      "req-empty",
+      "req-unavailable",
+      "req-missing",
+    ])
+    var digestNonUnifiedChunkCount = 0
+
+    let dataResult = ContactStoreService.fetchThumbnailImageData(
+      forContactIdentifiers: requestedIDs,
+      chunkSize: 2,
+      fetchNonUnified: { chunkIDs, _ in
+        return chunkIDs.compactMap { identifier in
+          return constituentSpiesByID[identifier]
+        }
+      },
+      fetchUnified: { remainingIDs, _ in
+        return unifiedSpies.filter { spy in
+          if remainingIDs.contains(spy.identifier) {
+            return true
+          }
+
+          return remainingIDs.contains { missingID in
+            return spy.isUnifiedWithContact(withIdentifier: missingID)
+          }
+        }
+      }
+    )
+
+    let digestResult = ContactStoreService.fetchThumbnailDigests(
+      forContactIdentifiers: requestedIDs,
+      chunkSize: 2,
+      fetchNonUnified: { chunkIDs, keys in
+        digestNonUnifiedChunkCount += 1
+        let stringKeys = keys.compactMap { descriptor in
+          return descriptor as? String
+        }
+        #expect(stringKeys.contains(CNContactIdentifierKey))
+        #expect(stringKeys.contains(CNContactThumbnailImageDataKey))
+        return chunkIDs.compactMap { identifier in
+          return constituentSpiesByID[identifier]
+        }
+      },
+      fetchUnified: { remainingIDs, _ in
+        return unifiedSpies.filter { spy in
+          if remainingIDs.contains(spy.identifier) {
+            return true
+          }
+
+          return remainingIDs.contains { missingID in
+            return spy.isUnifiedWithContact(withIdentifier: missingID)
+          }
+        }
+      }
+    )
+
+    let expectedMultiDigests = DuplicateGroup.makeThumbnailDigests(from: dataResult)
+    #expect(digestNonUnifiedChunkCount == 4)
+    #expect(digestResult == expectedMultiDigests)
+    #expect(digestResult["constituent-a"] == DuplicateGroup.makeThumbnailDigest(for: thumbConstituentA))
+    #expect(digestResult["constituent-b"] == DuplicateGroup.makeThumbnailDigest(for: thumbConstituentB))
+    #expect(digestResult["req-linked"] == DuplicateGroup.makeThumbnailDigest(for: thumbLinked))
+    #expect(digestResult["uni-linked"] == DuplicateGroup.makeThumbnailDigest(for: thumbLinked))
+    #expect(digestResult["req-exact"] == DuplicateGroup.makeThumbnailDigest(for: thumbExact))
+    #expect(digestResult["req-empty"] == nil)
+    #expect(digestResult["req-unavailable"] == nil)
+    #expect(digestResult["req-missing"] == nil)
+
+    // Single-element fast path where unified.identifier != missingID.
+    let singleDataResult = ContactStoreService.fetchThumbnailImageData(
+      forContactIdentifiers: Set(["req-single"]),
+      chunkSize: 2,
+      fetchNonUnified: { _, _ in
+        return []
+      },
+      fetchUnified: { _, _ in
+        return [singleUnifiedSpy]
+      }
+    )
+    let singleDigestResult = ContactStoreService.fetchThumbnailDigests(
+      forContactIdentifiers: Set(["req-single"]),
+      chunkSize: 2,
+      fetchNonUnified: { _, _ in
+        return []
+      },
+      fetchUnified: { _, _ in
+        return [singleUnifiedSpy]
+      }
+    )
+
+    #expect(singleDigestResult == DuplicateGroup.makeThumbnailDigests(from: singleDataResult))
+    #expect(singleDigestResult["req-single"] == DuplicateGroup.makeThumbnailDigest(for: thumbSingle))
+    #expect(
+      singleDigestResult["resolved-unified-id"]
+        == DuplicateGroup.makeThumbnailDigest(for: thumbSingle)
+    )
+
+    // Default protocol extension parity for mocks implementing only fetchThumbnailImageData.
+    let mockStore = EnhancementMockStore()
+    mockStore.simulatedThumbnailsByID = [
+      "constituent-a": thumbConstituentA,
+      "req-empty": Data(),
+    ]
+    let defaultExtensionDigests = mockStore.fetchThumbnailDigests(
+      forContactIdentifiers: Set(["constituent-a", "req-empty", "req-missing"])
+    )
+    #expect(
+      defaultExtensionDigests
+        == [
+          "constituent-a": DuplicateGroup.makeThumbnailDigest(for: thumbConstituentA),
+        ]
+    )
+
+    for recorder in recorders {
+      #expect(recorder.violations.isEmpty)
+    }
+  }
+
   @Test("Lazy thumbnail hydration preserves duplicate confirmationSignature photo-swap invalidation")
   func duplicateConfirmationSignatureHydratesAndPreservesAcrossRebuild() {
     let photoV1 = Data([0x89, 0x50, 0x4E, 0x47, 0xAA])

@@ -309,7 +309,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
     country-independent `ignoreSignature`; covers confidence, reason, survivor/absorbed/photo IDs,
     `mergedPreview`, field + 8-subfield postal + photo SHA-256 digests on `survivorMutableContact`
     and source cards; thumbnails lazily hydrated for `imageDataAvailable` cards via
-    `fetchThumbnailImageData(forContactIdentifiers:)` and preserved across
+    `fetchThumbnailDigests(forContactIdentifiers:)` (hashing per bounded `autoreleasepool` chunk;
+    raw `fetchThumbnailImageData(forContactIdentifiers:)` remains for `.vcf` exports) and preserved across
     `rebuildDuplicateGroup`), auto-reconciling/dismissing on edits/filter/refresh/country changes.
 - **Lossless merge (`ContactMerger`, `ContactStoreService.mergeDuplicateGroups(_:)`):**
   - Updates survivor (`settingLabel`/`settingValue`, `isKeyAvailable(_:)` `AGENTS.md §3`), deletes

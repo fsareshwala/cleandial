@@ -188,6 +188,7 @@ protocol ContactStoreProviding: Sendable {
   func fetchFullResolutionImageData(for contact: CNContact) async -> Data?
   func fetchFullResolutionImageData(forContacts contacts: [CNContact]) async -> [String: Data]
   func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data]
+  func fetchThumbnailDigests(forContactIdentifiers identifiers: Set<String>) -> [String: String]
   @discardableResult
   func applyUndoOperation(_ operation: ContactUndoOperation) async -> SaveOperationResult
 }
@@ -332,6 +333,16 @@ extension ContactStoreProviding {
 
   func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
     return [:]
+  }
+
+  func fetchThumbnailDigests(forContactIdentifiers identifiers: Set<String>) -> [String: String] {
+    guard !identifiers.isEmpty else {
+      return [:]
+    }
+
+    return DuplicateGroup.makeThumbnailDigests(
+      from: fetchThumbnailImageData(forContactIdentifiers: identifiers)
+    )
   }
 
   func fetchGroupIdentifiers(
@@ -1797,15 +1808,17 @@ struct ContactStoreService: ContactStoreProviding {
     }.value
   }
 
-  /// Fetches `CNContactThumbnailImageDataKey` bytes in bounded chunks preferring exact non-unified
-  /// constituent records first and falling back to `unifiedContacts` only for unmatched synthetic
-  /// unified identifiers.
-  static func fetchThumbnailImageData(
+  /// Fetches `CNContactThumbnailImageDataKey` values in bounded chunks preferring exact
+  /// non-unified constituent records first and falling back to `unifiedContacts` only for
+  /// unmatched synthetic unified identifiers, transforming each non-empty thumbnail `Data`
+  /// inside the chunk `autoreleasepool` so digest callers drop raw bytes immediately.
+  private static func fetchThumbnailValues<Value>(
     forContactIdentifiers identifiers: Set<String>,
     chunkSize: Int = saveBatchChunkSize,
     fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
-    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
-  ) -> [String: Data] {
+    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
+    transform: (Data) -> Value
+  ) -> [String: Value] {
     guard !identifiers.isEmpty else {
       return [:]
     }
@@ -1816,7 +1829,7 @@ struct ContactStoreService: ContactStoreProviding {
     ]
     let safeChunkSize = max(1, chunkSize)
     let orderedIDs = Array(identifiers)
-    var thumbnailsByID: [String: Data] = [:]
+    var valuesByID: [String: Value] = [:]
     var startIndex = 0
 
     func validThumbnailData(for contact: CNContact) -> Data? {
@@ -1841,7 +1854,7 @@ struct ContactStoreService: ContactStoreProviding {
         for contact in constituentContacts {
           matchedIDs.insert(contact.identifier)
           if let thumbnailData = validThumbnailData(for: contact) {
-            thumbnailsByID[contact.identifier] = thumbnailData
+            valuesByID[contact.identifier] = transform(thumbnailData)
           }
         }
 
@@ -1855,28 +1868,29 @@ struct ContactStoreService: ContactStoreProviding {
 
         if !remainingIDs.isEmpty {
           let unifiedContacts = fetchUnified(remainingIDs, thumbKeys)
-          var unifiedWithThumbnails: [(contact: CNContact, data: Data)] = []
-          unifiedWithThumbnails.reserveCapacity(unifiedContacts.count)
+          var unifiedWithValues: [(contact: CNContact, value: Value)] = []
+          unifiedWithValues.reserveCapacity(unifiedContacts.count)
           for contact in unifiedContacts {
             if let thumbnailData = validThumbnailData(for: contact) {
-              unifiedWithThumbnails.append((contact: contact, data: thumbnailData))
-              if thumbnailsByID[contact.identifier] == nil {
-                thumbnailsByID[contact.identifier] = thumbnailData
+              let value = transform(thumbnailData)
+              unifiedWithValues.append((contact: contact, value: value))
+              if valuesByID[contact.identifier] == nil {
+                valuesByID[contact.identifier] = value
               }
             }
           }
 
           if remainingIDs.count == 1 && unifiedContacts.count == 1 {
-            if let firstWithThumbnail = unifiedWithThumbnails.first,
-              thumbnailsByID[remainingIDs[0]] == nil
+            if let firstWithValue = unifiedWithValues.first,
+              valuesByID[remainingIDs[0]] == nil
             {
-              thumbnailsByID[remainingIDs[0]] = firstWithThumbnail.data
+              valuesByID[remainingIDs[0]] = firstWithValue.value
             }
           } else {
-            for missingID in remainingIDs where thumbnailsByID[missingID] == nil {
-              for entry in unifiedWithThumbnails {
+            for missingID in remainingIDs where valuesByID[missingID] == nil {
+              for entry in unifiedWithValues {
                 if entry.contact.isUnifiedWithContact(withIdentifier: missingID) {
-                  thumbnailsByID[missingID] = entry.data
+                  valuesByID[missingID] = entry.value
                   break
                 }
               }
@@ -1888,16 +1902,15 @@ struct ContactStoreService: ContactStoreProviding {
       startIndex = endIndex
     }
 
-    return thumbnailsByID
+    return valuesByID
   }
 
-  func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
-    guard !identifiers.isEmpty else {
-      return [:]
-    }
-
-    let store = CNContactStore()
-    return Self.fetchThumbnailImageData(
+  private static func fetchThumbnailValues<Value>(
+    forContactIdentifiers identifiers: Set<String>,
+    in store: CNContactStore,
+    transform: (Data) -> Value
+  ) -> [String: Value] {
+    return fetchThumbnailValues(
       forContactIdentifiers: identifiers,
       fetchNonUnified: { chunkIDs, keys in
         let predicate = CNContact.predicateForContacts(withIdentifiers: chunkIDs)
@@ -1914,8 +1927,74 @@ struct ContactStoreService: ContactStoreProviding {
       fetchUnified: { remainingIDs, keys in
         let predicate = CNContact.predicateForContacts(withIdentifiers: remainingIDs)
         return (try? store.unifiedContacts(matching: predicate, keysToFetch: keys)) ?? []
-      }
+      },
+      transform: transform
     )
+  }
+
+  /// Fetches `CNContactThumbnailImageDataKey` bytes in bounded chunks preferring exact non-unified
+  /// constituent records first and falling back to `unifiedContacts` only for unmatched synthetic
+  /// unified identifiers.
+  static func fetchThumbnailImageData(
+    forContactIdentifiers identifiers: Set<String>,
+    chunkSize: Int = saveBatchChunkSize,
+    fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
+    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [String: Data] {
+    return fetchThumbnailValues(
+      forContactIdentifiers: identifiers,
+      chunkSize: chunkSize,
+      fetchNonUnified: fetchNonUnified,
+      fetchUnified: fetchUnified
+    ) { data in
+      return data
+    }
+  }
+
+  /// Fetches `CNContactThumbnailImageDataKey` digests in bounded chunks, hashing each non-empty
+  /// thumbnail inside the chunk `autoreleasepool` and dropping the raw `Data` immediately.
+  static func fetchThumbnailDigests(
+    forContactIdentifiers identifiers: Set<String>,
+    chunkSize: Int = saveBatchChunkSize,
+    fetchNonUnified: ([String], [any CNKeyDescriptor]) -> [CNContact],
+    fetchUnified: ([String], [any CNKeyDescriptor]) -> [CNContact]
+  ) -> [String: String] {
+    return fetchThumbnailValues(
+      forContactIdentifiers: identifiers,
+      chunkSize: chunkSize,
+      fetchNonUnified: fetchNonUnified,
+      fetchUnified: fetchUnified
+    ) { data in
+      return DuplicateGroup.makeThumbnailDigest(for: data)
+    }
+  }
+
+  func fetchThumbnailImageData(forContactIdentifiers identifiers: Set<String>) -> [String: Data] {
+    guard !identifiers.isEmpty else {
+      return [:]
+    }
+
+    let store = CNContactStore()
+    return Self.fetchThumbnailValues(
+      forContactIdentifiers: identifiers,
+      in: store
+    ) { data in
+      return data
+    }
+  }
+
+  func fetchThumbnailDigests(forContactIdentifiers identifiers: Set<String>) -> [String: String] {
+    guard !identifiers.isEmpty else {
+      return [:]
+    }
+
+    let store = CNContactStore()
+    return Self.fetchThumbnailValues(
+      forContactIdentifiers: identifiers,
+      in: store
+    ) { data in
+      return DuplicateGroup.makeThumbnailDigest(for: data)
+    }
   }
 
   @discardableResult
