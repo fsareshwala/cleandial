@@ -37895,3 +37895,94 @@ struct OffThreadIgnoreDigestFilteringTests {
     #expect(card2WithoutPhoto.recorder.violations.isEmpty)
   }
 }
+
+@Suite("Disjoint National Phone Matching")
+struct DisjointNationalPhoneMatchingTests {
+  @Test func disjointAndAmbiguousNationalCandidatesDoNotFalseMatchOrDropPhones() throws {
+    let utility = PhoneNumberUtility()
+
+    // Disjoint candidateE164s sharing the same nat: dedupKey must neither emit a .matched edge
+    // in comparePhoneLists nor collapse in findMatchingPhoneIndex.
+    let ukNat = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:2079460958#ext:",
+      e164Base: nil,
+      candidateE164s: ["+442079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: false
+    )
+    let inNat = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:2079460958#ext:",
+      e164Base: nil,
+      candidateE164s: ["+912079460958"],
+      nationalDigits: "2079460958",
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: false
+    )
+    #expect(DuplicateDetector.comparePhoneLists([ukNat], [inNat]) == .none)
+    #expect(ContactMerger.findMatchingPhoneIndex(for: inNat, in: [ukNat]) == nil)
+
+    // Identical single-candidate non-local-only nat: records still match and collapse cleanly.
+    #expect(DuplicateDetector.comparePhoneLists([ukNat], [ukNat]) == .matched)
+    #expect(ContactMerger.findMatchingPhoneIndex(for: ukNat, in: [ukNat]) == 0)
+
+    // Multi-candidate nat: records must be retained on merge.
+    let multiNat = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:91234567#ext:",
+      e164Base: nil,
+      candidateE164s: ["+6591234567", "+85291234567"],
+      nationalDigits: "91234567",
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: false
+    )
+    #expect(ContactMerger.findMatchingPhoneIndex(for: multiNat, in: [multiNat]) == nil)
+
+    // Local-only missing-area-code nat: records must be retained on merge.
+    let localOnlyNat = DuplicateDetector.NormalizedPhoneRecord(
+      dedupKey: "nat:91234567#ext:",
+      e164Base: nil,
+      candidateE164s: ["+6591234567"],
+      nationalDigits: "91234567",
+      extensionDigits: "",
+      hasExplicitPlus: false,
+      isLocalMissingAreaCode: true
+    )
+    #expect(ContactMerger.findMatchingPhoneIndex(for: localOnlyNat, in: [localOnlyNat]) == nil)
+
+    // End-to-end merge check: SG/HK multi-candidate and AU local-only retain both phone entries.
+    let multiCardA = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Tan",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "9123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@tan.example")]
+    )
+    let multiCardB = makeTestCNContact(
+      givenName: "Alex",
+      familyName: "Tan",
+      phones: [(label: CNLabelPhoneNumberMobile, value: "9123 4567")],
+      emails: [(label: CNLabelWork, value: "alex@tan.example")]
+    )
+    let multiGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [multiCardA, multiCardB],
+        defaultRegionCode: "SG",
+        pinnedRegionCodes: ["HK"],
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(multiGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
+
+    let localGroup = try #require(
+      DuplicateDetector.detectGroups(
+        from: [multiCardA, multiCardB],
+        defaultRegionCode: "AU",
+        pinnedRegionCodes: ["SG"],
+        phoneNumberUtility: utility
+      ).first
+    )
+    #expect(localGroup.mergeOperation.survivorMutableContact.phoneNumbers.count == 2)
+  }
+}

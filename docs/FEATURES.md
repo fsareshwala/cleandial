@@ -258,8 +258,8 @@ and `CountryCatalog.swift`; section **Files** list additions.
   over unique `CNContact.identifier`s incl. 0-phone cards
   (`CNContactFetchRequest.unifyResults = true` in **All Accounts**, `false` if filtered,
   `AGENTS.md §3`). Ignores placeholders/all-zeros/short codes, requires `>= 8` national digits for
-  `nat:` vs. `>= 7` unparsed `raw:`, never matches distinct `+CC`s by national digits or distinct
-  non-empty extensions (`ext. 101` vs. `ext. 202`). `foldToken`/`foldPhoneticToken` strip
+  `nat:` vs. `>= 7` unparsed `raw:`, never matches distinct `+CC`s by national digits, disjoint
+  `nat:` candidate sets, or distinct non-empty extensions (`ext. 101` vs. `ext. 202`). `foldToken`/`foldPhoneticToken` strip
   non-joiners and `U+FE0E`/`U+FE0F` while keeping emoji/symbol/punctuation tokens;
   `foldPhoneticToken` (and `ContactMerger` on Kana) folds Hiragana, full/halfwidth Katakana, and
   non-Kana diacritics on mixed Latin+Kana while keeping Kana dakuten/handakuten (`foldToken` uses

@@ -921,7 +921,7 @@ enum DuplicateDetector {
 
   // MARK: - Fingerprinting & Pair Classification
 
-  fileprivate struct NormalizedPhoneRecord: Hashable {
+  struct NormalizedPhoneRecord: Hashable {
     let dedupKey: String
     let e164Base: String?
     let candidateE164s: Set<String>
@@ -1017,7 +1017,7 @@ enum DuplicateDetector {
     case distinctNames
   }
 
-  private enum PhoneMatchKind {
+  enum PhoneMatchKind {
     case none
     case extensionMismatch
     case ambiguousNationalMatch
@@ -1396,7 +1396,7 @@ enum DuplicateDetector {
     return (nil, [])
   }
 
-  private static func comparePhoneLists(
+  static func comparePhoneLists(
     _ listA: [NormalizedPhoneRecord],
     _ listB: [NormalizedPhoneRecord]
   ) -> PhoneMatchKind {
@@ -1419,6 +1419,13 @@ enum DuplicateDetector {
         }
 
         if pA.e164Base == nil && pB.e164Base == nil && pA.dedupKey == pB.dedupKey {
+          if !pA.candidateE164s.isEmpty
+            && !pB.candidateE164s.isEmpty
+            && pA.candidateE164s.isDisjoint(with: pB.candidateE164s)
+          {
+            continue
+          }
+
           return .matched
         }
 
@@ -2660,6 +2667,74 @@ enum DuplicateDetector {
 // MARK: - Non-Destructive Contact Merger
 
 enum ContactMerger {
+  static func findMatchingPhoneIndex(
+    for incoming: DuplicateDetector.NormalizedPhoneRecord,
+    in mergedPhoneRecords: [DuplicateDetector.NormalizedPhoneRecord]
+  ) -> Int? {
+    for idx in mergedPhoneRecords.indices {
+      let existing = mergedPhoneRecords[idx]
+      guard existing.extensionDigits == incoming.extensionDigits else {
+        continue
+      }
+
+      if existing.dedupKey == incoming.dedupKey {
+        if existing.e164Base != nil && incoming.e164Base != nil {
+          return idx
+        }
+
+        if !existing.isLocalMissingAreaCode
+          && !incoming.isLocalMissingAreaCode
+          && existing.candidateE164s.count <= 1
+          && incoming.candidateE164s.count <= 1
+        {
+          if existing.candidateE164s.isEmpty
+            || incoming.candidateE164s.isEmpty
+            || !existing.candidateE164s.isDisjoint(with: incoming.candidateE164s)
+          {
+            return idx
+          }
+        }
+
+        continue
+      }
+
+      if let eA = existing.e164Base, let eB = incoming.e164Base {
+        if eA == eB {
+          return idx
+        }
+
+        continue
+      }
+
+      if !existing.hasExplicitPlus || !incoming.hasExplicitPlus {
+        if existing.isLocalMissingAreaCode || incoming.isLocalMissingAreaCode {
+          continue
+        }
+
+        if existing.candidateE164s.count > 1 || incoming.candidateE164s.count > 1 {
+          continue
+        }
+
+        if let nA = existing.nationalDigits, let nB = incoming.nationalDigits, nA == nB {
+          if let eA = existing.e164Base {
+            guard incoming.candidateE164s == [eA] else {
+              continue
+            }
+          }
+
+          if let eB = incoming.e164Base {
+            guard existing.candidateE164s == [eB] else {
+              continue
+            }
+          }
+
+          return idx
+        }
+      }
+    }
+
+    return nil
+  }
   static func makeDuplicateGroup(
     from contacts: [CNContact],
     reason: String,
@@ -7227,57 +7302,6 @@ enum ContactMerger {
     var mergedPhoneRecords: [DuplicateDetector.NormalizedPhoneRecord] = []
     var newlyAddedPhoneIndices: Set<Int> = []
 
-    func findMatchingPhoneIndex(
-      for incoming: DuplicateDetector.NormalizedPhoneRecord
-    ) -> Int? {
-      for idx in mergedPhoneRecords.indices {
-        let existing = mergedPhoneRecords[idx]
-        guard existing.extensionDigits == incoming.extensionDigits else {
-          continue
-        }
-
-        if existing.dedupKey == incoming.dedupKey {
-          return idx
-        }
-
-        if let eA = existing.e164Base, let eB = incoming.e164Base {
-          if eA == eB {
-            return idx
-          }
-
-          continue
-        }
-
-        if !existing.hasExplicitPlus || !incoming.hasExplicitPlus {
-          if existing.isLocalMissingAreaCode || incoming.isLocalMissingAreaCode {
-            continue
-          }
-
-          if existing.candidateE164s.count > 1 || incoming.candidateE164s.count > 1 {
-            continue
-          }
-
-          if let nA = existing.nationalDigits, let nB = incoming.nationalDigits, nA == nB {
-            if let eA = existing.e164Base {
-              guard incoming.candidateE164s == [eA] else {
-                continue
-              }
-            }
-
-            if let eB = incoming.e164Base {
-              guard existing.candidateE164s == [eB] else {
-                continue
-              }
-            }
-
-            return idx
-          }
-        }
-      }
-
-      return nil
-    }
-
     func ingestPhones(from card: CNContact, isSurvivor: Bool) {
       guard card.isKeyAvailable(CNContactPhoneNumbersKey) else {
         return
@@ -7309,7 +7333,10 @@ enum ContactMerger {
             hasExplicitPlus: CountryCodeResolver.hasExplicitPlusPrefix(rawVal)
           )
 
-        if let existingIdx = findMatchingPhoneIndex(for: resolvedRecord) {
+        if let existingIdx = Self.findMatchingPhoneIndex(
+          for: resolvedRecord,
+          in: mergedPhoneRecords
+        ) {
           let existing = mergedPhones[existingIdx]
           let existingRecord = mergedPhoneRecords[existingIdx]
           let existingStr = existing.value.stringValue
