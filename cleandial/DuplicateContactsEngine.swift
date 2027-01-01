@@ -244,7 +244,7 @@ struct DuplicateGroup: Identifiable, @unchecked Sendable {
     ].joined(separator: "||")
   }
 
-  private static func encodeConfirmationAtom(_ value: String) -> String {
+  fileprivate static func encodeConfirmationAtom(_ value: String) -> String {
     return "\(value.utf8.count):\(value)"
   }
 
@@ -7818,7 +7818,11 @@ enum ContactMerger {
             entry.value.userIdentifier
           )
             .lowercased()
-          let key = "\(service)|\(username)|\(urlString)|\(userIdentifier)"
+          let key = [service, username, urlString, userIdentifier]
+            .map { value in
+              return DuplicateGroup.encodeConfirmationAtom(value)
+            }
+            .joined(separator: "|")
           if !seenSocials.contains(key) {
             seenSocials.insert(key)
             socials.append(entry)
@@ -7849,7 +7853,8 @@ enum ContactMerger {
             .lowercased()
           let username = CountryCodeResolver.trimInvisibleAndWhitespace(entry.value.username)
             .lowercased()
-          let key = "\(service)|\(username)"
+          let key =
+            "\(DuplicateGroup.encodeConfirmationAtom(service))|\(DuplicateGroup.encodeConfirmationAtom(username))"
           if !seenIMs.contains(key) {
             seenIMs.insert(key)
             ims.append(entry)
@@ -7888,7 +7893,8 @@ enum ContactMerger {
 
           let labelKey = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
             .lowercased()
-          let key = "\(labelKey)|\(nameKey)"
+          let key =
+            "\(DuplicateGroup.encodeConfirmationAtom(labelKey))|\(DuplicateGroup.encodeConfirmationAtom(nameKey))"
           if !seenRelations.contains(key) {
             seenRelations.insert(key)
             relations.append(entry)
@@ -7928,8 +7934,19 @@ enum ContactMerger {
 
           let normalizedLabel = CountryCodeResolver.cleanEmailOrURLString(entry.label ?? "")
             .lowercased()
-          let key =
-            "\(normalizedLabel)|\(calID)|\(leapFlag)|\(eraToken)|\(d.year)|\(d.month)|\(d.day)"
+          let key = [
+            normalizedLabel,
+            calID,
+            leapFlag,
+            eraToken,
+            String(d.year),
+            String(d.month),
+            String(d.day),
+          ]
+            .map { value in
+              return DuplicateGroup.encodeConfirmationAtom(value)
+            }
+            .joined(separator: "|")
           if let existingIdx = dateIndexByKey[key] {
             let existing = dates[existingIdx]
             if existing.value.era == NSDateComponentUndefined

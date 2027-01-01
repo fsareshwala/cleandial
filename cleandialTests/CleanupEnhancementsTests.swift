@@ -42820,4 +42820,97 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
     )
     #expect(recorder.violations.isEmpty)
   }
+
+  @Test
+  func mergeDedupKeysLengthPrefixSocialIMRelationAndDatesContainingPipes() throws {
+    let cardA = CNMutableContact()
+    cardA.givenName = "Pipe"
+    cardA.familyName = "Tester"
+    cardA.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0144")
+      )
+    ]
+    cardA.socialProfiles = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNSocialProfile(
+          urlString: "",
+          username: "c",
+          userIdentifier: "",
+          service: "a|b"
+        )
+      )
+    ]
+    cardA.instantMessageAddresses = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNInstantMessageAddress(username: "c", service: "a|b")
+      )
+    ]
+    cardA.contactRelations = [
+      CNLabeledValue(
+        label: "a|b",
+        value: CNContactRelation(name: "c")
+      )
+    ]
+    let dateA = NSDateComponents()
+    dateA.calendar = Calendar(identifier: .gregorian)
+    dateA.year = 2020
+    dateA.month = 5
+    dateA.day = 10
+    cardA.dates = [CNLabeledValue(label: "tag|a", value: dateA)]
+
+    let cardB = CNMutableContact()
+    cardB.givenName = "Pipe"
+    cardB.familyName = "Tester"
+    cardB.phoneNumbers = [
+      CNLabeledValue(
+        label: CNLabelPhoneNumberMobile,
+        value: CNPhoneNumber(stringValue: "+1 415-555-0144")
+      )
+    ]
+    cardB.socialProfiles = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNSocialProfile(
+          urlString: "",
+          username: "b|c",
+          userIdentifier: "",
+          service: "a"
+        )
+      )
+    ]
+    cardB.instantMessageAddresses = [
+      CNLabeledValue(
+        label: CNLabelWork,
+        value: CNInstantMessageAddress(username: "b|c", service: "a")
+      )
+    ]
+    cardB.contactRelations = [
+      CNLabeledValue(
+        label: "a",
+        value: CNContactRelation(name: "b|c")
+      )
+    ]
+    let dateB = NSDateComponents()
+    dateB.calendar = Calendar(identifier: .gregorian)
+    dateB.year = 2020
+    dateB.month = 5
+    dateB.day = 10
+    cardB.dates = [CNLabeledValue(label: "tag|b", value: dateB)]
+
+    let group = try #require(
+      DuplicateDetector.detectGroups(
+        from: [cardA.copy() as! CNContact, cardB.copy() as! CNContact],
+        defaultRegionCode: "US"
+      ).first
+    )
+    let merged = group.mergeOperation.survivorMutableContact
+    #expect(merged.socialProfiles.count == 2)
+    #expect(merged.instantMessageAddresses.count == 2)
+    #expect(merged.contactRelations.count == 2)
+    #expect(merged.dates.count == 2)
+  }
 }
