@@ -42641,4 +42641,51 @@ struct OutOfPoolPreFilterScopedBypassParityTests {
       )
     )
   }
+
+  @Test
+  func polishEmailsPrefersRicherLabelOverOtherRegardlessOfOrder() throws {
+    let otherFirst = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Oswald",
+      emails: [
+        (label: CNLabelOther, value: "clara@example.com"),
+        (label: CNLabelWork, value: "CLARA@EXAMPLE.COM"),
+      ]
+    )
+    let workFirst = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Oswald",
+      emails: [
+        (label: CNLabelWork, value: "clara@example.com"),
+        (label: CNLabelOther, value: "clara@example.com"),
+      ]
+    )
+    let rawOtherFirst = makeTestCNContact(
+      givenName: "Clara",
+      familyName: "Oswald",
+      emails: [
+        (label: "OTHER", value: "clara@example.com"),
+        (label: CNLabelHome, value: "clara@example.com"),
+      ]
+    )
+
+    let itemOtherFirst = try #require(
+      CardPolishEngine.detectItems(from: [otherFirst], defaultRegionCode: "US").first
+    )
+    #expect(itemOtherFirst.updatedMutableContact.emailAddresses.count == 1)
+    #expect(itemOtherFirst.updatedMutableContact.emailAddresses[0].label == CNLabelWork)
+    #expect(String(itemOtherFirst.updatedMutableContact.emailAddresses[0].value) == "clara@example.com")
+
+    let itemWorkFirst = try #require(
+      CardPolishEngine.detectItems(from: [workFirst], defaultRegionCode: "US").first
+    )
+    #expect(itemWorkFirst.updatedMutableContact.emailAddresses.count == 1)
+    #expect(itemWorkFirst.updatedMutableContact.emailAddresses[0].label == CNLabelWork)
+
+    let itemRawOtherFirst = try #require(
+      CardPolishEngine.detectItems(from: [rawOtherFirst], defaultRegionCode: "US").first
+    )
+    #expect(itemRawOtherFirst.updatedMutableContact.emailAddresses.count == 1)
+    #expect(itemRawOtherFirst.updatedMutableContact.emailAddresses[0].label == CNLabelHome)
+  }
 }

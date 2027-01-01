@@ -1025,6 +1025,36 @@ enum CardPolishEngine {
     return existing
   }
 
+  private static func chooseRicherEmailLabel(existing: String?, incoming: String?) -> String? {
+    let cleanExisting = CountryCodeResolver.cleanEmailOrURLString(existing ?? "")
+    let cleanIncoming = CountryCodeResolver.cleanEmailOrURLString(incoming ?? "")
+    if cleanExisting.isEmpty && !cleanIncoming.isEmpty {
+      return incoming
+    }
+
+    if isGenericFallbackEmailLabel(cleanExisting)
+      && !cleanIncoming.isEmpty
+      && !isGenericFallbackEmailLabel(cleanIncoming)
+    {
+      return incoming
+    }
+
+    return existing
+  }
+
+  private static func isGenericFallbackEmailLabel(_ label: String) -> Bool {
+    let trimmed = CountryCodeResolver.cleanEmailOrURLString(label)
+    if trimmed.isEmpty || trimmed == CNLabelOther {
+      return true
+    }
+
+    if trimmed.uppercased() == "OTHER" {
+      return true
+    } else {
+      return false
+    }
+  }
+
   private static func isGenericFallbackPhoneLabel(_ label: String) -> Bool {
     let trimmed = CountryCodeResolver.cleanEmailOrURLString(label)
     if trimmed.isEmpty || trimmed == CNLabelOther {
@@ -1243,15 +1273,10 @@ enum CardPolishEngine {
             preferredVal = existingVal
           }
 
-          let existingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
-            existing.label ?? ""
-          ).isEmpty
-          let incomingLabelEmpty = CountryCodeResolver.cleanEmailOrURLString(
-            entry.label ?? ""
-          ).isEmpty
-          if existingLabelEmpty && !incomingLabelEmpty {
+          let mergedLabel = chooseRicherEmailLabel(existing: existing.label, incoming: entry.label)
+          if mergedLabel != existing.label {
             result[existingIdx] = existing.settingLabel(
-              entry.label,
+              mergedLabel,
               value: preferredVal as NSString
             )
           } else if preferredVal != existingVal {
